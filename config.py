@@ -118,6 +118,7 @@ _WEB_ACTIVE: list[str] = [
     "scanner.web.graphql_detect",
     "scanner.web.host_header",
     "scanner.web.csrf_detect",
+    "scanner.web.debug_endpoints",
 ]
 
 _VULNS: list[str] = [
@@ -270,6 +271,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "graphql_detect":    {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "host_header":       {"cwe": "CWE-644", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "csrf_detect":       {"cwe": "CWE-352", "owasp": "A01:2021 Broken Access Control",              "mitre": ["T1190"]},
+    "debug_endpoints":   {"cwe": "CWE-215", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     # security.txt posture has no single CWE (it is a disclosure-process maturity signal, not a
     # concrete weakness); tag only OWASP misconfiguration so no misleading CWE is attached.
     "security_txt":      {"owasp": "A05:2021 Security Misconfiguration",                            "mitre": []},
@@ -438,6 +440,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "security_txt":      ["nuclei"],
     "wellknown":         ["nuclei"],
     "mixed_content":     ["nuclei"],
+    "debug_endpoints":   ["nuclei"],
     "cve_mapping":       ["nuclei"],
     "jwt_attacks":       ["nuclei"],
     # ── Credential attacks ──
