@@ -74,6 +74,27 @@ def _verify_put(engine: ScanEngine) -> tuple[str, str]:
     return "rejected", f"PUT returned {put.status_code}"
 
 
+def _method_rejected_on_probe(engine: ScanEngine, method: str) -> "bool | None":
+    """Probe *method* against a NEW random, non-existent path and report whether the server rejects it.
+
+    This is non-destructive: the path does not exist, so a DELETE/PATCH cannot remove or alter any real
+    resource. A ``405 Method Not Allowed`` / ``501 Not Implemented`` means the method is genuinely not
+    handled — the ``Allow`` header merely advertised it declaratively — so the finding can be downgraded
+    to "declarative only" instead of a false MEDIUM. Any other status means the method is at least
+    routed (we never *upgrade* severity from this, only downgrade), so it is left as advertised.
+
+    Returns True when clearly rejected (405/501), False when routed/accepted, None on a network error.
+    """
+    marker = uuid.uuid4().hex
+    target = engine.url.rstrip("/") + f"/hades_{method.lower()}_{marker}"
+    try:
+        resp = engine.request(method, target, content=b"")
+    except httpx.HTTPError as exc:
+        logger.debug(f"http_methods: {method} probe error: {exc}")
+        return None
+    return resp.status_code in (405, 501)
+
+
 def _verify_trace(engine: ScanEngine) -> str:
     """Return 'confirmed' (XST), 'blocked', 'inconclusive', or 'error'."""
     marker = uuid.uuid4().hex
@@ -167,18 +188,33 @@ def run(engine: ScanEngine) -> list[Finding]:
             Severity.LOW, "Disable TRACE unless required.",
             {"method": "TRACE", "verified": False, "confidence": "medium"}))
 
-    # --- DELETE: never tested destructively; advertised-only ---
+    # --- DELETE: never tested destructively on a real path; a non-existent-path probe only confirms
+    #     whether the method is routed at all (safe — nothing exists there to delete). ---
     if "DELETE" in advertised:
-        findings.append(Finding(
-            MODULE, "DELETE Method Advertised",
-            "The Allow header lists DELETE. It was NOT tested (a real deletion would be destructive). "
-            "If unauthenticated DELETE works, an attacker could remove server-side resources.",
-            Severity.MEDIUM,
-            "Restrict DELETE to authenticated, authorised users — or disable it. Verify manually on a "
-            "disposable resource.",
-            {"method": "DELETE", "verified": False, "confidence": "medium"}))
+        rejected = _method_rejected_on_probe(engine, "DELETE") if active_ok else None
+        if rejected:
+            findings.append(Finding(
+                MODULE, "DELETE Advertised but Rejected on Test",
+                "The Allow header lists DELETE, but a probe against a non-existent path was rejected "
+                "(405/501) — the method is advertised declaratively but not actually handled.",
+                Severity.LOW, "Remove DELETE from the advertised methods if it is not used.",
+                {"method": "DELETE", "verified": False, "confidence": "high"}))
+        else:
+            note = ("" if rejected is None else
+                    " A probe against a non-existent path was routed (not 405/501), so the method is "
+                    "handled by the server.")
+            findings.append(Finding(
+                MODULE, "DELETE Method Advertised",
+                "The Allow header lists DELETE. A real deletion was NOT attempted (it would be "
+                f"destructive).{note} If unauthenticated DELETE works, an attacker could remove "
+                "server-side resources.",
+                Severity.MEDIUM,
+                "Restrict DELETE to authenticated, authorised users — or disable it. Verify manually on "
+                "a disposable resource.",
+                {"method": "DELETE", "verified": False, "confidence": "medium",
+                 "probe_routed": rejected is False}))
 
-    # --- CONNECT / PATCH: advertised-only ---
+    # --- CONNECT: advertised-only (no safe automated probe) ---
     if "CONNECT" in advertised:
         findings.append(Finding(
             MODULE, "CONNECT Method Advertised",
@@ -186,12 +222,24 @@ def run(engine: ScanEngine) -> list[Finding]:
             "if the server acts as an open proxy.",
             Severity.MEDIUM, "Disable CONNECT on the web server unless it is an intended proxy.",
             {"method": "CONNECT", "verified": False, "confidence": "medium"}))
+
+    # --- PATCH: non-existent-path probe downgrades a declarative-only advertisement ---
     if "PATCH" in advertised:
-        findings.append(Finding(
-            MODULE, "PATCH Method Advertised",
-            "The Allow header lists PATCH (partial resource modification). Ensure it is authenticated.",
-            Severity.LOW, "Confirm PATCH is intentional and access-controlled.",
-            {"method": "PATCH", "verified": False, "confidence": "medium"}))
+        rejected = _method_rejected_on_probe(engine, "PATCH") if active_ok else None
+        if rejected:
+            findings.append(Finding(
+                MODULE, "PATCH Advertised but Rejected on Test",
+                "The Allow header lists PATCH, but a probe against a non-existent path was rejected "
+                "(405/501) — advertised declaratively, not actually handled.",
+                Severity.INFO, "Remove PATCH from the advertised methods if it is not used.",
+                {"method": "PATCH", "verified": False, "confidence": "high"}))
+        else:
+            findings.append(Finding(
+                MODULE, "PATCH Method Advertised",
+                "The Allow header lists PATCH (partial resource modification). Ensure it is authenticated.",
+                Severity.LOW, "Confirm PATCH is intentional and access-controlled.",
+                {"method": "PATCH", "verified": False, "confidence": "medium",
+                 "probe_routed": rejected is False}))
 
     if not findings:
         findings.append(Finding(

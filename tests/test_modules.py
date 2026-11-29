@@ -3542,6 +3542,76 @@ class TestHttpMethods:
         findings = run(self._eng(_T()))
         assert not [f for f in findings if f.severity in (Severity.HIGH, Severity.CRITICAL, Severity.MEDIUM)]
 
+    def test_delete_rejected_on_probe_is_downgraded(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,DELETE,OPTIONS"})
+                if req.method == "DELETE":
+                    return httpx.Response(405)       # advertised declaratively, not actually handled
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        delete = [f for f in findings if f.raw.get("method") == "DELETE"]
+        assert delete and delete[0].severity == Severity.LOW
+        assert "Rejected on Test" in delete[0].title
+
+    def test_delete_routed_on_probe_stays_medium(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,DELETE,OPTIONS"})
+                if req.method == "DELETE":
+                    return httpx.Response(404)       # non-existent path, but DELETE is routed
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        delete = [f for f in findings if f.raw.get("method") == "DELETE"]
+        assert delete and delete[0].severity == Severity.MEDIUM
+        assert delete[0].raw.get("probe_routed") is True
+
+    def test_patch_rejected_on_probe_is_info(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,PATCH,OPTIONS"})
+                if req.method == "PATCH":
+                    return httpx.Response(501)
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        patch = [f for f in findings if f.raw.get("method") == "PATCH"]
+        assert patch and patch[0].severity == Severity.INFO
+        assert "Rejected on Test" in patch[0].title
+
+    def test_delete_patch_not_probed_in_passive_mode(self):
+        from scanner.web.http_methods import run
+
+        calls = {"delete": 0, "patch": 0}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,DELETE,PATCH,OPTIONS"})
+                if req.method == "DELETE":
+                    calls["delete"] += 1
+                    return httpx.Response(405)
+                if req.method == "PATCH":
+                    calls["patch"] += 1
+                    return httpx.Response(405)
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T(), profile="passive"))
+        assert calls == {"delete": 0, "patch": 0}     # no active probe in passive mode
+        delete = [f for f in findings if f.raw.get("method") == "DELETE"]
+        assert delete and delete[0].severity == Severity.MEDIUM   # advertised-only fallback
+
 
 # ---------------------------------------------------------------------------
 # broken_links tests
