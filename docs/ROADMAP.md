@@ -153,6 +153,17 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-11-29 (late) — **Java4Shell CVE-2026-114938 detector** (`scanner/vulns/java4shell_detect.py`,
+  CWE-787 / A06, version-based). CVE-2026-114938 is a HotSpot JVM AVX-512 Base64 out-of-bounds write —
+  not a Log4Shell library RCE, and per the CrowdStrike advisory it is not remotely fingerprintable by
+  banners/paths. So the module assesses it strictly by the Java runtime version *when it leaks over
+  HTTP* (Tomcat `X-Powered-By` `Java/17.0.x`, `Server` header, JDK build strings in error/stack-trace
+  and crawled pages), parses it (incl. legacy `1.8.0_x`) and compares against the exact affected
+  windows (17.0.6–17.0.21, ≤21.0.13, ≤25.0.5, ≤27.0.1; Java 8/11 not affected). A match is HIGH
+  "potentially vulnerable" with the AVX-512 hardware-gate and JVM-restart caveats; patched/unlisted/
+  unparsed/absent cases are INFO and honest about the HTTP limitation. Detection/passive. 26 tests
+  (full version→verdict matrix + HTTP sources + guards). Suite 683 → 709.
+
 - 2026-11-29 (late) — **Hardened + expanded the two new modules, many more tests** (660 → 683).
   **debug_endpoints**: added Actuator httpexchanges/httptrace (session-cookie/Authorization leak),
   configprops, loggers and Jolokia (JMX→RCE), plus Symfony Web Profiler and Go pprof/expvar; tightened

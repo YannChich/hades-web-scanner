@@ -4,6 +4,43 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-11-29 (nuit) — nouveau module : détection de « Java4Shell » (CVE-2026-114938) par la version
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Un module qui vérifie si une cible est vulnérable à Java4Shell, d'après la version de Java.**
+  Malgré son surnom, cette faille n'est **pas** un Log4Shell : c'est un bug de corruption mémoire dans
+  la machine virtuelle Java (HotSpot), dans sa routine de décodage Base64 accélérée « AVX-512 ».
+  L'avis de CrowdStrike est clair : **on ne peut pas la repérer à distance** par une simple bannière ou
+  une URL — il faut connaître la **version de Java**. Mon module fait donc exactement ça :
+  - il récupère la version de Java **quand elle fuite dans les réponses HTTP** (en-tête `X-Powered-By`
+    de Tomcat qui contient souvent `Java/17.0.x`, en-tête `Server`, ou une trace d'erreur qui affiche
+    « build 17.0.10 ») ;
+  - il la **compare aux plages exactes** annoncées comme vulnérables (Java 17.0.6 à 17.0.21, 21 jusqu'à
+    21.0.13, 25 jusqu'à 25.0.5, 27 jusqu'à 27.0.1 ; Java 8 et 11 standards ne sont pas concernés) ;
+  - si la version tombe dans la zone à risque → alerte **élevée** « potentiellement vulnérable », avec
+    deux avertissements importants : la faille ne touche **que certains processeurs** (x86-64 AVX-512,
+    Intel Ice Lake+ / AMD Zen 4+ — impossible à vérifier via le web), et **il faut redémarrer la JVM**
+    après avoir corrigé (patcher le fichier ne protège pas un processus déjà lancé).
+- **Honnête quand il ne sait pas.** Si aucune version de Java ne fuite en HTTP (le cas le plus
+  fréquent), Hades ne invente rien : il le dit clairement et explique qu'il faut vérifier la version
+  **sur la machine** (inventaire), pas via le web.
+
+**Les mots nouveaux**
+
+- **JVM (machine virtuelle Java)** : le programme qui exécute les applications Java ; la faille est dans
+  la JVM elle-même, pas dans le site.
+- **AVX-512** : un jeu d'instructions présent sur certains processeurs récents ; la faille n'existe que
+  là.
+- **CVE** : l'identifiant mondial unique d'une faille connue (ici CVE-2026-114938).
+
+**Pourquoi ça compte**
+
+C'est une faille très médiatisée : pouvoir dire rapidement « cette cible tourne sur une version de Java
+vulnérable » (quand l'info est disponible) est précieux. Et surtout, le module reste **rigoureux** : il
+n'alerte que sur une version réellement observée, affiche la version corrigée à viser, et rappelle les
+conditions (processeur, redémarrage) — pas de fausse alerte. 26 tests ajoutés ; suite 683 → 709.
+
 ## 2026-11-29 (nuit, suite) — j'ai musclé les deux nouveaux modules + beaucoup plus de tests
 
 **Ce que j'ai amélioré aujourd'hui**
