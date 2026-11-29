@@ -70,13 +70,21 @@ def _finding(inj: Injector, payload: str, signal: str,
     return Finding(
         module=MODULE,
         title=f"Server-Side Request Forgery: {inj.param}",
-        description=(f"Parameter '{inj.param}' makes the server fetch an attacker-supplied URL "
-                     f"({signal}). Payload: {payload!r}. SSRF can reach internal services and cloud "
-                     "metadata (stealing credentials) or pivot into the internal network."),
+        description=(f"Parameter '{inj.param}' causes the server to fetch an attacker-supplied URL and "
+                     f"return the result: the payload {payload!r} brought back {signal} — content only "
+                     "the server could reach. Impact: an attacker can read cloud instance metadata "
+                     "(stealing IAM credentials), reach internal-only services and admin panels, scan "
+                     "the internal network, or read local files via file://. Reported MEDIUM because the "
+                     "fetch is confirmed in-band; impact depends on what the server can reach — an "
+                     "out-of-band test raises this to proven blind SSRF."),
         severity=Severity.MEDIUM,
-        recommendation=("Validate and allowlist outbound destinations, block link-local/private ranges "
-                        "and non-http(s) schemes, and disable unused URL fetchers. Confirm with an "
-                        "out-of-band (OOB) interaction test."),
+        recommendation=("Allowlist outbound destinations by exact host, and resolve the hostname then "
+                        "re-check the resolved IP against a blocklist of link-local (169.254.0.0/16), "
+                        "loopback and RFC-1918 ranges to defeat DNS-rebinding; re-validate after every "
+                        "redirect (do not follow redirects to internal IPs). Permit only http/https, "
+                        "fetch through a dedicated egress proxy with no cloud-metadata access, and "
+                        "disable unused URL fetchers. Confirm exploitability with an out-of-band (OOB) "
+                        "interaction test."),
         raw={"location": inj.label, "parameter": inj.param, "payload": payload,
              "signal": signal, "proof_url": proof_url, "confidence": "medium",
              "verified": True,
@@ -93,8 +101,25 @@ def _strip_reflection(text: str, payload: str) -> str:
     return decoded.replace(payload, "").replace(unquote(payload), "")
 
 
+def _baseline_signals(inj: Injector) -> set[str]:
+    """Signatures already present for a benign URL value — such a response carries the content
+    independently of our SSRF payload (a monitoring/status page that lists cloud metadata, a text
+    endpoint quoting /etc/passwd), so those signatures cannot be trusted for this input."""
+    base = inj.inject("http://hades-ssrf-benign.invalid/")
+    if base is None:
+        return set()
+    body = _strip_reflection(base.text, "http://hades-ssrf-benign.invalid/")
+    low = body.lower()
+    if "<html" in low or "<!doctype" in low:
+        return set()
+    return {signal for _p, sig_re, signal in _PAYLOADS if sig_re.search(body)}
+
+
 def _test(inj: Injector) -> Finding | None:
+    pre_present = _baseline_signals(inj)
     for payload, sig_re, signal in _PAYLOADS:
+        if signal in pre_present:
+            continue  # signature already present for a benign value → untrustworthy
         resp = inj.inject(payload)
         if resp is None:
             continue
@@ -106,7 +131,8 @@ def _test(inj: Injector) -> Finding | None:
         if sig_re.search(body):
             return _finding(inj, payload, signal,
                             evidence(inj, payload, resp,
-                                     indicator=f"server-fetched content present: {signal}"))
+                                     indicator=f"server-fetched content present (absent in baseline): "
+                                               f"{signal}"))
     return None
 
 

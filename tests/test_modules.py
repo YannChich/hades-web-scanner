@@ -2839,6 +2839,20 @@ class TestSSRF:
         eng = _inj_engine(base_url, _T(), f"{base_url}/fetch?url=http://a")
         assert all(f.severity == Severity.INFO for f in run(eng))
 
+    def test_static_metadata_text_endpoint_is_not_false_positive(self, base_url):
+        """A plain-text endpoint that always echoes metadata-like text (a status/monitoring page),
+        regardless of the URL we inject, must not be read as SSRF (baseline guard)."""
+        from scanner.vulns.ssrf_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                # Same body for the benign baseline value AND the metadata payload → untrustworthy.
+                return httpx.Response(200, text="ami-id local-ipv4 instance-id iam/security-credentials/",
+                                      headers={"content-type": "text/plain"})
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/fetch?url=http://a")
+        assert all(f.severity == Severity.INFO for f in run(eng))
+
 
 # ---------------------------------------------------------------------------
 # robots_txt tests
