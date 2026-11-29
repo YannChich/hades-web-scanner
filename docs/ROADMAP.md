@@ -119,6 +119,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [ ] **CRLF / HTTP response-splitting indicators** (`scanner/vulns/crlf_detect.py`): inject an
   encoded `%0d%0a` sentinel header into reflected parameters and detect it surfacing in a response
   header (CWE-113). Detection-only; a clear, self-contained Track-1 module.
+- [ ] **Verbose error / stack-trace disclosure** (`scanner/web/error_disclosure.py`): detect framework
+  stack traces / debug pages in responses (Python traceback, Java stack, .NET yellow-screen, PHP
+  warnings) — path/version/SQL leakage (CWE-209). Passive, signature + baseline.
+- [ ] **Secrets exposure scanner** (`scanner/web/secrets_scan.py`): tight regexes for cloud keys
+  (AWS/GCP/Azure), tokens (Stripe/Slack/GitHub) and PEM private keys in HTML/JS/headers — broader than
+  `llm_recon` (AI-only). Entropy + context guards to stay low-FP.
+- [ ] **Subresource Integrity (SRI) missing** (`scanner/web/sri_check.py`): third-party `<script>`/
+  `<link>` without an `integrity` attribute (CWE-353). Passive.
+- [ ] **HTTP Parameter Pollution (HPP)**: probe how the app resolves `?x=1&x=2` (first/last/concat).
 - [x] **Mixed-content / insecure-resource audit** (`scanner/web/mixed_content.py`): on an HTTPS page,
   flag `http://` scripts/iframes/forms and form `action`s posting over cleartext (CWE-319) — a quick,
   high-signal passive posture check.
@@ -143,6 +152,18 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-11-29 (late) — **Two new detection modules** (new attack-surface coverage), each with tests:
+  **debug_endpoints** (`scanner/web/debug_endpoints.py`, CWE-215 / A05) — detects exposed
+  debug/management/monitoring surfaces by content signature (never status alone, with a homepage/
+  soft-404 guard): Spring Boot Actuator (env/beans/mappings/threaddump/health + heapdump via HEAD so
+  it is never downloaded), phpinfo(), Werkzeug/Flask interactive debugger and Django DEBUG=True (via a
+  benign 404 probe), Laravel Telescope/Debugbar, Rails /rails/info/routes, Apache mod_status and a
+  Prometheus /metrics endpoint; severities scaled by impact (heapdump/Werkzeug CRITICAL). 8 tests.
+  **openapi_discovery** (`scanner/web/openapi_discovery.py`, CWE-200 / A05) — finds and parses exposed
+  OpenAPI/Swagger specs at the conventional locations, enumerates every declared operation (and counts
+  state-changing / admin-looking routes) as an attack-surface aid; LOW (public specs are often
+  intentional), with a Swagger-UI INFO fallback. 5 tests. Suite 647 → 660.
 
 - 2026-11-29 (late) — **Injection false-positive hardening + tests** (second pass, after real-world FP
   reports on the injection detectors). Suite 638 → 647.

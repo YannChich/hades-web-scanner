@@ -4,6 +4,48 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-11-29 (nuit) — deux nouveaux modules : endpoints de debug exposés + découverte d'API (Swagger/OpenAPI)
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Détection des pages de debug / d'administration laissées ouvertes.** Beaucoup de frameworks
+  embarquent des pages techniques très bavardes, censées rester privées, mais souvent accessibles en
+  production. Hades les cherche maintenant et confirme chaque trouvaille par le **contenu** de la page
+  (pas juste un code 200), pour éviter les fausses alertes. Exemples repérés : Spring Boot Actuator
+  (`/actuator/env` = mots de passe et config ; `/actuator/heapdump` = **image mémoire** avec des
+  secrets → critique, vérifié sans la télécharger), `phpinfo()`, la console de debug **Werkzeug/Flask**
+  (exécution de code → critique), les pages d'erreur **Django** en mode DEBUG, **Laravel Telescope**,
+  les routes **Rails**, le `server-status` d'Apache et un endpoint **Prometheus `/metrics`**.
+- **Découverte automatique des API (Swagger / OpenAPI).** Une « spec » d'API est le plan complet d'une
+  API : toutes ses URL, toutes ses méthodes. Quand elle est accessible (`/openapi.json`,
+  `/swagger.json`, `/v3/api-docs`…), Hades la **télécharge, la lit et liste tous les points d'entrée**
+  déclarés — y compris ceux que le crawl HTML ne voit jamais. Il compte aussi les opérations qui
+  **modifient des données** (POST/PUT/DELETE) et repère les routes qui ont l'air **admin/interne**.
+  C'est un gros gain pour tester une API : on découvre d'un coup toute la surface.
+
+**Les mots nouveaux**
+
+- **Endpoint de debug/management** : une URL technique (diagnostic, configuration, supervision) prévue
+  pour les développeurs/admins, dangereuse si elle est publique.
+- **Heap dump** : une copie de la mémoire vive de l'application — elle contient souvent des mots de
+  passe et des jetons en clair.
+- **Spec OpenAPI / Swagger** : un fichier qui décrit toute une API (ses URL et méthodes), lisible par
+  les machines.
+
+**Pourquoi ça compte**
+
+Ces deux modules élargissent la **surface** que Hades sait voir. Les endpoints de debug sont une cause
+très fréquente de fuite grave (un `/actuator/env` ou un heapdump ouvert = secrets exposés). Et une spec
+d'API exposée révèle d'un coup tous les points d'entrée à tester — exactement ce qu'un pentester veut au
+début d'un audit d'API. Les deux restent en **détection pure** (aucune action offensive) et confirment
+par le contenu pour limiter les fausses alertes. Suite de tests : 647 → 660.
+
+**La suite**
+
+Idées suivantes notées dans le backlog : détection des traces d'erreur/stack traces, scanner de secrets
+(clés cloud/tokens), vérification de l'intégrité des ressources tierces (SRI), et pollution de
+paramètres HTTP (HPP).
+
 ## 2026-11-29 (tard) — chasse aux fausses alertes sur les injections (SQLi, XSS, cmd, SSTI, LFI)
 
 **Le contexte** : tu avais encore souvent des **fausses alertes** sur les détecteurs d'injection. J'ai

@@ -525,7 +525,7 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 </details>
 
 <details>
-<summary><b>Website &amp; Misconfiguration (25)</b></summary>
+<summary><b>Website &amp; Misconfiguration (27)</b></summary>
 
 `headers_check` &middot; `robots_txt` &middot; `sitemap` &middot; `cms_detect` &middot; `admin_panel`
 &middot; `dir_scan` &middot; `subdomain_scan` (+ takeover) &middot; `broken_links` &middot;
@@ -536,7 +536,9 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 `blacklist_check` &middot; `screenshot` &middot; `graphql_detect` (introspection) &middot;
 `host_header` (injection / cache-poisoning indicators) &middot;
 `csrf_detect` (missing anti-CSRF token on state-changing forms) &middot;
-`mixed_content` (cleartext http:// resources on HTTPS pages)
+`mixed_content` (cleartext http:// resources on HTTPS pages) &middot;
+`debug_endpoints` (exposed Actuator / phpinfo / debug consoles) &middot;
+`openapi_discovery` (exposed OpenAPI/Swagger API spec)
 
 </details>
 
