@@ -217,15 +217,20 @@ def _test_param(engine: ScanEngine, url: str, param: str, allow_time: bool) -> F
     base2 = _get(engine, url)
     page_stable = base is not None and base2 is not None and _similar(base.text, base2.text)
 
-    # 1. Error-based — the DBMS error must be INTRODUCED by our payload, not already present in the
-    # clean response (a page that normally prints "SQL error ..." text would otherwise false-positive).
-    if not base_has_error:
+    # 1. Error-based — the DBMS error must be INTRODUCED specifically by a SQL metacharacter, not by
+    # any odd input. Two guards: (a) the clean baseline must be error-free, and (b) a benign, unusual
+    # but non-breaking control value must NOT trigger the error either — otherwise the endpoint simply
+    # returns a generic DB/500 error page for anything it can't parse, which is not SQL injection.
+    control = _get(engine, _inject(url, param, "hades9271control"))
+    control_has_error = control is not None and _detect_error(control.text) is not None
+    if not base_has_error and not control_has_error:
         for _name, payload in _ERROR_PAYLOADS:
             resp = _get(engine, _inject(url, param, payload))
             if resp and (db := _detect_error(resp.text)):
                 return _finding(url, param, "error-based", payload, db,
                                 _evidence(param, payload, resp,
-                                          f"{db} SQL error signature appeared (absent in baseline)"))
+                                          f"{db} SQL error signature appeared for a SQL metacharacter "
+                                          f"but not for a benign control value (absent in baseline)"))
 
     # 2. Boolean-based blind — only on a stable page, and the split must REPRODUCE (two independent
     #    rounds) before we trust it. A one-off divergence from a flaky/dynamic page is discarded.
@@ -254,12 +259,18 @@ def _test_param(engine: ScanEngine, url: str, param: str, allow_time: bool) -> F
                 # Confirm the delay scales with the requested sleep (rules out a slow endpoint).
                 short_t = _timed_get(engine, _inject(url, param, tmpl.format(v=orig, t=_TIME_SHORT)))
                 if short_t is not None and (long_t - short_t) >= (_TIME_LONG - _TIME_SHORT) - 1.5:
+                    # Re-confirm the long delay so a one-off network spike can't fake a time-based hit:
+                    # the SLEEP must reproduce on a second run.
+                    confirm_t = _timed_get(engine, _inject(url, param, tmpl.format(v=orig, t=_TIME_LONG)))
+                    if confirm_t is None or (confirm_t - baseline_t) < _TIME_LONG - 1.5:
+                        continue  # the delay didn't reproduce → network jitter, not an injected SLEEP
                     long_payload = tmpl.format(v=orig, t=_TIME_LONG)
                     return _finding(
                         url, param, "time-based blind", long_payload, db,
                         [f"injected into URL parameter '{param}': {ev.note(long_payload)[:80]}",
-                         f"matched: {db} delay scales with sleep — {long_t:.1f}s (SLEEP {_TIME_LONG}) "
-                         f"vs {short_t:.1f}s (SLEEP {_TIME_SHORT}) vs {baseline_t:.1f}s baseline"])
+                         f"matched: {db} delay scales with sleep and reproduced — {long_t:.1f}s/"
+                         f"{confirm_t:.1f}s (SLEEP {_TIME_LONG}) vs {short_t:.1f}s (SLEEP {_TIME_SHORT}) "
+                         f"vs {baseline_t:.1f}s baseline"])
     return None
 
 

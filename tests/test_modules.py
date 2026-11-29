@@ -2029,6 +2029,52 @@ class TestSqliDetect:
         findings = run(eng)
         assert not any(f.raw.get("technique") == "boolean-based blind" for f in findings)
 
+    def test_generic_error_page_is_not_error_based_sqli(self, base_url):
+        """An endpoint that returns a DB-error-looking page for ANY odd input (not just a SQL
+        metacharacter) must not be flagged error-based — the benign control value triggers it too."""
+        from scanner.vulns.sqli_detect import run
+        from scanner.crawler import CrawlResult
+
+        err = "<html>Database error: you have an error in your SQL syntax</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                val = parse_qs(urlparse(str(request.url)).query).get("id", [""])[0]
+                # Anything that isn't the plain baseline '1' yields the generic DB error page —
+                # including the benign control value 'hades9271control'.
+                if val and val != "1":
+                    return httpx.Response(200, text=err)
+                return httpx.Response(200, text="<html>ok, record found</html>")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/p?id=1"]))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        assert not any(f.raw.get("technique") == "error-based" for f in run(eng))
+
+    def test_time_based_requires_reproduced_delay(self, base_url, monkeypatch):
+        """A one-off slow response (network spike) that does not reproduce must not be time-based SQLi."""
+        from scanner.vulns import sqli_detect
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/p?id=1"]))
+        eng.request = MagicMock(return_value=httpx.Response(200, text="<html>same</html>"))
+
+        calls = {"long": 0}
+
+        def flaky_timed(engine, url):
+            from urllib.parse import unquote
+            u = unquote(url)
+            if "SLEEP(5)" in u or "0:0:5" in u or "pg_sleep(5)" in u:
+                calls["long"] += 1
+                return 5.2 if calls["long"] == 1 else 0.1   # slow once, then fast (a spike, not SQLi)
+            if "SLEEP(2)" in u or "0:0:2" in u or "pg_sleep(2)" in u:
+                return 2.1
+            return 0.1
+
+        monkeypatch.setattr(sqli_detect, "_timed_get", flaky_timed)
+        assert not any(f.raw.get("technique") == "time-based blind" for f in sqli_detect.run(eng))
+
     def test_dynamic_page_does_not_fake_boolean_sqli(self, base_url):
         """A page whose body changes every request (CSRF token / timestamp) must not be read as a
         boolean-blind split: the stability probe sees two clean responses already differ and skips it."""
