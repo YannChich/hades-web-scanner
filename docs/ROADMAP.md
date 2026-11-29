@@ -69,6 +69,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [x] **Insecure-deserialization indicators** (`scanner/vulns/deser_detect.py`): spot serialized
   blobs in params/cookies (Java `rO0`, PHP `O:`, .NET viewstate, Python pickle) and flag them with
   the matching risk; detection/heuristic only — no gadget execution.
+- [x] **CSRF token-absence detection** (`scanner/web/csrf_detect.py`): read crawl-discovered forms and
+  flag every state-changing (POST) form with no recognisable anti-CSRF synchroniser token
+  (Django/Rails/Laravel/ASP.NET/WordPress/Magento/Drupal names + generic csrf/xsrf/forgery match).
+  Detection-only — never submits a form. LOW indicator by default (SameSite=Lax default mitigates),
+  MEDIUM when a session cookie is served SameSite=None; login forms noted as login-CSRF exposed.
 
 ### Track 2 — New active capabilities (gated behind `--exploit`, verified)
 
@@ -111,6 +116,14 @@ natively for Hades' Python CLI architecture — no code is copied.
   contact/expiry — a quick credibility + recon win.
 - [x] Config file support (`hades.toml`) for default flags per project.
 - [ ] More unit tests: raise coverage on `scanner/vulns/*` and `scanner/output/*`.
+- [ ] **CRLF / HTTP response-splitting indicators** (`scanner/vulns/crlf_detect.py`): inject an
+  encoded `%0d%0a` sentinel header into reflected parameters and detect it surfacing in a response
+  header (CWE-113). Detection-only; a clear, self-contained Track-1 module.
+- [ ] **Mixed-content / insecure-resource audit** (`scanner/web/mixed_content.py`): on an HTTPS page,
+  flag `http://` scripts/iframes/forms and form `action`s posting over cleartext (CWE-319) — a quick,
+  high-signal passive posture check.
+- [ ] **HTTP method / CORS write-method breadth**: confirm whether `PUT`/`DELETE`/`PATCH` are actually
+  accepted (not just listed by `OPTIONS`) with safe, non-mutating probes — reduce `http_methods` FPs.
 - [x] CI workflow (GitHub Actions): run `pytest` + `check_imports` on every push/PR.
 - [x] `--fail-on <severity>` CI gate: exit non-zero when a finding at/above the given severity is
   present (and honours `.hadesignore`), so Hades can gate a pipeline the way `nuclei -severity` does.
@@ -128,6 +141,18 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-11-29 — CSRF token-absence detection (`scanner/web/csrf_detect.py`, Track 1, detection-only,
+  CWE-352 / A01). A new web-active module (added force-de-proposition — CSRF was an unlisted gap in a
+  scanner that already covered most of the OWASP Top 10). It reads the forms Hades already discovered
+  during the crawl and flags every state-changing (POST) form whose field set carries no recognisable
+  anti-CSRF synchroniser token, matching the names used by Django / Rails / Laravel / ASP.NET /
+  WordPress / Magento / Drupal plus a generic `csrf`/`xsrf`/`forgery` substring. Never submits or
+  replays a form. Reported as an **indicator** (LOW) because a modern browser's `SameSite=Lax` default
+  already blocks the cross-site top-level POST most CSRF relies on; upgraded to MEDIUM only when a
+  session cookie is served explicitly `SameSite=None` (the classic exploitable shape restored). Login
+  forms are noted as *login-CSRF* exposed. Wired into the taxonomy, skill map
+  (`performing-csrf-attack-simulation`) and RedTeam-tool map; 17 tests. Suite 573 → 589 green.
 
 - 2026-11-28 — Four self-contained backlog items shipped, balanced across the three tracks, each
   with tests + docs; suite 553 → 573 green:

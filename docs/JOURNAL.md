@@ -4,6 +4,52 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-11-29 (Hades repère les formulaires sans protection anti-CSRF)
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Un nouveau module de détection : la protection CSRF manquante sur les formulaires.** Beaucoup de
+  sites ont des formulaires qui *changent quelque chose* quand on les envoie (changer son mot de passe,
+  faire un virement, publier un message…). Pour éviter qu'un attaquant piège la victime et envoie ce
+  formulaire à sa place, le site doit y glisser un **jeton anti-CSRF** (une sorte de mot de passe à
+  usage unique caché dans le formulaire). Hades regarde maintenant **tous les formulaires qu'il a
+  trouvés** pendant son exploration, et prévient quand un formulaire « qui change quelque chose » n'a
+  **aucun de ces jetons de protection**.
+- **Il reconnaît les jetons de tous les grands frameworks.** Chaque technologie web nomme ce jeton
+  différemment (Django, Rails, Laravel, ASP.NET, WordPress, Magento, Drupal…). Hades connaît tous ces
+  noms, donc il ne crie pas au loup quand la protection est bien là sous un nom qu'il ne connaîtrait
+  pas.
+- **Il reste prudent pour éviter les fausses alertes.** Les navigateurs modernes bloquent déjà en
+  partie ce type d'attaque (grâce à un réglage de cookie appelé « SameSite »). Du coup, par défaut
+  Hades classe le problème en **faible** (une faiblesse, mais pas forcément exploitable tout de suite).
+  Il ne le monte en **moyen** que si le cookie de session du site est réglé pour autoriser justement
+  ce genre de requête venue d'un autre site (le cas vraiment dangereux).
+- **Il signale les formulaires de connexion.** Si c'est un formulaire de login sans protection, Hades
+  précise que c'est un cas particulier appelé *login CSRF* (l'attaquant peut connecter discrètement la
+  victime sur un compte qu'il contrôle).
+- **Il ne touche à rien.** Comme toujours, c'est de la **détection pure** : Hades regarde, mais
+  n'envoie jamais le formulaire et ne fait aucune action à la place de l'utilisateur.
+
+**Les mots nouveaux**
+
+- **CSRF (Cross-Site Request Forgery, « falsification de requête »)** : une attaque où un site piégé
+  fait exécuter une action à votre place sur un autre site où vous êtes connecté, sans votre accord.
+- **Jeton anti-CSRF (jeton synchroniseur)** : un code secret caché dans un formulaire ; le serveur le
+  vérifie à l'envoi, ce qu'un attaquant extérieur ne peut pas deviner.
+- **SameSite** : un réglage de cookie qui dit au navigateur de ne pas envoyer le cookie quand la
+  requête vient d'un autre site — c'est ce qui bloque une bonne partie des attaques CSRF aujourd'hui.
+
+**Pourquoi ça compte**
+
+Le CSRF fait partie des grands classiques de la sécurité web (catégorie « contrôle d'accès cassé » de
+l'OWASP Top 10). C'était un vrai trou dans Hades : il détectait déjà presque tout le Top 10, mais pas
+ça. Un pentester voit maintenant d'un coup d'œil quels formulaires sensibles sont mal protégés.
+
+**La suite**
+
+Ajouter la détection du « CRLF / découpage de réponse HTTP » (une autre faille d'injection classique),
+ou l'audit du « contenu mixte » (une page HTTPS qui charge des ressources en HTTP non sécurisé).
+
 ## 2026-11-28 (depuis quand une faille traîne, un « contrat » pour le rapport, confusion d'algo JWT, et un fichier de config)
 
 **Ce que j'ai ajouté aujourd'hui**
