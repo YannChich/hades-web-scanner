@@ -4,7 +4,7 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
-## 2026-11-29 (formulaires sans protection anti-CSRF + pages HTTPS qui chargent du non-sécurisé)
+## 2026-11-29 (anti-CSRF manquant + contenu mixte HTTPS + moins de fausses alertes sur les méthodes HTTP)
 
 **Ce que j'ai ajouté aujourd'hui**
 
@@ -58,10 +58,19 @@ l'OWASP Top 10). C'était un vrai trou dans Hades : il détectait déjà presque
 Hades le signale maintenant automatiquement. Un pentester voit d'un coup d'œil quels formulaires
 sensibles sont mal protégés et quelles pages HTTPS laissent passer du trafic en clair.
 
+- **Moins de fausses alertes sur les méthodes HTTP (DELETE / PATCH).** Un serveur web annonce parfois
+  dans un en-tête la liste des « méthodes » autorisées (GET, POST, DELETE, PATCH…). Mais cette liste
+  est juste *déclarative* : il arrive que DELETE soit annoncé alors qu'en vrai le serveur le refuse.
+  Avant, Hades le signalait quand même comme un risque → fausse alerte. Maintenant il fait un petit
+  test **inoffensif** : il tente la méthode sur une adresse **qui n'existe pas** (donc il ne peut rien
+  casser ni supprimer). Si le serveur répond « méthode non autorisée », Hades comprend que c'était du
+  vent et **baisse l'alerte**. Résultat : des rapports plus fiables, avec moins de bruit à trier pour
+  le pentester.
+
 **La suite**
 
 Ajouter la détection du « CRLF / découpage de réponse HTTP » (une autre faille d'injection classique),
-et continuer à élargir la couverture des failles web.
+et continuer à élargir la couverture des failles web tout en réduisant les fausses alertes.
 
 ## 2026-11-28 (depuis quand une faille traîne, un « contrat » pour le rapport, confusion d'algo JWT, et un fichier de config)
 

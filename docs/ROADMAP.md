@@ -122,8 +122,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [x] **Mixed-content / insecure-resource audit** (`scanner/web/mixed_content.py`): on an HTTPS page,
   flag `http://` scripts/iframes/forms and form `action`s posting over cleartext (CWE-319) — a quick,
   high-signal passive posture check.
-- [ ] **HTTP method / CORS write-method breadth**: confirm whether `PUT`/`DELETE`/`PATCH` are actually
+- [x] **HTTP method / CORS write-method breadth**: confirm whether `PUT`/`DELETE`/`PATCH` are actually
   accepted (not just listed by `OPTIONS`) with safe, non-mutating probes — reduce `http_methods` FPs.
+  *(PUT was already round-trip-verified; DELETE/PATCH now probed against a non-existent path and
+  downgraded to declarative-only on a 405/501.)*
 - [x] CI workflow (GitHub Actions): run `pytest` + `check_imports` on every push/PR.
 - [x] `--fail-on <severity>` CI gate: exit non-zero when a finding at/above the given severity is
   present (and honours `.hadesignore`), so Hades can gate a pipeline the way `nuclei -severity` does.
@@ -141,6 +143,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-11-29 — http_methods accuracy pass (Track 3, reduce false positives). The `Allow` header is
+  declarative, so reporting DELETE/PATCH straight from it over-reports. DELETE and PATCH are now probed
+  against a NEW random, non-existent path (safe — nothing exists there to delete or alter) and, only
+  when the server answers 405/501, the finding is downgraded to "advertised but rejected on test"
+  (DELETE LOW, PATCH INFO) instead of a false MEDIUM. The probe only ever downgrades, never upgrades,
+  and runs only when active testing is permitted (skipped in passive/safe mode). 4 tests.
 
 - 2026-11-29 — Mixed-content / insecure-resource audit (`scanner/web/mixed_content.py`, Track 1,
   passive, CWE-319 / A02). Parses the HTML already fetched during the crawl and flags absolute
