@@ -9328,3 +9328,109 @@ class TestOpenapiDiscovery:
         import config
         assert "scanner.web.openapi_discovery" in config.PROFILE_MODULES["full"]
         assert config.FINDING_TAXONOMY["openapi_discovery"]["cwe"] == "CWE-200"
+
+
+# ---------------------------------------------------------------------------
+# java4shell_detect tests (version-based CVE-2026-114938 assessment)
+# ---------------------------------------------------------------------------
+
+class TestJava4Shell:
+    def _eng(self, base_url, transport):
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
+        return eng
+
+    def _home(self, base_url, *, headers=None, body="<html>ok</html>"):
+        """Engine whose homepage carries *headers*/*body* and 404s elsewhere."""
+        h, b = headers or {}, body
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/":
+                    return httpx.Response(200, text=b, headers=h)
+                return httpx.Response(404, text="not found")
+
+        return self._eng(base_url, _T())
+
+    # ── version parsing / assessment (pure logic) ──
+    @pytest.mark.parametrize("version,verdict", [
+        ("17.0.6", "vulnerable"), ("17.0.10", "vulnerable"), ("17.0.21", "vulnerable"),
+        ("17.0.21.1", "patched"), ("17.0.22", "patched"), ("17.0.5", "patched"),
+        ("21.0.13", "vulnerable"), ("21.0.0", "vulnerable"), ("21.0.13.1", "patched"),
+        ("25.0.5", "vulnerable"), ("25.0.6", "patched"),
+        ("27.0.1", "vulnerable"), ("27.0.1.1", "patched"), ("27.0.2", "patched"),
+        ("1.8.0_131", "not_affected"), ("11.0.20", "not_affected"),
+        ("20.0.1", "unlisted"), ("19.0.2", "unlisted"),
+    ])
+    def test_version_assessment(self, version, verdict):
+        from scanner.vulns.java4shell_detect import _parse_java_version, _assess
+        ver = _parse_java_version(version)
+        assert ver is not None
+        assert _assess(ver)[0] == verdict
+
+    def test_unparseable_version_returns_none(self):
+        from scanner.vulns.java4shell_detect import _parse_java_version
+        assert _parse_java_version("not-a-version") is None
+        assert _parse_java_version("") is None
+
+    # ── HTTP detection ──
+    def test_tomcat_xpoweredby_vulnerable_is_high(self, base_url):
+        from scanner.vulns.java4shell_detect import run
+        eng = self._home(base_url, headers={
+            "x-powered-by": "Servlet/4.0 JSP/2.3 (Apache Tomcat/9.0.50 Java/17.0.10)"})
+        hi = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert hi and hi[0].raw["java_version"] == "17.0.10"
+        assert hi[0].raw["cve"] == "CVE-2026-114938"
+        assert hi[0].raw["fixed_version"] == "17.0.21.1"
+        assert hi[0].cwe == "CWE-787"
+        assert hi[0].verified is False          # version-based inference, not active proof
+
+    def test_server_header_patched_version_is_info(self, base_url):
+        from scanner.vulns.java4shell_detect import run
+        eng = self._home(base_url, headers={"server": "nginx Java/21.0.13.1"})
+        assert not [f for f in run(eng) if f.severity == Severity.HIGH]
+        info = [f for f in run(eng) if f.severity == Severity.INFO]
+        assert info and "Not in Affected Range" in info[0].title
+
+    def test_build_string_in_error_page_is_detected(self, base_url):
+        from scanner.vulns.java4shell_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>ok</html>")
+                # a non-existent path yields a stack-trace error page naming the JDK build
+                return httpx.Response(500, text=(
+                    "<pre>java.lang.NullPointerException\n\tat app.Main(Main.java:10)\n"
+                    "OpenJDK Runtime Environment (build 25.0.5+9)</pre>"))
+
+        hi = [f for f in run(self._eng(base_url, _T())) if f.severity == Severity.HIGH]
+        assert hi and hi[0].raw["java_version"] == "25.0.5"
+        assert hi[0].raw["affected_line"] == 25
+
+    def test_legacy_java8_not_affected_is_info(self, base_url):
+        from scanner.vulns.java4shell_detect import run
+        eng = self._home(base_url, headers={
+            "x-powered-by": "Servlet/3.1 (Apache Tomcat/8.5.70 Java/1.8.0_131)"})
+        findings = run(eng)
+        assert not [f for f in findings if f.severity == Severity.HIGH]
+        assert any(f.severity == Severity.INFO for f in findings)
+
+    def test_no_java_version_exposed_is_info(self, base_url):
+        from scanner.vulns.java4shell_detect import run
+        eng = self._home(base_url, headers={"server": "nginx/1.25.0"})
+        findings = run(eng)
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "No JVM Version Exposed" in findings[0].title
+
+    def test_unlisted_major_line_is_info_not_high(self, base_url):
+        from scanner.vulns.java4shell_detect import run
+        eng = self._home(base_url, headers={"server": "Java/20.0.1"})
+        findings = run(eng)
+        assert not [f for f in findings if f.severity == Severity.HIGH]
+        assert any("20.0.1" in str(f.raw.get("assessed")) for f in findings)
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.vulns.java4shell_detect" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["java4shell_detect"]["cwe"] == "CWE-787"
