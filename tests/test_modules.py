@@ -8552,3 +8552,62 @@ class TestVulnMiscBehaviour:
         assert steps and steps[0]["step"] == 1
         assert all("commix" in s["command"] for s in steps)
         assert "<injectable request>" in steps[0]["command"]
+
+
+class TestJwtAndInjectorCoverage:
+    def test_alg_confusion_noop_without_key(self):
+        from scanner.vulns import jwt_attacks
+        header = {"alg": "RS256"}
+        # No retrievable public key → the confusion check must return nothing (not a crash/FP).
+        assert jwt_attacks._alg_confusion("a.b.c", header, {"role": "admin"}, None, None) == []
+
+    def test_alg_confusion_noop_for_symmetric_alg(self):
+        from scanner.vulns import jwt_attacks
+        # Even with a key present, an HS256 token is not an algorithm-confusion candidate.
+        assert jwt_attacks._alg_confusion("a.b.c", {"alg": "HS256"}, {}, None,
+                                          ("/jwks.json", {"kty": "RSA", "n": "x", "e": "AQAB"})) == []
+
+    def test_alg_confusion_via_openid_discovery_jwks_uri(self):
+        """The RS256→HS256 risk is found when the key is published via an OpenID discovery jwks_uri."""
+        from scanner.vulns import jwt_attacks
+        from scanner.crawler import CrawlResult
+        jwks, token = _rsa_jwks_and_token()
+        oidc = '{"issuer":"http://jwt.test","jwks_uri":"http://jwt.test/oauth/keys"}'
+        responses = {
+            "http://jwt.test/.well-known/openid-configuration":
+                httpx.Response(200, text=oidc, headers={"content-type": "application/json"}),
+            "http://jwt.test/oauth/keys":
+                httpx.Response(200, text=jwks, headers={"content-type": "application/json"}),
+        }
+        eng = ScanEngine("http://jwt.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'"{token}"'}))
+        eng._client = httpx.Client(transport=MockTransport(responses, default_status=404),
+                                   follow_redirects=True, verify=False)
+        ac = [f for f in jwt_attacks.run(eng) if "Algorithm-Confusion" in f.title]
+        assert ac and ac[0].raw.get("jwks_source") == "/oauth/keys"
+
+    def test_token_from_request_cookie_is_labelled(self):
+        """A JWT supplied via --cookies is labelled as a live request cookie, not page source."""
+        from scanner.vulns import jwt_attacks
+        from scanner.crawler import CrawlResult
+        tok = _make_jwt({"role": "admin"}, secret="secret")
+        eng = ScanEngine("http://jwt.test", rate_delay=0, cookies=f"session={tok}")
+        eng.get_crawl = MagicMock(return_value=CrawlResult())
+        eng._client = httpx.Client(transport=_All404(), follow_redirects=True, verify=False)
+        crit = [f for f in jwt_attacks.run(eng) if f.severity == Severity.CRITICAL]
+        assert crit and crit[0].raw.get("token_source") == "request cookie"
+        # a live cookie token must NOT carry the "documentation/example" caveat
+        assert "documentation/example" not in crit[0].description
+
+    def test_iter_injectors_includes_form_fields(self, base_url):
+        """iter_injectors surfaces POST form fields (a POST injector has no proof URL)."""
+        from scanner.vulns._common import iter_injectors
+        from scanner.crawler import CrawlResult, Form
+        form = Form(action=f"{base_url}/submit", method="post",
+                    fields={"comment": "x", "name": "y"}, source_url=f"{base_url}/page")
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(forms=[form]))
+        names = {i.param for i in iter_injectors(eng)}
+        assert {"comment", "name"} <= names
+        form_inj = [i for i in iter_injectors(eng) if i.param == "comment"][0]
+        assert form_inj.proof is None       # POST form → no shareable GET proof URL
