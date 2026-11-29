@@ -2726,6 +2726,30 @@ class TestCommandInjection:
         crit = [f for f in command_injection.run(eng) if f.severity == Severity.CRITICAL]
         assert crit and crit[0].raw["technique"] == "time-based"
 
+    def test_time_based_requires_reproduced_delay(self, base_url, monkeypatch):
+        """A one-off slow response that does not reproduce must not be reported as time-based RCE."""
+        from scanner.vulns import command_injection
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/c?q=1"]))
+        eng.request = MagicMock(return_value=httpx.Response(200, text="benign"))
+
+        calls = {"long": 0}
+
+        def flaky_timed(engine, url, **k):
+            from urllib.parse import unquote_plus
+            u = unquote_plus(url)
+            if "sleep 5" in u or "timeout /t 5" in u or "ping -n 5" in u:
+                calls["long"] += 1
+                return 5.2 if calls["long"] == 1 else 0.1   # slow once, then fast → a spike
+            if "sleep 2" in u or "timeout /t 2" in u or "ping -n 2" in u:
+                return 2.1
+            return 0.1
+
+        monkeypatch.setattr(command_injection, "timed_get", flaky_timed)
+        assert not [f for f in command_injection.run(eng) if f.raw.get("technique") == "time-based"]
+
     def test_safe_mode_skips(self):
         from scanner.vulns.command_injection import run
         from config import SAFE_MODE_RATE_DELAY

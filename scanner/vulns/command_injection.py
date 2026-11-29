@@ -109,12 +109,16 @@ def _test(engine: ScanEngine, inj: Injector, allow_time: bool) -> Finding | None
                     continue
                 short_t = timed_get(engine, inj.proof(tmpl.format(t=_TIME_SHORT)))
                 if short_t is not None and (long_t - short_t) >= (_TIME_LONG - _TIME_SHORT) - 1.5:
+                    # Re-confirm the long delay so a one-off network spike can't fake a hit.
+                    confirm_t = timed_get(engine, inj.proof(tmpl.format(t=_TIME_LONG)))
+                    if confirm_t is None or (confirm_t - base) < _TIME_LONG - 1.5:
+                        continue  # delay didn't reproduce → jitter, not an injected sleep
                     long_payload = tmpl.format(t=_TIME_LONG)
                     return _finding(
                         inj, long_payload, "time-based", "",
                         [f"injected into {inj.label}: {long_payload}",
-                         f"matched: response delay scales — {long_t:.1f}s (t={_TIME_LONG}) vs "
-                         f"{short_t:.1f}s (t={_TIME_SHORT}) vs {base:.1f}s baseline"])
+                         f"matched: response delay scales and reproduced — {long_t:.1f}s/{confirm_t:.1f}s "
+                         f"(t={_TIME_LONG}) vs {short_t:.1f}s (t={_TIME_SHORT}) vs {base:.1f}s baseline"])
     return None
 
 
