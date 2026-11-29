@@ -5402,6 +5402,26 @@ class TestAuthBypass:
         eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
         assert auth_bypass.run(eng) == []
 
+    def test_mutation_to_login_page_is_not_a_bypass(self):
+        """A 403 path whose mutation returns a 200 LOGIN page is not a bypass — you still must log in."""
+        from scanner.vulns import auth_bypass
+
+        login = ("<html><body><h1>Sign in</h1><form>"
+                 "<input name='user'><input type='password' name='pw'></form></body></html>")
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                p = req.url.path
+                if p == "/admin":
+                    return httpx.Response(403, text="Forbidden")
+                if p.lower().startswith("/admin"):
+                    return httpx.Response(200, text=login)   # mutations land on the login form
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://ab.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert auth_bypass.run(eng) == []
+
 
 # ---------------------------------------------------------------------------
 # bruteforce tests (opt-in)

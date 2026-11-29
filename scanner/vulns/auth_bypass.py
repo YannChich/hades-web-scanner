@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import httpx
 from loguru import logger
 
+from scanner import evidence as ev
 from scanner.engine import Finding, Severity, ScanEngine
 
 MODULE = "auth_bypass"
@@ -46,6 +47,14 @@ def _rand(n: int = 18) -> str:
     return "".join(random.choices(string.ascii_lowercase, k=n))
 
 
+def _looks_like_login(text: str) -> bool:
+    """A 200 that is a login/SSO form is NOT a bypass — the caller still has to authenticate."""
+    t = (text or "").lower()
+    return ('type="password"' in t or "type='password'" in t
+            or ("sign in" in t and "password" in t) or ("log in" in t and "password" in t)
+            or ("login" in t and "password" in t))
+
+
 def _path_variants(path: str) -> list[str]:
     p = "/" + path.strip("/")
     return [p + "/", p + "/.", p + "//", p + "/./", p + "%2e/", p + "..;/", p + ";/",
@@ -63,6 +72,10 @@ def _is_success(orig: httpx.Response, attempt: "httpx.Response | None", home_tex
         return False
     body = attempt.text.strip()
     if not body:
+        return False
+    # A 200 that is actually a login form or a WAF/error interstitial is not restricted content
+    # reached — the access control still holds, so these are not bypasses.
+    if _looks_like_login(body) or ev.is_block_page(attempt):
         return False
     home = home_text.strip()
     # Routed to the homepage (identical body, or near-identical length for a substantial page) → not a bypass.
@@ -125,8 +138,12 @@ def _finding(path: str, technique: str) -> Finding:
         ),
         severity=Severity.HIGH,
         recommendation=(
-            "Enforce authorization in the application itself (not only at the proxy); normalise "
-            "paths and ignore client-supplied X-Original-URL/X-Forwarded-* headers."
+            "Enforce authorization inside the application for every request, not only at the "
+            "edge/proxy. Canonicalise and normalise the path before the authz decision (collapse "
+            "'..', '//', trailing '/.', case, and percent-encoding) so mutated paths map to the same "
+            "rule. Ignore client-supplied routing headers (X-Original-URL, X-Rewrite-URL, "
+            "X-Forwarded-*) unless they come from a trusted proxy, and apply the same rule to every "
+            "HTTP method (a 403 on GET must also cover POST/HEAD/OPTIONS)."
         ),
         raw={"path": path, "technique": technique, "url": path, "proof_url": path,
              "confidence": "high", "attack": "T1190 Exploit Public-Facing Application",
