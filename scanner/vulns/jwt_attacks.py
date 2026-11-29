@@ -90,31 +90,45 @@ def _decode_part(seg: str) -> dict:
 # Token collection
 # ---------------------------------------------------------------------------
 
-def _collect_tokens(engine: ScanEngine) -> list[str]:
-    blobs: list[str] = []
+def _collect_tokens(engine: ScanEngine) -> list[tuple[str, str]]:
+    """Return (token, source) pairs. The source matters for triage: a token from a live cookie or the
+    Authorization header is a real session token, whereas one found in page/JS source may be a
+    documentation example rather than an issued credential."""
+    # (blob, source-label) — live-credential sources first so a token seen in both wins the better label.
+    blobs: list[tuple[str, str]] = []
     try:
         resp = engine.get()
-        blobs.append("; ".join(f"{k}={v}" for k, v in resp.cookies.items()))
-        blobs.append(resp.text[:200_000])
+        blobs.append(("; ".join(f"{k}={v}" for k, v in resp.cookies.items()), "server-set cookie"))
+        blobs.append((resp.text[:200_000], "homepage body"))
     except httpx.HTTPError:
         pass
     if engine.cookies:
-        blobs.append(engine.cookies)
+        blobs.append((engine.cookies, "request cookie"))
     if engine.auth_token:
-        blobs.append(engine.auth_token)
+        blobs.append((engine.auth_token, "Authorization header"))
     try:
-        blobs.extend(engine.get_crawl().pages.values())
+        for page in engine.get_crawl().pages.values():
+            blobs.append((page, "page/JS source"))
     except Exception:  # noqa: BLE001
         pass
 
-    tokens: list[str] = []
+    tokens: list[tuple[str, str]] = []
     seen: set[str] = set()
-    for blob in blobs:
+    for blob, source in blobs:
         for tok in _JWT_RE.findall(blob or ""):
             if tok not in seen:
                 seen.add(tok)
-                tokens.append(tok)
+                tokens.append((tok, source))
     return tokens
+
+
+# Well-known public example tokens (jwt.io's sample and the like) embedded in docs/tutorials. Analysing
+# them produces a CRITICAL "weak secret" (the sample is signed with a wordlist value) that is pure
+# noise — it is not a credential the target issued.
+def _is_example_token(payload: dict) -> bool:
+    sub = str(payload.get("sub", ""))
+    name = str(payload.get("name", "")).strip().lower()
+    return (sub == "1234567890" and name == "john doe")
 
 
 # ---------------------------------------------------------------------------
@@ -408,13 +422,27 @@ def run(engine: ScanEngine) -> list[Finding]:
                 _pubkey = None
         return _pubkey
 
-    for tok in tokens[:20]:
+    for tok, source in tokens[:20]:
         try:
-            findings.extend(_analyse(tok))
-            header = _decode_part(tok.split(".")[0])
             payload = _decode_part(tok.split(".")[1]) if tok.count(".") >= 1 else {}
+            if _is_example_token(payload):
+                logger.debug("jwt_attacks: skipping well-known example token (jwt.io sample)")
+                continue
+            tok_findings: list[Finding] = list(_analyse(tok))
+            header = _decode_part(tok.split(".")[0])
             if str(header.get("alg", "")).upper() in _ASYM_ALGS:
-                findings.extend(_alg_confusion(tok, header, payload, engine, _public_key()))
+                tok_findings.extend(_alg_confusion(tok, header, payload, engine, _public_key()))
+            # Record where the token was found, and warn when it came from page/JS source (it may be an
+            # embedded documentation example rather than a live, issued credential).
+            for f in tok_findings:
+                f.raw["token_source"] = source
+                f.raw.setdefault("evidence", []).append(f"token source: {source}")
+                if source in ("page/JS source", "homepage body") \
+                        and f.severity in (Severity.CRITICAL, Severity.HIGH):
+                    f.description += (" Note: this token was found embedded in page/JS source — confirm "
+                                      "it is a live, issued token and not a documentation/example token "
+                                      "before relying on this finding.")
+            findings.extend(tok_findings)
         except Exception as exc:  # noqa: BLE001
             logger.debug(f"jwt_attacks: token analysis failed: {exc}")
     _order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}

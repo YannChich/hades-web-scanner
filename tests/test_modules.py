@@ -5334,6 +5334,31 @@ class TestJwtAttacks:
         findings = jwt_attacks.run(eng)
         assert any(f.raw.get("secret") == "django-insecure" for f in findings)
 
+    def test_jwt_io_example_token_is_skipped(self):
+        """The jwt.io sample token (sub 1234567890 / John Doe) embedded in docs must not be analysed —
+        it is signed with a wordlist secret and would otherwise be a CRITICAL false positive."""
+        from scanner.vulns import jwt_attacks
+        from scanner.crawler import CrawlResult
+        # Canonical jwt.io sample payload, signed with the wordlist value "your-256-bit-secret".
+        tok = _make_jwt({"sub": "1234567890", "name": "John Doe", "iat": 1516239022},
+                        secret="your-256-bit-secret")
+        eng = ScanEngine("http://jwt.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/docs.js": f'"{tok}"'}))
+        eng._client = httpx.Client(transport=_All404(), follow_redirects=True, verify=False)
+        assert jwt_attacks.run(eng) == []
+
+    def test_token_source_recorded_in_evidence(self):
+        """A finding records where the token was found and warns when it is from page/JS source."""
+        from scanner.vulns import jwt_attacks
+        from scanner.crawler import CrawlResult
+        tok = _make_jwt({"user": "bob", "role": "admin"}, secret="secret")
+        eng = ScanEngine("http://jwt.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'"{tok}"'}))
+        eng._client = httpx.Client(transport=_All404(), follow_redirects=True, verify=False)
+        crit = [f for f in jwt_attacks.run(eng) if f.severity == Severity.CRITICAL]
+        assert crit and crit[0].raw.get("token_source") == "page/JS source"
+        assert "documentation/example" in crit[0].description
+
     def test_sensitive_claim_leak_is_medium(self):
         """A password/api_key claim in the (unencrypted) payload is reported as Medium."""
         from scanner.vulns import jwt_attacks
