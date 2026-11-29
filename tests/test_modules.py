@@ -8961,6 +8961,36 @@ class TestDebugEndpoints:
         f = [x for x in run(eng) if "telescope" in x.raw.get("service", "").lower()]
         assert f and f[0].severity == Severity.HIGH
 
+    def test_laravel_debugbar_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/_debugbar/open",
+                           '{"phpdebugbar":{"id":"abc"},"messages":[]}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if "debugbar" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_actuator_loggers_is_low(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/actuator/loggers",
+                           '{"levels":["OFF","ERROR"],"loggers":{"ROOT":{"configuredLevel":"INFO"}}}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if "loggers" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.LOW
+
+    def test_clean_target_reports_none(self, base_url):
+        """A target that 404s every probe path (and a plain homepage) exposes nothing."""
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="not found")
+
+        findings = run(self._eng(base_url, _T()))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "None Exposed" in findings[0].title
+
     # ── False-positive guards ──
     def test_phpinfo_signature_requires_more_than_version_string(self, base_url):
         """A page that merely says 'PHP Version 8.1' (a changelog/footer) is NOT phpinfo()."""
