@@ -58,13 +58,21 @@ def _finding(inj: Injector, payload: str, engine_name: str,
     return Finding(
         module=MODULE,
         title=f"Server-Side Template Injection: {inj.param} ({engine_name})",
-        description=(f"Input to {inj.label} is evaluated by a server-side template engine "
-                     f"({engine_name}). The payload {payload!r} returned the computed value {_PRODUCT}. "
-                     "SSTI commonly escalates to remote code execution."
+        description=(f"Input to {inj.label} is evaluated by a server-side template engine: the payload "
+                     f"{payload!r} was computed to {_PRODUCT} instead of being echoed back, proving the "
+                     f"input is parsed as template code. The firing syntax points to {engine_name} "
+                     "(a best-effort fingerprint — confirm the exact engine with tplmap). Impact: SSTI "
+                     "usually escalates to remote code execution, and even sandboxed engines leak server "
+                     "data — an attacker can read configuration and secrets, access internal services "
+                     "(SSRF) or run OS commands."
                      + (f"\n\nExploit with tplmap (authorised targets only):\n  {tplmap}" if tplmap else "")),
         severity=Severity.CRITICAL,
-        recommendation=("Never render user input as a template. Use logic-less templates or a sandbox, "
-                        "and pass user data only as bound variables — never concatenated into the template."),
+        recommendation=("Never build a template from user input. Keep templates static and pass user "
+                        "data only as bound context variables (render(template, {{data: value}})), never "
+                        "by concatenating input into the template source. If users must supply markup, "
+                        "render it in a sandboxed, logic-less engine (e.g. a restricted Jinja "
+                        "SandboxedEnvironment) with a strict allowlist of attributes and no access to "
+                        "builtins."),
         raw={"location": inj.label, "parameter": inj.param, "engine": engine_name,
              "payload": payload, "proof_url": proof_url, "tplmap": tplmap, "confidence": "high",
              "verified": True,
