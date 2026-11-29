@@ -2382,7 +2382,9 @@ class TestXssDetect:
         f = _finding("URL parameter 'q'", "attr_double", '">x', Severity.HIGH, "high")
         assert "attribute-encode" in f.recommendation.lower()
 
-    def test_encoded_reflection_is_low(self, base_url):
+    def test_encoded_reflection_is_informational_not_an_alert(self, base_url):
+        """A properly-encoded reflection is not a vulnerability: it is reported INFO (a reflection
+        point), never a LOW/HIGH alert — this is the main XSS false-positive source removed."""
         from scanner.vulns.xss_detect import run
         import html as htmllib
 
@@ -2392,8 +2394,11 @@ class TestXssDetect:
                 return httpx.Response(200, text=f"<html>Results: {htmllib.escape(val)}</html>")
 
         findings = run(self._eng(base_url, _T()))
-        assert findings and all(f.severity != Severity.HIGH for f in findings)
-        assert any(f.severity == Severity.LOW for f in findings)
+        assert findings
+        assert not any(f.severity in (Severity.HIGH, Severity.MEDIUM, Severity.LOW) for f in findings)
+        enc = [f for f in findings if f.raw.get("context") == "reflected"]
+        assert enc and enc[0].severity == Severity.INFO
+        assert "informational" in enc[0].title.lower()
 
     def test_no_reflection_is_info(self, base_url):
         from scanner.vulns.xss_detect import run
@@ -2509,8 +2514,9 @@ class TestXssDetect:
         assert stored, [f.title for f in findings]
         assert stored[0].raw.get("evidence")
 
-    def test_stored_encoded_value_is_low(self, base_url, monkeypatch):
-        """A stored value echoed *escaped* on the display page is LOW, never a HIGH stored XSS."""
+    def test_stored_encoded_value_is_informational(self, base_url, monkeypatch):
+        """A stored value echoed *escaped* on the display page is INFO (reflection point), never a
+        HIGH stored XSS and no longer a LOW alert."""
         from scanner.vulns.xss_detect import run
         from scanner.vulns import dom_xss
         from scanner.crawler import CrawlResult, Form
@@ -2538,7 +2544,8 @@ class TestXssDetect:
 
         findings = run(eng)
         assert not any(f.title.startswith("Stored XSS:") and f.severity == Severity.HIGH for f in findings)
-        assert any(f.severity == Severity.LOW for f in findings)
+        assert not any(f.severity == Severity.LOW for f in findings)       # no more LOW noise
+        assert any(f.severity == Severity.INFO and f.raw.get("context") == "reflected" for f in findings)
 
 
 # ---------------------------------------------------------------------------
