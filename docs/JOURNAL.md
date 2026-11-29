@@ -4,6 +4,34 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-11-29 (nuit) — nouveau module : détection de « PHP2Shell » (CVE-2026-109618) par la version
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Un module qui vérifie si une cible tourne sur une version de PHP vulnérable à PHP2Shell.** Le vrai
+  nom de la faille est **PHP2Shell** (CVE-2026-109618, avec une jumelle CVE-2026-109619). C'est une
+  faille **critique** (score 9.2/10), déjà **exploitée dans la nature** et classée « activement
+  exploitée » par l'agence américaine CISA. Elle permet à un attaquant **non authentifié** d'exécuter
+  du code à distance via une simple requête HTTP.
+- **Détection par la version — et là, ça marche vraiment bien en HTTP.** Contrairement à Java4Shell,
+  PHP affiche très souvent sa version dans ses réponses (en-tête `X-Powered-By: PHP/8.3.2`, en-tête
+  `Server`, ou une page `phpinfo`/d'erreur). Hades lit cette version et la compare aux **versions
+  corrigées** : 8.2.35, 8.3.36, 8.4.27, 8.5.12. Si la version est en dessous → **alerte élevée**
+  « vulnérable », avec la version à installer. Les branches plus anciennes (7.4, 8.0, 8.1) sont aussi
+  concernées (Hades le signale, en précisant qu'il faut vérifier le correctif de sa distribution).
+- **Honnête quand il ne peut pas conclure.** Si PHP est détecté (cookie `PHPSESSID`) mais sans version,
+  ou si aucune version n'apparaît, Hades le dit clairement au lieu d'inventer. Et il reste **passif** :
+  il ne déclenche jamais la faille (il n'envoie pas la requête piégée).
+
+**Pourquoi ça compte**
+
+C'est le genre de faille qu'on veut repérer en priorité : critique, sans authentification, déjà
+exploitée. Comme la version de PHP est souvent visible, ce module donne une réponse directe et fiable
+sur beaucoup de cibles. 24 tests ajoutés ; suite 709 → 733.
+
+*(Note : le lien fourni au départ était une redirection publicitaire Google sans contenu ; le module a
+été construit à partir de la vraie fiche CVE-2026-109618 et de l'analyse technique Datadog.)*
+
 ## 2026-11-29 (nuit) — nouveau module : détection de « Java4Shell » (CVE-2026-114938) par la version
 
 **Ce que j'ai ajouté aujourd'hui**

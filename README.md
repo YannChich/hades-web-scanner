@@ -543,14 +543,15 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 </details>
 
 <details>
-<summary><b>Vulnerability Detection (17)</b></summary>
+<summary><b>Vulnerability Detection (18)</b></summary>
 
 `sqli_detect` &middot; `nosqli_detect` &middot; `xss_detect` &middot; `command_injection` &middot;
 `ssti_detect` &middot; `lfi_detect` &middot; `open_redirect` &middot; `ssrf_detect` &middot;
 `xxe_detect` &middot; `deser_detect` (insecure-deserialization indicators) &middot; `jwt_attacks`
 &middot; `auth_bypass` &middot; `idor_detect` (IDOR / BOLA &mdash; access control) &middot;
 `bruteforce` (opt-in) &middot; `cve_mapping` &middot;
-`java4shell_detect` (CVE-2026-114938 &mdash; version-based) &middot; `default_creds`
+`java4shell_detect` (CVE-2026-114938 &mdash; version-based) &middot;
+`php2shell_detect` (CVE-2026-109618 &mdash; version-based) &middot; `default_creds`
 
 </details>
 

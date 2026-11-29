@@ -153,6 +153,16 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-11-29 (late) — **PHP2Shell CVE-2026-109618 detector** (`scanner/vulns/php2shell_detect.py`,
+  CWE-416 / A06, version-based). PHP2Shell = unauthenticated RCE in PHP's Zend request handling
+  (CVE-2026-109618 "RCE via OOM corruption" + sibling CVE-2026-109619), CVSS 9.2 Critical, on CISA KEV,
+  exploited in the wild. PHP commonly exposes its version over HTTP (default expose_php →
+  `X-Powered-By: PHP/x.y.z`, `Server` header, or `PHP Version` in an error/phpinfo page), so detection
+  is version-based: extract + parse the version and compare against the per-branch fixes (8.2.35 /
+  8.3.36 / 8.4.27 / 8.5.12). Vulnerable or an older affected branch → HIGH (EOL → LOW); patched/
+  unlisted/PHPSESSID-only/absent → INFO. Passive — never sends the triggering oversized request.
+  24 tests. Suite 709 → 733.
+
 - 2026-11-29 (late) — **Java4Shell CVE-2026-114938 detector** (`scanner/vulns/java4shell_detect.py`,
   CWE-787 / A06, version-based). CVE-2026-114938 is a HotSpot JVM AVX-512 Base64 out-of-bounds write —
   not a Log4Shell library RCE, and per the CrowdStrike advisory it is not remotely fingerprintable by
