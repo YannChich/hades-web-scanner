@@ -144,6 +144,22 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-11-29 (evening) — **Vulnerability-module quality pass** (`scanner/vulns/*`): a focused sweep
+  over every detection module to cut false positives and make findings clearer/more actionable. One
+  atomic commit per module, suite kept green throughout (573 → 617). Highlights:
+  - Dynamic-page false positives killed on the length-divergence detectors: `sqli_detect`
+    (boolean-blind) and `nosqli_detect` (operator split) now gate on a page-stability probe and require
+    the split to reproduce across two rounds.
+  - Baseline guards added to the content-signature detectors so pre-existing page text can't
+    false-positive: `command_injection`, `lfi_detect`, `ssrf_detect`, and a benign-DTD baseline for
+    `xxe_detect`'s error-based stage.
+  - Heuristics tightened: `deser_detect` pickle now needs the trailing STOP opcode; `auth_bypass` no
+    longer flags a login/WAF page as a 403 bypass; `default_creds` no longer fires on a homepage
+    name-drop or a soft-404 router; `bruteforce` requires the winning attempt to differ from a stable
+    bad-login baseline; `jwt_attacks` skips well-known example tokens and labels each token's source.
+  - Explanations improved: context-specific XSS remediation; concrete impact + hardened recommendations
+    on SQLi/cmd-injection/SSTI/LFI/SSRF/open-redirect; IDOR/BOLA gained the remediation it lacked.
+
 - 2026-11-29 — http_methods accuracy pass (Track 3, reduce false positives). The `Allow` header is
   declarative, so reporting DELETE/PATCH straight from it over-reports. DELETE and PATCH are now probed
   against a NEW random, non-existent path (safe — nothing exists there to delete or alter) and, only

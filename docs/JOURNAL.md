@@ -4,6 +4,64 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-11-29 (soir) — grand nettoyage des modules de « vulnérabilités » : moins de fausses alertes, explications plus claires
+
+**Ce que j'ai fait aujourd'hui (session du soir)**
+
+J'ai repris **un par un tous les modules qui cherchent des failles** (injection SQL, XSS, injection de
+commandes, SSTI, LFI, SSRF, redirections ouvertes, NoSQL, XXE, désérialisation, JWT, contournement
+d'authentification, IDOR, identifiants par défaut, force brute). Pour chacun, deux objectifs : **moins
+de fausses alertes** et des **explications plus utiles**. Un commit par module, et les tests restent au
+vert à chaque étape (de 573 à 617 tests).
+
+- **Moins de fausses alertes sur les pages « qui bougent ».** Certaines détections comparaient la
+  longueur de deux réponses. Problème : si une page change à chaque visite (jeton anti-CSRF, horodatage,
+  pub qui tourne), cette différence pouvait être prise à tort pour une faille. Désormais, pour l'injection
+  SQL (en aveugle) et l'injection NoSQL, Hades vérifie d'abord que la page est **stable** (deux visites
+  identiques) et que le résultat **se reproduit** avant d'alerter.
+
+- **Hades vérifie maintenant la « page de référence ».** Pour les détections qui cherchent un texte
+  précis (le contenu de `/etc/passwd`, « Directory of », des métadonnées cloud…), il regarde d'abord si
+  ce texte est **déjà présent** sur une page normale. Si oui (par exemple un tutoriel qui cite ce texte),
+  il ne crie plus au loup. Ajouté à : injection de commandes, LFI, SSRF, et XXE.
+
+- **Des règles plus strictes, moins de bruit.** Exemples concrets :
+  - La détection de « désérialisation » (format Python *pickle*) exige maintenant un marqueur de fin
+    précis, pour ne plus confondre un jeton aléatoire avec une vraie donnée sérialisée.
+  - Le « contournement d'authentification » ne signale plus une page de **connexion** ou une page
+    d'erreur comme si l'accès avait été forcé (vous deviez encore vous connecter → ce n'est pas une
+    faille).
+  - La détection d'**identifiants par défaut** ne se déclenche plus parce qu'un site *mentionne* un
+    produit (ex. « nous aimons Grafana ») ou parce qu'une adresse inexistante renvoie la page d'accueil.
+  - La **force brute** (optionnelle) ne valide un identifiant que si la page de « réussite » est vraiment
+    différente de la page d'échec.
+  - L'analyse des **JWT** ignore les jetons d'exemple connus (ceux qu'on trouve dans la doc) et indique
+    **où** chaque jeton a été trouvé (vrai cookie de session vs simple code de page).
+
+- **Explications beaucoup plus claires et actionnables.** Chaque alerte explique mieux *le risque
+  concret* et *comment corriger*. Par exemple, pour le XSS la recommandation est maintenant adaptée au
+  contexte exact (encoder pour du HTML, pour un attribut, ou pour du JavaScript — ce n'est pas la même
+  solution). Et les alertes d'**IDOR** (accès aux données d'un autre utilisateur), qui n'avaient
+  *aucune* recommandation, en ont enfin une.
+
+**Les mots nouveaux**
+
+- **Faux positif** : une alerte signalée alors qu'il n'y a pas vraiment de faille. En réduire le nombre
+  rend l'outil plus fiable et fait gagner du temps.
+- **Page de référence (baseline)** : une réponse « normale » que Hades compare aux réponses piégées pour
+  juger si quelque chose d'anormal s'est produit.
+
+**Pourquoi ça compte**
+
+Un scanner qui crie au loup trop souvent, on finit par ne plus l'écouter. En réduisant les fausses
+alertes et en expliquant mieux chaque résultat, Hades devient un outil qu'un pentester peut prendre au
+sérieux et dont il peut livrer les rapports à un client sans tout re-vérifier à la main.
+
+**La suite**
+
+Deuxième passe possible : encore plus de tests sur ces modules, et élargir la variété des charges
+(payloads) testées sans augmenter le bruit.
+
 ## 2026-11-29 (anti-CSRF manquant + contenu mixte HTTPS + moins de fausses alertes sur les méthodes HTTP)
 
 **Ce que j'ai ajouté aujourd'hui**
