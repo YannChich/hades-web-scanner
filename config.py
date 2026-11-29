@@ -116,6 +116,7 @@ _WEB_ACTIVE: list[str] = [
     "scanner.web.sensitive_files",
     "scanner.web.graphql_detect",
     "scanner.web.host_header",
+    "scanner.web.csrf_detect",
 ]
 
 _VULNS: list[str] = [
@@ -267,6 +268,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "admin_panel":       {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "graphql_detect":    {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "host_header":       {"cwe": "CWE-644", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
+    "csrf_detect":       {"cwe": "CWE-352", "owasp": "A01:2021 Broken Access Control",              "mitre": ["T1190"]},
     # security.txt posture has no single CWE (it is a disclosure-process maturity signal, not a
     # concrete weakness); tag only OWASP misconfiguration so no misleading CWE is attached.
     "security_txt":      {"owasp": "A05:2021 Security Misconfiguration",                            "mitre": []},
@@ -327,6 +329,7 @@ MODULE_SKILL_MAP: dict[str, list[str]] = {
     "graphql_detect":   ["performing-graphql-security-assessment",
                          "performing-graphql-introspection-attack"],
     "clickjacking":     ["performing-clickjacking-attack-test"],
+    "csrf_detect":      ["performing-csrf-attack-simulation"],
     "headers_check":    ["performing-security-headers-audit"],
     "llm_recon":        ["detecting-ai-model-prompt-injection-attacks"],
     "engage":           ["performing-web-application-penetration-test"],
@@ -427,6 +430,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "host_header":       ["nuclei"],
     "deser_detect":      ["nuclei"],
     "cors_check":        ["nuclei"],
+    "csrf_detect":       ["nuclei"],
     "clickjacking":      ["nuclei"],
     "headers_check":     ["nuclei"],
     "security_txt":      ["nuclei"],
