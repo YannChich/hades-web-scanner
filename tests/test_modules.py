@@ -2714,6 +2714,18 @@ class TestLFI:
         high = [f for f in run(eng) if f.severity == Severity.HIGH]
         assert high and high[0].raw["signal"].startswith("root:")
 
+    def test_preexisting_passwd_text_is_not_false_positive(self, base_url):
+        """A page that always quotes an /etc/passwd line (a tutorial) is not an LFI read."""
+        from scanner.vulns.lfi_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                # Baseline AND injected responses both carry the passwd signature → untrustworthy.
+                return httpx.Response(200, text="<html>Example: root:x:0:0:root:/root:/bin/bash</html>")
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/p?file=home")
+        assert not [f for f in run(eng) if f.severity == Severity.HIGH]
+
     def test_windows_winini_read_is_high(self, base_url):
         """A Windows path payload that returns win.ini content is a confirmed HIGH read."""
         from scanner.vulns.lfi_detect import run

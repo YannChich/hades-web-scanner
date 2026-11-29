@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import base64
 import re
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from scanner.engine import Finding, Severity, ScanEngine
 from scanner.vulns._common import Injector, evidence, is_safe_mode, iter_injectors
 
 MODULE = "lfi_detect"
+_SIGNAL_KINDS = ("passwd", "winini", "phpfilter")
 
 _PASSWD_RE = re.compile(r"root:.*?:0:0:", re.IGNORECASE)
 _WININI_RE = re.compile(r"\[fonts\]|\[extensions\]|for 16-bit app support", re.IGNORECASE)
@@ -94,12 +96,18 @@ def _finding(inj: Injector, payload: str, signal: str,
     return Finding(
         module=MODULE,
         title=f"Local File Inclusion / Path Traversal: {inj.param}",
-        description=(f"Input to {inj.label} reads arbitrary server files. Payload: {payload!r}. "
-                     f"Confirmed by content: {signal!r}. This discloses sensitive files and can "
-                     "escalate to remote code execution (e.g. log/session poisoning)."),
+        description=(f"Input to {inj.label} is used to build a file path, letting an attacker read "
+                     f"arbitrary files on the server. The payload {payload!r} returned the contents of a "
+                     f"known system file, confirmed by content signature: {signal!r}. Impact: disclosure "
+                     "of application source and config files (database credentials, API keys, framework "
+                     "secrets) and of OS files like /etc/passwd; traversal reads often chain to remote "
+                     "code execution via log/session poisoning or PHP stream wrappers."),
         severity=Severity.HIGH,
-        recommendation=("Never build file paths from user input. Use a fixed allowlist of identifiers, "
-                        "resolve and canonicalise paths, and reject traversal sequences and wrappers."),
+        recommendation=("Do not build filesystem paths from user input. Map requests to a fixed "
+                        "allowlist of identifiers instead of a filename. If a path must be derived, "
+                        "canonicalise it (realpath) and verify the result stays inside an allowed base "
+                        "directory before opening, strip traversal sequences, and disable remote/stream "
+                        "wrappers (PHP allow_url_include=Off, restrict the php:// scheme)."),
         raw={"location": inj.label, "parameter": inj.param, "payload": payload,
              "signal": signal, "proof_url": proof_url, "confidence": "high",
              "verified": True,
@@ -110,12 +118,20 @@ def _finding(inj: Injector, payload: str, signal: str,
 
 
 def _test(inj: Injector) -> Finding | None:
+    # Baseline guard: a page may legitimately contain file-content signatures (a tutorial quoting
+    # /etc/passwd, docs showing a win.ini snippet). Inject a benign value first and record which
+    # signatures are ALREADY present — those kinds cannot be trusted for this input, so skip them.
+    base = inj.inject(f"hades{uuid.uuid4().hex[:8]}")
+    pre_present = {k for k in _SIGNAL_KINDS if base is not None and _confirm(base.text, k)}
+
     for payload, kind in _PAYLOADS:
+        if kind in pre_present:
+            continue  # signature already on the page without our payload → untrustworthy
         resp = inj.inject(payload)
         if resp is not None and (signal := _confirm(resp.text, kind)):
             return _finding(inj, payload, signal,
                             evidence(inj, payload, resp,
-                                     indicator=f"file content disclosed: {signal}"))
+                                     indicator=f"file content disclosed (absent in baseline): {signal}"))
     return None
 
 
