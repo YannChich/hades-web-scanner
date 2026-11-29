@@ -2002,6 +2002,32 @@ class TestSqliDetect:
         findings = run(eng)
         assert not any(f.raw.get("technique") == "boolean-based blind" for f in findings)
 
+    def test_dynamic_page_does_not_fake_boolean_sqli(self, base_url):
+        """A page whose body changes every request (CSRF token / timestamp) must not be read as a
+        boolean-blind split: the stability probe sees two clean responses already differ and skips it."""
+        from scanner.vulns.sqli_detect import run
+        from scanner.crawler import CrawlResult
+        import itertools
+
+        counter = itertools.count()
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                val = parse_qs(urlparse(str(req.url)).query).get("id", [""])[0]
+                n = next(counter)
+                # No SQL errors. The FALSE payload happens to look short; everything else is padded
+                # with a per-request-varying amount of filler so no two responses match.
+                if "1=2" in val:
+                    return httpx.Response(200, text="<html>no record</html>")
+                pad = "A" * (600 + (n % 7) * 40)   # length varies every request → dynamic page
+                return httpx.Response(200, text=f"<html>{pad}record found token={n}</html>")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/p?id=1"]))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        findings = run(eng)
+        assert not any(f.raw.get("technique") == "boolean-based blind" for f in findings)
+
     def test_finding_includes_sqlmap_and_proof_link(self, base_url):
         from scanner.vulns.sqli_detect import _finding
         from scanner.output.console import _verify_url

@@ -92,6 +92,23 @@ def _similar(a: str, b: str, tol: float = 0.05) -> bool:
     return abs(la - lb) / max(la, lb, 1) <= tol
 
 
+def _boolean_split_once(engine: ScanEngine, url: str, param: str, orig: str,
+                        base: "httpx.Response", true_t: str, false_t: str) -> "httpx.Response | None":
+    """One round of the boolean-blind test. Returns the TRUE response when the split holds this round.
+
+    The split holds when the TRUE condition reproduces the clean baseline while the FALSE condition
+    diverges from BOTH the baseline and the TRUE response. A WAF/CDN block page on either payload is
+    rejected (a block on just one side manufactures a fake divergence)."""
+    rt = _get(engine, _inject(url, param, true_t.format(v=orig)))
+    rf = _get(engine, _inject(url, param, false_t.format(v=orig)))
+    if rt is None or rf is None or ev.is_block_page(rt) or ev.is_block_page(rf):
+        return None
+    if _similar(rt.text, base.text) and not _similar(rf.text, base.text) \
+            and not _similar(rt.text, rf.text):
+        return rt
+    return None
+
+
 def _get(engine: ScanEngine, url: str) -> httpx.Response | None:
     try:
         return engine.request("GET", url)
@@ -158,13 +175,21 @@ def _finding(url: str, param: str, technique: str, payload: str, db: str,
     return Finding(
         module=MODULE,
         title=f"SQL Injection ({technique}): {param}" + (f" ({db})" if db else ""),
-        description=(f"Parameter '{param}' in {url} is vulnerable to SQL injection via {technique} "
-                     f"detection. Payload: {payload!r}." + (f" DBMS: {db}." if db else "")
-                     + " An sqlmap exploitation walkthrough (authorised targets only) is attached below; "
-                     "the clickable proof link replays the injected request in your browser."),
+        description=(f"The '{param}' parameter of {url} is injectable: user input reaches a SQL query "
+                     f"unsanitised. Confirmed by {technique} detection"
+                     + (f" against a {db} back-end" if db else "") + f" with the payload {payload!r} — "
+                     f"{_VERIFY_NOTE.get(technique, 'actively confirmed')}. "
+                     "Impact: an attacker can read, alter or delete database contents (for example dump "
+                     "user credentials or session tokens) and, with a privileged DB account, may read "
+                     "local files or run commands on the database host. A step-by-step sqlmap "
+                     "exploitation walkthrough (authorised targets only) is attached below, and the "
+                     "clickable proof link replays the exact injected request in your browser."),
         severity=Severity.CRITICAL,
-        recommendation=("Use parameterised queries / prepared statements everywhere; never concatenate "
-                        "user input into SQL. Validate types and apply least-privilege DB accounts."),
+        recommendation=("Use parameterised queries / prepared statements (bound parameters) for every "
+                        "query — never build SQL by concatenating user input. As defence in depth, "
+                        "validate and type-cast inputs (e.g. force numeric IDs to integers), use an ORM's "
+                        "safe query builder, apply a least-privilege DB account for the app, and keep "
+                        "detailed SQL errors out of HTTP responses so they cannot guide an attacker."),
         raw={"url": url, "parameter": param, "technique": technique, "payload": payload,
              "database": db, "proof_url": proof_url, "sqlmap": sqlmap,
              "sqlmap_args": sqlmap_args, "confidence": "high",
@@ -185,6 +210,13 @@ def _test_param(engine: ScanEngine, url: str, param: str, allow_time: bool) -> F
     base = _get(engine, url)
     base_has_error = base is not None and _detect_error(base.text) is not None
 
+    # Page-stability probe: fetch the clean URL a second time. If the two clean responses already
+    # differ (per-request CSRF tokens, timestamps, ads, rotating banners…), the page is DYNAMIC and a
+    # boolean-blind length comparison would manufacture a false positive — so the boolean stage is
+    # skipped for such pages. Error- and time-based stages do not rely on body equality and still run.
+    base2 = _get(engine, url)
+    page_stable = base is not None and base2 is not None and _similar(base.text, base2.text)
+
     # 1. Error-based — the DBMS error must be INTRODUCED by our payload, not already present in the
     # clean response (a page that normally prints "SQL error ..." text would otherwise false-positive).
     if not base_has_error:
@@ -195,22 +227,21 @@ def _test_param(engine: ScanEngine, url: str, param: str, allow_time: bool) -> F
                                 _evidence(param, payload, resp,
                                           f"{db} SQL error signature appeared (absent in baseline)"))
 
-    # 2. Boolean-based blind
-    if base is not None:
+    # 2. Boolean-based blind — only on a stable page, and the split must REPRODUCE (two independent
+    #    rounds) before we trust it. A one-off divergence from a flaky/dynamic page is discarded.
+    if base is not None and page_stable and not ev.is_block_page(base):
         for true_t, false_t in _BOOL_PAIRS:
-            rt = _get(engine, _inject(url, param, true_t.format(v=orig)))
-            rf = _get(engine, _inject(url, param, false_t.format(v=orig)))
-            # A WAF that blocks the FALSE payload (403 interstitial) while the TRUE one passes fakes a
-            # boolean split — ignore divergence when either response is a block page.
-            if rt is not None and rf is not None \
-                    and not ev.is_block_page(rt) and not ev.is_block_page(rf):
-                if _similar(rt.text, base.text) and not _similar(rf.text, base.text) \
-                        and not _similar(rt.text, rf.text):
-                    return _finding(
-                        url, param, "boolean-based blind", true_t.format(v=orig), "",
-                        _evidence(param, true_t.format(v=orig), rt,
-                                  f"TRUE≈baseline ({len(rt.text)}B≈{len(base.text)}B) while "
-                                  f"FALSE differs ({len(rf.text)}B) — blind boolean split"))
+            rt = _boolean_split_once(engine, url, param, orig, base, true_t, false_t)
+            if rt is None:
+                continue
+            confirm = _boolean_split_once(engine, url, param, orig, base, true_t, false_t)
+            if confirm is None:
+                continue  # did not reproduce → treat as noise, not a finding
+            return _finding(
+                url, param, "boolean-based blind", true_t.format(v=orig), "",
+                _evidence(param, true_t.format(v=orig), rt,
+                          f"TRUE≈baseline ({len(rt.text)}B≈{len(base.text)}B) while FALSE differs "
+                          f"— blind boolean split reproduced across two rounds"))
 
     # 3. Time-based blind
     if allow_time:
