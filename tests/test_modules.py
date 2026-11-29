@@ -1034,7 +1034,27 @@ class TestXxeDetect:
         assert all(f.severity == Severity.INFO for f in findings)
 
     def test_parser_error_signature_is_unverified_medium(self, base_url):
-        """A leaked external-entity parser error is reported as an unverified MEDIUM indicator."""
+        """A parser error that appears ONLY for our DTD probe (not a benign DTD-free body) is an
+        unverified MEDIUM indicator."""
+        from scanner.vulns.xxe_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                body = req.content.decode(errors="ignore")
+                # Realistic parser: the external-entity error fires only when a DTD/ENTITY is declared,
+                # never for the benign <hades>ok</hades> baseline the module posts.
+                if "ENTITY" in body or "DOCTYPE" in body:
+                    return httpx.Response(
+                        500, text="Warning: simplexml_load_string(): failed to load external entity")
+                return httpx.Response(200, text="<ok/>")
+
+        findings = run(self._eng(base_url, _T()))
+        med = [f for f in findings if f.severity == Severity.MEDIUM]
+        assert med and med[0].raw["verified"] is False
+
+    def test_generic_xml_error_page_is_not_flagged(self, base_url):
+        """An endpoint that returns the external-entity error for ANY body (even a DTD-free one) is a
+        static/generic error page, not entity evidence — it must be suppressed."""
         from scanner.vulns.xxe_detect import run
 
         class _T(httpx.BaseTransport):
@@ -1043,8 +1063,7 @@ class TestXxeDetect:
                     500, text="Warning: simplexml_load_string(): failed to load external entity")
 
         findings = run(self._eng(base_url, _T()))
-        med = [f for f in findings if f.severity == Severity.MEDIUM]
-        assert med and med[0].raw["verified"] is False
+        assert all(f.severity == Severity.INFO for f in findings)
 
     def test_clean_target_reports_none(self, base_url):
         from scanner.vulns.xxe_detect import run
@@ -7603,11 +7622,23 @@ class TestDeserDetect:
 
     def test_python_pickle_param_high(self, base_url):
         import base64
+        import pickle
         from scanner.vulns.deser_detect import run
-        val = base64.b64encode(b"\x80\x04\x95\x10\x00\x00\x00").decode()
+        val = base64.b64encode(pickle.dumps({"user": "admin", "roles": [1, 2, 3]})).decode()
         eng = self._eng(base_url, parametrised=[f"{base_url}/q?state={val}"])
         findings = run(eng)
         assert any("Python pickle" in f.raw.get("format", "") for f in findings)
+
+    def test_random_token_not_mistaken_for_pickle(self, base_url):
+        """A random base64 token that happens to start with 0x80 but has no pickle STOP opcode must
+        not be flagged as pickle."""
+        import base64
+        from scanner.vulns.deser_detect import run
+        # Starts with \x80\x04 (pickle-ish header) but does NOT end with the STOP opcode '.'.
+        val = base64.b64encode(b"\x80\x04" + b"\x11" * 30).decode()
+        eng = self._eng(base_url, parametrised=[f"{base_url}/q?state={val}"])
+        findings = run(eng)
+        assert not any("pickle" in f.raw.get("format", "").lower() for f in findings)
 
     def test_viewstate_name_medium(self, base_url):
         from scanner.vulns.deser_detect import run

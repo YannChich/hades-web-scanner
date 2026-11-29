@@ -216,16 +216,28 @@ def _probe(engine: ScanEngine, url: str) -> Finding | None:
                 verified=True, verification="custom DTD entity expanded in the response",
                 confidence="high")
 
-        # 3. Error-based signature — only when a file probe actually errored on this endpoint.
-        if _ERROR_RE.search(resp.text):
+        # 3. Error-based signature — only when the error is SPECIFIC to our DTD/entity payload. A
+        #    benign, DTD-free document is POSTed as a baseline; if it provokes the same signature, the
+        #    endpoint returns that error for any body (a static/misconfigured error page), so it is not
+        #    evidence of entity handling and is suppressed.
+        if _ERROR_RE.search(resp.text) and not _error_is_generic(engine, url):
             return _finding(
                 url, f"XXE: XML parser error signature at {urlparse(url).path or '/'}",
                 ("The endpoint accepts XML and its parser leaked an error referencing external-entity "
-                 "or DTD loading. This indicates XML parsing with entity handling that may be exploitable; "
-                 "confirm with an out-of-band (oob_scan) check."),
+                 "or DTD loading in response to our DTD probe (a benign DTD-free document did not provoke "
+                 "it). This indicates XML parsing with entity handling that may be exploitable; confirm "
+                 "with an out-of-band (oob_scan) check."),
                 Severity.MEDIUM, doc, resp, "XML parser error referencing external entities",
                 verified=False, verification="", confidence="medium")
     return None
+
+
+def _error_is_generic(engine: ScanEngine, url: str) -> bool:
+    """True when a benign, DTD-free XML document already provokes an external-entity error signature —
+    i.e. the endpoint returns that error for any body, so it is not specific to our entity probe."""
+    benign = '<?xml version="1.0" encoding="UTF-8"?><hades>ok</hades>'
+    bresp = _post_xml(engine, url, benign)
+    return bresp is not None and _ERROR_RE.search(bresp.text) is not None
 
 
 def run(engine: ScanEngine) -> list[Finding]:

@@ -48,15 +48,29 @@ def _looks_base64(value: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9+/=_-]+", value)) and len(value) >= _MIN_LEN
 
 
-def _b64_magic(value: str) -> bytes:
-    """Decode the first bytes of a (possibly URL-safe, possibly unpadded) base64 value; b'' on failure."""
-    raw = value.strip()
-    raw = raw.replace("-", "+").replace("_", "/")
+def _b64_decode(value: str) -> bytes:
+    """Decode a (possibly URL-safe, possibly unpadded) base64 value; b'' on failure."""
+    raw = value.strip().replace("-", "+").replace("_", "/")
     raw += "=" * (-len(raw) % 4)
     try:
-        return base64.b64decode(raw, validate=False)[:8]
+        return base64.b64decode(raw, validate=False)
     except (binascii.Error, ValueError):
         return b""
+
+
+def _b64_magic(value: str) -> bytes:
+    """The first 8 decoded bytes of a base64 value; b'' on failure."""
+    return _b64_decode(value)[:8]
+
+
+def _looks_like_pickle(value: str) -> bool:
+    """True when the decoded bytes start with a pickle PROTO opcode (``\\x80`` + protocol 2-5) AND end
+    with the pickle STOP opcode (``.``). Requiring the trailing STOP cuts the false positives a bare
+    ``\\x80`` prefix would cause on random high-entropy tokens by ~256x (a real pickle always ends in
+    ``.``)."""
+    decoded = _b64_decode(value)
+    return (len(decoded) >= 2 and decoded[0] == 0x80 and decoded[1] in (2, 3, 4, 5)
+            and decoded[-1:] == b".")
 
 
 # format name → (severity, human note)
@@ -87,7 +101,7 @@ def _classify(name: str, value: str) -> tuple[str, Severity, str] | None:
         magic = _b64_magic(v)
         if magic[:2] == b"\xac\xed":
             return "Java serialized stream", _HIGH, v[:16]
-        if magic[:1] == b"\x80" and len(magic) > 1 and magic[1] in (2, 3, 4, 5):
+        if _looks_like_pickle(v):
             return "Python pickle", _HIGH, v[:16]
         if magic[:2] == b"\x04\x08":
             return "Ruby Marshal", _HIGH, v[:16]
