@@ -144,6 +144,21 @@ def _evidence(param: str, payload: str, resp: "httpx.Response | None" = None,
 # Per-parameter test (error → operator split)
 # ---------------------------------------------------------------------------
 
+def _op_split_once(engine: ScanEngine, url: str, param: str,
+                   base: "httpx.Response") -> "httpx.Response | None":
+    """One round of the $ne/$eq operator split. Returns the $ne response when the split holds."""
+    r_ne = _get(engine, _inject_op(url, param, "$ne", _GARBAGE))
+    r_eq = _get(engine, _inject_op(url, param, "$eq", _GARBAGE))
+    # A WAF that blocks one operator payload but not the other fakes a divergence — require both
+    # (and the baseline) to be real application responses before trusting the split.
+    if r_ne is None or r_eq is None \
+            or ev.is_block_page(r_ne) or ev.is_block_page(r_eq) or ev.is_block_page(base):
+        return None
+    diverge = not _similar(r_ne.text, r_eq.text)
+    moved = (not _similar(r_ne.text, base.text)) or (not _similar(r_eq.text, base.text))
+    return r_ne if (diverge and moved) else None
+
+
 def _test_param(engine: ScanEngine, url: str, param: str) -> Finding | None:
     base = _get(engine, url)
     base_has_error = base is not None and _detect_error(base.text) is not None
@@ -157,23 +172,20 @@ def _test_param(engine: ScanEngine, url: str, param: str) -> Finding | None:
                                 _evidence(param, payload, resp,
                                           f"NoSQL error signature appeared: {sig} (absent in baseline)"))
 
-    # 2. Operator boolean split: $ne (match-all) vs $eq (match-none).
-    if base is not None:
-        r_ne = _get(engine, _inject_op(url, param, "$ne", _GARBAGE))
-        r_eq = _get(engine, _inject_op(url, param, "$eq", _GARBAGE))
-        # A WAF that blocks one operator payload but not the other fakes a divergence — require both
-        # (and the baseline) to be real application responses before trusting the split.
-        if r_ne is not None and r_eq is not None \
-                and not ev.is_block_page(r_ne) and not ev.is_block_page(r_eq) \
-                and not ev.is_block_page(base):
-            diverge = not _similar(r_ne.text, r_eq.text)
-            moved = (not _similar(r_ne.text, base.text)) or (not _similar(r_eq.text, base.text))
-            if diverge and moved:
-                return _finding(
-                    url, param, "operator split", f"{param}[$ne]={_GARBAGE}",
-                    _evidence(param, f"{param}[$ne] vs {param}[$eq]", r_ne,
-                              f"$ne ({len(r_ne.text)}B) diverged from $eq ({len(r_eq.text)}B); "
-                              f"baseline {len(base.text)}B — operator is parsed as a query filter"))
+    # 2. Operator boolean split: $ne (match-all) vs $eq (match-none). Only trust it on a STABLE page
+    #    (two clean fetches match) and when the split REPRODUCES across two rounds — a page whose body
+    #    varies per request (tokens, timestamps) would otherwise manufacture a fake divergence.
+    base2 = _get(engine, url)
+    page_stable = base is not None and base2 is not None and _similar(base.text, base2.text)
+    if base is not None and page_stable and not ev.is_block_page(base):
+        r_ne = _op_split_once(engine, url, param, base)
+        if r_ne is not None and _op_split_once(engine, url, param, base) is not None:
+            return _finding(
+                url, param, "operator split", f"{param}[$ne]={_GARBAGE}",
+                _evidence(param, f"{param}[$ne] vs {param}[$eq]", r_ne,
+                          f"$ne ({len(r_ne.text)}B) diverged from $eq and from baseline "
+                          f"({len(base.text)}B), reproduced across two rounds — the operator is parsed "
+                          "as a query filter"))
     return None
 
 

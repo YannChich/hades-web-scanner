@@ -2240,6 +2240,28 @@ class TestNosqliDetect:
         findings = run(self._eng(base_url, _T()))
         assert not any(f.raw.get("technique") == "operator split" for f in findings)
 
+    def test_dynamic_page_does_not_fake_operator_split(self, base_url):
+        """A page whose body varies every request must not be read as a $ne/$eq operator split:
+        the stability probe sees two clean fetches already differ and skips the split stage."""
+        from scanner.vulns.nosqli_detect import run
+        import itertools
+
+        counter = itertools.count()
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                raw = str(req.url)
+                n = next(counter)
+                if "%24ne" in raw or "$ne" in raw:
+                    return httpx.Response(200, text="<html>" + "A" * 600 + "</html>")
+                if "%24eq" in raw or "$eq" in raw:
+                    return httpx.Response(200, text="<html>no results</html>")
+                # baseline body changes length every request → dynamic page, no NoSQL errors
+                return httpx.Response(200, text="<html>" + "B" * (100 + (n % 9) * 50) + f" t={n}</html>")
+
+        findings = run(self._eng(base_url, _T()))
+        assert not any(f.raw.get("technique") == "operator split" for f in findings)
+
     def test_no_params_returns_info(self, base_url):
         from scanner.vulns.nosqli_detect import run
         from scanner.crawler import CrawlResult
