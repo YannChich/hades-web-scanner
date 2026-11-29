@@ -8423,3 +8423,132 @@ class TestMixedContent:
         assert "scanner.web.mixed_content" in config.PROFILE_MODULES["passive"]
         assert "scanner.web.mixed_content" in config.PROFILE_MODULES["full"]
         assert config.FINDING_TAXONOMY["mixed_content"]["cwe"] == "CWE-319"
+
+
+# ---------------------------------------------------------------------------
+# Additional vuln-module coverage (behaviour that was previously untested)
+# ---------------------------------------------------------------------------
+
+class TestCveMappingBehaviour:
+    def test_no_versioned_tech_is_info(self, base_url, monkeypatch):
+        from scanner.vulns import cve_mapping
+        monkeypatch.setattr("scanner.recon.tech_stack.run", lambda e: [])
+        findings = cve_mapping.run(ScanEngine(base_url, rate_delay=0))
+        assert findings and findings[0].severity == Severity.INFO
+        assert "No Versioned" in findings[0].title
+
+    def test_tech_stack_failure_is_skipped_info(self, base_url, monkeypatch):
+        from scanner.vulns import cve_mapping
+
+        def boom(_e):
+            raise RuntimeError("tech detection exploded")
+        monkeypatch.setattr("scanner.recon.tech_stack.run", boom)
+        findings = cve_mapping.run(ScanEngine(base_url, rate_delay=0))
+        assert findings and "Skipped" in findings[0].title
+
+    def test_summary_counts_kev(self, base_url, monkeypatch):
+        from scanner.vulns import cve_mapping
+        tech = Finding("tech_stack", "nginx", "", Severity.INFO,
+                       raw={"technology": "nginx", "version": "1.18.0"})
+        monkeypatch.setattr("scanner.recon.tech_stack.run", lambda e: [tech])
+        cve = Finding("cve_mapping", "CVE-2021-23017", "", Severity.HIGH, raw={"kev": True})
+        monkeypatch.setattr(cve_mapping, "lookup", lambda t, v, e: [cve])
+        findings = cve_mapping.run(ScanEngine(base_url, rate_delay=0))
+        summary = [f for f in findings if "CVE Mapping Summary" in f.title]
+        assert summary and "1 in CISA KEV" in summary[0].description
+
+    def test_lookup_unknown_product_returns_nothing(self, base_url):
+        from scanner.vulns import cve_mapping
+        # A product with no CPE alias must map to nothing (no guessing → no false CVEs).
+        assert cve_mapping.lookup("totally-made-up-product-xyz", "1.0.0",
+                                  ScanEngine(base_url, rate_delay=0)) == []
+
+
+class TestJwtClaimsPosture:
+    def test_claims_exposed_low_when_no_exp(self):
+        from scanner.vulns import jwt_attacks
+        from scanner.crawler import CrawlResult
+        strong = "b7f3c1a9e6d4f8821094aa55cc77ee33longrandomsecretvalue"
+        tok = _make_jwt({"role": "admin", "user": "bob"}, secret=strong)   # has role, no exp
+        eng = ScanEngine("http://jwt.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'"{tok}"'}))
+        eng._client = httpx.Client(transport=_All404(), follow_redirects=True, verify=False)
+        low = [f for f in jwt_attacks.run(eng) if f.severity == Severity.LOW]
+        assert low and "Claims Exposed" in low[0].title
+        assert "no expiry" in low[0].description
+
+    def test_weak_secret_supersedes_low_notes(self):
+        from scanner.vulns import jwt_attacks
+        from scanner.crawler import CrawlResult
+        tok = _make_jwt({"role": "admin"}, secret="secret")   # crackable → CRITICAL, not the LOW note
+        eng = ScanEngine("http://jwt.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'"{tok}"'}))
+        eng._client = httpx.Client(transport=_All404(), follow_redirects=True, verify=False)
+        findings = jwt_attacks.run(eng)
+        assert any(f.severity == Severity.CRITICAL for f in findings)
+        assert not any("Claims Exposed" in f.title for f in findings)
+
+
+class TestOpenRedirectMechanisms:
+    def test_meta_refresh_redirect_detected(self, base_url):
+        from scanner.vulns.open_redirect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                val = parse_qs(urlparse(str(req.url)).query).get("u", [""])[0]
+                from urllib.parse import unquote
+                val = unquote(val)
+                if "hades-" in val:
+                    return httpx.Response(
+                        200, text=f'<html><head><meta http-equiv="refresh" content="0;url={val}">'
+                                  f'</head></html>')
+                return httpx.Response(200, text="ok")
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/r?u=1")
+        hits = [f for f in run(eng) if f.raw.get("mechanism") == "meta refresh"]
+        assert hits
+
+    def test_js_location_redirect_detected(self, base_url):
+        from scanner.vulns.open_redirect import run
+        from urllib.parse import unquote
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                val = unquote(parse_qs(urlparse(str(req.url)).query).get("u", [""])[0])
+                if "hades-" in val:
+                    return httpx.Response(200, text=f'<script>location.href="{val}"</script>')
+                return httpx.Response(200, text="ok")
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/r?u=1")
+        hits = [f for f in run(eng) if f.raw.get("mechanism") == "JavaScript location"]
+        assert hits
+
+
+class TestVulnMiscBehaviour:
+    def test_ssti_no_injectable_inputs_is_info(self, base_url):
+        from scanner.vulns.ssti_detect import run
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult())
+        findings = run(eng)
+        assert findings and findings[0].severity == Severity.INFO
+        assert "No Injectable Inputs" in findings[0].title
+
+    def test_lfi_no_injectable_inputs_is_info(self, base_url):
+        from scanner.vulns.lfi_detect import run
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult())
+        findings = run(eng)
+        assert findings and findings[0].severity == Severity.INFO
+
+    def test_command_injection_form_exploitation_step_without_proof(self):
+        from scanner.vulns._common import Injector
+        from scanner.vulns.command_injection import _exploitation_steps
+        inj = Injector(label="form field 'cmd' (POST /run)", param="cmd",
+                       inject=lambda p: None, proof=None)
+        steps = _exploitation_steps(inj, ";id")
+        # With no proof URL the commix chain falls back to a placeholder target but is still produced.
+        assert steps and steps[0]["step"] == 1
+        assert all("commix" in s["command"] for s in steps)
+        assert "<injectable request>" in steps[0]["command"]
