@@ -4234,6 +4234,34 @@ class TestDefaultCreds:
         findings = run(eng)
         assert any("tomcat" in f.title.lower() and f.severity == Severity.MEDIUM for f in findings)
 
+    def test_homepage_namedrop_is_not_detected(self, engine_factory, base_url):
+        """A homepage that merely mentions a product in its body (a blog/marketing page) must NOT be
+        fingerprinted as that root-path service."""
+        from scanner.vulns.default_creds import run
+        # "/" responds with a page that name-drops Grafana/Prometheus/Netdata in body text only.
+        eng = engine_factory({
+            base_url: httpx.Response(200, text=(
+                "<html><title>Our Blog</title><body>We love Grafana, Prometheus and Netdata "
+                "for monitoring — here is how we use them.</body></html>")),
+        })
+        findings = run(eng)
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+
+    def test_soft404_routing_is_not_detected(self, engine_factory, base_url):
+        """A path that doesn't exist and routes back to the homepage must not fingerprint a service."""
+        from scanner.vulns.default_creds import run
+        home = "<html><title>Acme</title><body>" + ("welcome " * 200) + "</body></html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                # Every path (including /phpmyadmin/) returns the same homepage → soft-404 router.
+                return httpx.Response(200, text=home)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        findings = run(eng)
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+
 
 # ---------------------------------------------------------------------------
 # blacklist_check tests

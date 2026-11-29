@@ -9,6 +9,8 @@ illegal. Findings are Medium: a prompt to confirm the defaults were changed.
 """
 from __future__ import annotations
 
+import difflib
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
@@ -18,6 +20,8 @@ from loguru import logger
 from scanner.engine import Finding, Severity, ScanEngine
 
 MODULE = "default_creds"
+
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 
 @dataclass(frozen=True)
@@ -69,22 +73,50 @@ _SERVICES: list[_Service] = [
 ]
 
 
-def _matches(resp: httpx.Response, sig: str) -> bool:
-    sig = sig.lower()
-    if sig in resp.headers.get("www-authenticate", "").lower():
-        return True
-    if resp.status_code in (200, 401, 403) and sig in resp.text.lower():
-        return True
+def _title(text: str) -> str:
+    m = _TITLE_RE.search(text or "")
+    return (m.group(1) if m else "").lower()
+
+
+def _sig_in_headers(resp: httpx.Response, sig: str) -> bool:
+    for h in ("www-authenticate", "server", "x-powered-by", "set-cookie"):
+        if sig in resp.headers.get(h, "").lower():
+            return True
     return False
 
 
-def _probe(engine: ScanEngine, svc: _Service) -> _Service | None:
+def _matches(resp: httpx.Response, svc: _Service, home_text: str) -> bool:
+    """Fingerprint *svc* in *resp*, guarding against the two common false positives:
+
+    * a site that merely *mentions* the product name somewhere in its homepage body, and
+    * a path that does not exist and was routed back to the homepage / a soft-404 page.
+    """
+    sig = svc.signature.lower()
+    # WWW-Authenticate realm is an unambiguous signal at any status.
+    if sig in resp.headers.get("www-authenticate", "").lower():
+        return True
+    if resp.status_code not in (200, 401, 403):
+        return False
+
+    # Services whose probe path is the site root: the homepage IS the response, so a bare body-substring
+    # match would fire on any page that name-drops the product. Require a strong location (the <title>
+    # or a response header) instead.
+    if svc.path == "/":
+        return sig in _title(resp.text) or _sig_in_headers(resp, sig)
+
+    # Path-specific services: reject a response that just routed back to the homepage / soft-404.
+    if home_text and difflib.SequenceMatcher(None, resp.text[:6000], home_text[:6000]).ratio() > 0.9:
+        return False
+    return sig in resp.text.lower() or _sig_in_headers(resp, sig)
+
+
+def _probe(engine: ScanEngine, svc: _Service, home_text: str) -> _Service | None:
     try:
         resp = engine.get(svc.path)
     except httpx.HTTPError as exc:
         logger.debug(f"default_creds: {svc.path} → {exc}")
         return None
-    return svc if _matches(resp, svc.signature) else None
+    return svc if _matches(resp, svc, home_text) else None
 
 
 def run(engine: ScanEngine) -> list[Finding]:
@@ -96,9 +128,15 @@ def run(engine: ScanEngine) -> list[Finding]:
             seen_paths.add(svc.path)
             to_probe.append(svc)
 
+    # Homepage baseline — lets the probe reject paths that just route back to the home/soft-404 page.
+    try:
+        home_text = engine.get().text
+    except httpx.HTTPError:
+        home_text = ""
+
     detected: list[_Service] = []
     with ThreadPoolExecutor(max_workers=engine.threads) as pool:
-        futures = {pool.submit(_probe, engine, s): s for s in to_probe}
+        futures = {pool.submit(_probe, engine, s, home_text): s for s in to_probe}
         for future in as_completed(futures):
             result = future.result()
             if result:
