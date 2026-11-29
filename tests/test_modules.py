@@ -8020,3 +8020,85 @@ class TestCsrfDetect:
         assert "scanner.web.csrf_detect" in config.PROFILE_MODULES["full"]
         assert config.FINDING_TAXONOMY["csrf_detect"]["cwe"] == "CWE-352"
         assert config.MODULE_SKILL_MAP["csrf_detect"] == ["performing-csrf-attack-simulation"]
+
+
+# ---------------------------------------------------------------------------
+# mixed_content tests (cleartext http:// resources on HTTPS pages)
+# ---------------------------------------------------------------------------
+
+class TestMixedContent:
+    """mixed_content parses crawl-fetched HTML; it must never issue a request of its own."""
+
+    def _engine(self, pages):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine("https://secure.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages))
+        # A real HTTP call would blow up: the module must stay purely on the crawl.
+        eng.get = MagicMock(side_effect=AssertionError("mixed_content must not make requests"))
+        eng.request = MagicMock(side_effect=AssertionError("mixed_content must not make requests"))
+        return eng
+
+    def test_active_mixed_content_is_medium(self):
+        from scanner.web.mixed_content import run
+        html = '<html><head><script src="http://cdn.evil/a.js"></script></head></html>'
+        fs = run(self._engine({"https://secure.test/": html}))
+        active = [f for f in fs if f.raw.get("category") == "active"]
+        assert active and active[0].severity is Severity.MEDIUM
+        assert active[0].cwe == "CWE-319"
+        assert active[0].owasp.startswith("A02:2021")
+        assert "http://cdn.evil/a.js" in active[0].raw["examples"]
+
+    def test_form_over_http_is_high(self):
+        from scanner.web.mixed_content import run
+        html = '<form action="http://login.test/submit"><input name="pwd" type="password"></form>'
+        fs = run(self._engine({"https://secure.test/login": html}))
+        form = [f for f in fs if f.raw.get("category") == "form"]
+        assert form and form[0].severity is Severity.HIGH
+
+    def test_passive_mixed_content_is_low(self):
+        from scanner.web.mixed_content import run
+        html = '<img src="http://img.test/a.png"><video src="http://v.test/b.mp4"></video>'
+        fs = run(self._engine({"https://secure.test/": html}))
+        passive = [f for f in fs if f.raw.get("category") == "passive"]
+        assert passive and passive[0].severity is Severity.LOW
+        assert passive[0].raw["count"] == 2
+
+    def test_protocol_relative_and_https_are_safe(self):
+        from scanner.web.mixed_content import run
+        html = ('<script src="//cdn.test/a.js"></script>'
+                '<script src="https://cdn.test/b.js"></script>'
+                '<img src="/local/c.png">')
+        fs = run(self._engine({"https://secure.test/": html}))
+        assert not any(f.raw.get("category") in ("active", "passive", "form") for f in fs)
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["https_pages"] == 1
+
+    def test_http_page_is_ignored(self):
+        from scanner.web.mixed_content import run
+        # resources on an HTTP page carry no mixed-content risk (no secure context to downgrade)
+        html = '<script src="http://cdn.test/a.js"></script>'
+        fs = run(self._engine({"http://plain.test/": html}))
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["https_pages"] == 0
+
+    def test_link_non_subresource_rel_ignored(self):
+        from scanner.web.mixed_content import run
+        # <link rel="dns-prefetch"/"canonical"> is not a sub-resource load -> not mixed content
+        html = ('<link rel="canonical" href="http://secure.test/">'
+                '<link rel="dns-prefetch" href="http://cdn.test">')
+        fs = run(self._engine({"https://secure.test/": html}))
+        assert not any(f.raw.get("category") == "active" for f in fs)
+
+    def test_examples_capped(self):
+        from scanner.web.mixed_content import run
+        imgs = "".join(f'<img src="http://img.test/{i}.png">' for i in range(20))
+        fs = run(self._engine({"https://secure.test/": f"<html>{imgs}</html>"}))
+        passive = [f for f in fs if f.raw.get("category") == "passive"][0]
+        assert passive.raw["count"] == 20
+        assert len(passive.raw["examples"]) == 8      # _MAX_EXAMPLES
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.mixed_content" in config.PROFILE_MODULES["passive"]
+        assert "scanner.web.mixed_content" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["mixed_content"]["cwe"] == "CWE-319"
