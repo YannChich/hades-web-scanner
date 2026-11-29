@@ -5512,6 +5512,25 @@ class TestBruteforce:
         assert findings and findings[0].severity == Severity.CRITICAL
         assert findings[0].raw["username"] == "admin" and findings[0].raw["password"] == "admin"
 
+    def test_no_false_positive_when_attempt_matches_failed_baseline(self):
+        """Every login (bad or 'valid') returns the same page that happens to contain 'welcome' — the
+        body-difference guard must stop this from reporting a false valid-login."""
+        from scanner.vulns import bruteforce
+        from scanner.crawler import CrawlResult, Form
+
+        page = "<html><body>Welcome! Please sign in. Dashboard preview below.</body></html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text=page)   # identical for every credential pair
+
+        form = Form(action="http://bf.test/login", method="post",
+                    fields={"username": "x", "password": "y"}, source_url="http://bf.test/login")
+        eng = ScanEngine("http://bf.test", rate_delay=0, bruteforce=True)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(forms=[form]))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert bruteforce.run(eng) == []
+
     def test_basic_auth_spray(self):
         import base64 as _b64
         from scanner.vulns import bruteforce

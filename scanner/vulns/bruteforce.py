@@ -41,8 +41,20 @@ _AUTH_RE = re.compile(r"log\s*out|sign\s*out|welcome\b|dashboard|my ?account|log
 # Login-form spraying
 # ---------------------------------------------------------------------------
 
+def _similar(a: str, b: str, tol: float = 0.05) -> bool:
+    la, lb = len(a or ""), len(b or "")
+    return abs(la - lb) / max(la, lb, 1) <= tol
+
+
 def _form_success(base: "httpx.Response | None", attempt: "httpx.Response | None") -> bool:
+    """A credential pair worked when the response both carries a success signal AND differs from the
+    known-bad baseline. Requiring a real difference stops a keyword fluke (the word 'welcome' on a
+    login page, a dynamic banner) from reporting a false valid-login."""
     if base is None or attempt is None or attempt.status_code >= 500:
+        return False
+    # If the attempt looks just like the known-bad response, the login did not change state → failure,
+    # regardless of any keyword coincidence.
+    if _similar(attempt.text, base.text):
         return False
     if _FAIL_RE.search(base.text) and not _FAIL_RE.search(attempt.text):
         return True
@@ -64,10 +76,15 @@ def _spray_forms(engine: ScanEngine) -> list[Finding]:
         user_field = next((f for f in form.fields if f not in pw), None)
         if not user_field:
             continue
+        bad = {**form.fields, user_field: "zzdoesnotexist", pw[0]: "zzbadpw"}
         try:
-            base = engine.request("POST", form.action,
-                                  data={**form.fields, user_field: "zzdoesnotexist", pw[0]: "zzbadpw"})
+            base = engine.request("POST", form.action, data=bad)
+            base2 = engine.request("POST", form.action, data=bad)
         except httpx.HTTPError:
+            continue
+        # Two identical bad logins must look the same; if the failed page is itself unstable
+        # (per-request tokens, rotating content), success detection can't be trusted → skip the form.
+        if base is None or base2 is None or not _similar(base.text, base2.text):
             continue
         for user, pwd in _CREDS:
             data = {**form.fields, user_field: user}
