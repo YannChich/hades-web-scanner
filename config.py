@@ -138,6 +138,7 @@ _VULNS: list[str] = [
     "scanner.vulns.idor_detect",
     "scanner.vulns.bruteforce",
     "scanner.vulns.cve_mapping",
+    "scanner.vulns.java4shell_detect",
     "scanner.vulns.default_creds",
 ]
 
@@ -260,6 +261,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "bruteforce":        {"cwe": "CWE-307", "owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1110"]},
     "default_creds":     {"cwe": "CWE-1392","owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1078.001"]},
     "cve_mapping":       {"cwe": "CWE-1035","owasp": "A06:2021 Vulnerable and Outdated Components",  "mitre": ["T1190"]},
+    "java4shell_detect": {"cwe": "CWE-787", "owasp": "A06:2021 Vulnerable and Outdated Components",  "mitre": ["T1190"]},
     # ── Web hardening / exposure ──
     "headers_check":     {"cwe": "CWE-693", "owasp": "A05:2021 Security Misconfiguration",          "mitre": []},
     "cookie_analysis":   {"cwe": "CWE-614", "owasp": "A05:2021 Security Misconfiguration",          "mitre": []},
@@ -445,6 +447,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "debug_endpoints":   ["nuclei"],
     "openapi_discovery": ["nuclei"],
     "cve_mapping":       ["nuclei"],
+    "java4shell_detect": ["nuclei"],
     "jwt_attacks":       ["nuclei"],
     # ── Credential attacks ──
     "bruteforce":      ["Hydra", "crackmapexec"],
