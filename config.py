@@ -104,6 +104,7 @@ _WEB_PASSIVE: list[str] = [
     "scanner.web.favicon_hash",
     "scanner.web.cors_check",
     "scanner.web.clickjacking",
+    "scanner.web.mixed_content",
     "scanner.web.dir_listing",
     "scanner.web.blacklist_check",
     "scanner.web.screenshot",
@@ -285,6 +286,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "email_exposure":    {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1589.002"]},
     # ── Transport / crypto ──
     "ssl_check":         {"cwe": "CWE-326", "owasp": "A02:2021 Cryptographic Failures",             "mitre": []},
+    "mixed_content":     {"cwe": "CWE-319", "owasp": "A02:2021 Cryptographic Failures",             "mitre": ["T1557"]},
     # ── External-tool integrations ──
     "nmap_scan":         {"cwe": "CWE-668", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1046"]},
 }
@@ -435,6 +437,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "headers_check":     ["nuclei"],
     "security_txt":      ["nuclei"],
     "wellknown":         ["nuclei"],
+    "mixed_content":     ["nuclei"],
     "cve_mapping":       ["nuclei"],
     "jwt_attacks":       ["nuclei"],
     # ── Credential attacks ──
