@@ -8837,3 +8837,127 @@ class TestDomXssPureHelpers:
                                     trigger="dom-hook", token="t2", vector="form"))
         assert "form field 'comment'" in form.title
         assert form.raw["exploitation"]           # a reproduction chain is attached
+
+
+# ---------------------------------------------------------------------------
+# debug_endpoints tests (exposed debug/management/monitoring surfaces)
+# ---------------------------------------------------------------------------
+
+class TestDebugEndpoints:
+    def _eng(self, base_url, transport):
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
+        return eng
+
+    def test_actuator_env_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/actuator/env":
+                    return httpx.Response(200, text='{"propertySources":[{"name":"systemEnvironment"}]}',
+                                          headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        env = [f for f in findings if "/env" in f.title]
+        assert env and env[0].severity == Severity.HIGH
+        assert env[0].cwe == "CWE-215"
+
+    def test_heapdump_is_critical_via_head(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/actuator/heapdump":
+                    # HEAD returns octet-stream with no body (must never be downloaded).
+                    return httpx.Response(200, headers={"content-type": "application/octet-stream"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        hd = [f for f in findings if "heapdump" in f.title.lower()]
+        assert hd and hd[0].severity == Severity.CRITICAL
+
+    def test_phpinfo_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path in ("/phpinfo.php", "/info.php", "/phpinfo"):
+                    return httpx.Response(200, text="<html><title>phpinfo()</title>PHP Version 8.1.2</html>")
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        php = [f for f in findings if f.raw.get("service") == "phpinfo()"]
+        assert php and php[0].severity == Severity.HIGH
+        assert len(php) == 1    # deduped across the several phpinfo paths
+
+    def test_werkzeug_debugger_is_critical(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                # Any unknown path triggers the Werkzeug interactive debugger page.
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(500, text="<html><title>Werkzeug Debugger</title>Traceback</html>")
+
+        findings = run(self._eng(base_url, _T()))
+        wz = [f for f in findings if "werkzeug" in f.title.lower()]
+        assert wz and wz[0].severity == Severity.CRITICAL
+
+    def test_django_debug_page_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text=(
+                    "<html>Page not found (404). Using the URLconf defined in myproj.urls. "
+                    "You're seeing this error because you have DEBUG = True. Request Method: GET</html>"))
+
+        findings = run(self._eng(base_url, _T()))
+        dj = [f for f in findings if "django" in f.title.lower()]
+        assert dj and dj[0].severity == Severity.HIGH
+
+    def test_catch_all_homepage_is_not_flagged(self, base_url):
+        """A server that returns the homepage for every path (soft-404 router) must not fingerprint
+        any debug endpoint."""
+        from scanner.web.debug_endpoints import run
+        home = "<html><body>" + ("welcome " * 100) + "</body></html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text=home)
+
+        findings = run(self._eng(base_url, _T()))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "None Exposed" in findings[0].title
+
+    def test_prometheus_metrics_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/metrics":
+                    return httpx.Response(200, text="# HELP http_requests_total Total\n# TYPE http_requests_total counter\nhttp_requests_total 5",
+                                          headers={"content-type": "text/plain"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        assert any(f.raw.get("service", "").startswith("Prometheus") and f.severity == Severity.MEDIUM
+                   for f in findings)
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.debug_endpoints" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["debug_endpoints"]["cwe"] == "CWE-215"
