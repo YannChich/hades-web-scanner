@@ -7896,3 +7896,127 @@ class TestWellKnown:
         from scanner.web.wellknown import run
         fs = run(self._eng(base_url, {"/.well-known/openid-configuration": (200, "<html>login</html>")}))
         assert fs == []
+
+
+# ---------------------------------------------------------------------------
+# csrf_detect tests (missing anti-CSRF token on state-changing forms)
+# ---------------------------------------------------------------------------
+
+class TestCsrfDetect:
+    """csrf_detect reads crawl-discovered forms and flags POST forms with no synchroniser token.
+
+    Detection-only: the module never submits a form. HTTP is mocked to the homepage only (for the
+    SameSite cookie posture); forms are injected via a mocked get_crawl.
+    """
+
+    def _engine(self, base_url, forms, set_cookie=None):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(forms=forms))
+        headers = []
+        for c in (set_cookie or []):
+            headers.append(("set-cookie", c))
+        eng.get = MagicMock(return_value=httpx.Response(
+            200, headers=headers, text="<html></html>",
+            request=httpx.Request("GET", base_url)))
+        return eng
+
+    def _form(self, base_url, fields, method="post", action="/account/update"):
+        from scanner.crawler import Form
+        return Form(action=f"{base_url}{action}", method=method,
+                    fields=dict(fields), source_url=f"{base_url}/account")
+
+    def test_post_form_without_token_is_low_indicator(self, base_url):
+        from scanner.web.csrf_detect import run
+        eng = self._engine(base_url, [self._form(base_url, {"email": "a@b.c", "bio": "x"})])
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap, [f.title for f in fs]
+        assert gap[0].severity is Severity.LOW
+        assert gap[0].cwe == "CWE-352"
+        assert gap[0].owasp.startswith("A01:2021")
+        assert gap[0].raw["action"].endswith("/account/update")
+        assert gap[0].raw.get("evidence")
+        assert gap[0].verified is False       # token-absence is an indicator, not active proof
+
+    @pytest.mark.parametrize("token", [
+        "csrfmiddlewaretoken", "_token", "authenticity_token",
+        "__RequestVerificationToken", "_wpnonce", "form_key", "X-CSRF-Token",
+    ])
+    def test_recognised_token_makes_form_clean(self, base_url, token):
+        from scanner.web.csrf_detect import run
+        eng = self._engine(base_url, [self._form(base_url, {"email": "a@b.c", token: "deadbeef"})])
+        fs = run(eng)
+        assert not any(f.title.startswith("Missing Anti-CSRF Token") for f in fs)
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["post_forms"] == 1
+
+    def test_get_form_is_not_a_csrf_gap(self, base_url):
+        from scanner.web.csrf_detect import run
+        eng = self._engine(base_url, [self._form(base_url, {"q": "x"}, method="get", action="/search")])
+        fs = run(eng)
+        assert not any(f.title.startswith("Missing Anti-CSRF Token") for f in fs)
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["post_forms"] == 0
+
+    def test_samesite_none_session_cookie_upgrades_to_medium(self, base_url):
+        from scanner.web.csrf_detect import run
+        eng = self._engine(base_url, [self._form(base_url, {"amount": "100"})],
+                           set_cookie=["sessionid=abc; Path=/; Secure; SameSite=None",
+                                       "theme=dark; SameSite=Lax"])
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap and gap[0].severity is Severity.MEDIUM
+        assert gap[0].raw["samesite_none_cookies"] == ["sessionid"]
+        # the non-session cookie must not drive the upgrade
+        assert "theme" not in gap[0].raw["samesite_none_cookies"]
+
+    def test_samesite_lax_session_cookie_stays_low(self, base_url):
+        from scanner.web.csrf_detect import run
+        eng = self._engine(base_url, [self._form(base_url, {"amount": "100"})],
+                           set_cookie=["sessionid=abc; Path=/; Secure; SameSite=Lax"])
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap and gap[0].severity is Severity.LOW
+        assert gap[0].raw["samesite_none_cookies"] == []
+
+    def test_login_form_flagged_as_login_csrf(self, base_url):
+        from scanner.web.csrf_detect import run
+        eng = self._engine(base_url, [self._form(base_url, {"username": "u", "password": "p"},
+                                                 action="/login")])
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap and gap[0].raw["auth_form"] is True
+        assert "login" in gap[0].title.lower() or "login csrf" in gap[0].description.lower()
+
+    def test_duplicate_action_reported_once(self, base_url):
+        from scanner.web.csrf_detect import run
+        f1 = self._form(base_url, {"email": "a@b.c"})
+        f2 = self._form(base_url, {"email": "a@b.c"})   # same action, found on another page
+        eng = self._engine(base_url, [f1, f2])
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert len(gap) == 1
+
+    def test_no_forms_returns_info(self, base_url):
+        from scanner.web.csrf_detect import run
+        eng = self._engine(base_url, [])
+        fs = run(eng)
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["post_forms"] == 0
+
+    def test_homepage_fetch_failure_is_non_fatal(self, base_url):
+        from scanner.web.csrf_detect import run
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(forms=[self._form(base_url, {"x": "1"})]))
+        eng.get = MagicMock(side_effect=httpx.ConnectError("boom"))
+        fs = run(eng)   # must not raise
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap and gap[0].severity is Severity.LOW
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.csrf_detect" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["csrf_detect"]["cwe"] == "CWE-352"
+        assert config.MODULE_SKILL_MAP["csrf_detect"] == ["performing-csrf-attack-simulation"]
