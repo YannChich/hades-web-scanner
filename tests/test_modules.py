@@ -9434,3 +9434,94 @@ class TestJava4Shell:
         import config
         assert "scanner.vulns.java4shell_detect" in config.PROFILE_MODULES["full"]
         assert config.FINDING_TAXONOMY["java4shell_detect"]["cwe"] == "CWE-787"
+
+
+# ---------------------------------------------------------------------------
+# php2shell_detect tests (version-based CVE-2026-109618 assessment)
+# ---------------------------------------------------------------------------
+
+class TestPhp2Shell:
+    def _eng(self, base_url, transport):
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
+        return eng
+
+    def _home(self, base_url, *, headers=None, body="<html>ok</html>"):
+        h, b = headers or {}, body
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/":
+                    return httpx.Response(200, text=b, headers=h)
+                return httpx.Response(404, text="not found")
+
+        return self._eng(base_url, _T())
+
+    @pytest.mark.parametrize("version,verdict", [
+        ("8.2.34", "vulnerable"), ("8.2.35", "patched"), ("8.2.40", "patched"),
+        ("8.3.2", "vulnerable"), ("8.3.35", "vulnerable"), ("8.3.36", "patched"),
+        ("8.4.26", "vulnerable"), ("8.4.27", "patched"),
+        ("8.5.11", "vulnerable"), ("8.5.12", "patched"),
+        ("8.1.30", "affected_backport"), ("8.0.30", "affected_backport"), ("7.4.33", "affected_backport"),
+        ("5.6.40", "eol"), ("8.6.0", "unlisted"), ("9.0.0", "unlisted"),
+    ])
+    def test_version_assessment(self, version, verdict):
+        from scanner.vulns.php2shell_detect import _parse_php_version, _assess
+        ver = _parse_php_version(version)
+        assert ver is not None and _assess(ver)[0] == verdict
+
+    def test_xpoweredby_vulnerable_is_high(self, base_url):
+        from scanner.vulns.php2shell_detect import run
+        eng = self._home(base_url, headers={"x-powered-by": "PHP/8.3.2"})
+        hi = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert hi and hi[0].raw["php_version"] == "8.3.2"
+        assert hi[0].raw["cve"] == "CVE-2026-109618"
+        assert hi[0].raw["sibling_cve"] == "CVE-2026-109619"
+        assert hi[0].raw["fixed_version"] == "8.3.36"
+        assert hi[0].cwe == "CWE-416"
+        assert hi[0].verified is False
+
+    def test_server_header_patched_is_info(self, base_url):
+        from scanner.vulns.php2shell_detect import run
+        eng = self._home(base_url, headers={"server": "Apache/2.4.57 (Debian) PHP/8.3.36"})
+        assert not [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert any(f.severity == Severity.INFO and "Not in Affected Range" in f.title for f in run(eng))
+
+    def test_phpinfo_body_version_vulnerable(self, base_url):
+        from scanner.vulns.php2shell_detect import run
+        eng = self._home(base_url, body="<html><title>phpinfo()</title>PHP Version 8.4.26</html>")
+        hi = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert hi and hi[0].raw["php_version"] == "8.4.26" and hi[0].raw["fixed_version"] == "8.4.27"
+
+    def test_older_branch_is_affected_backport_high(self, base_url):
+        from scanner.vulns.php2shell_detect import run
+        eng = self._home(base_url, headers={"x-powered-by": "PHP/8.1.30"})
+        hi = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert hi and hi[0].raw["verdict"] == "affected_backport"
+        assert hi[0].raw["fixed_version"] is None       # no upstream fixed version for this branch
+
+    def test_eol_php_is_low(self, base_url):
+        from scanner.vulns.php2shell_detect import run
+        eng = self._home(base_url, headers={"x-powered-by": "PHP/5.6.40"})
+        f = [x for x in run(eng) if x.raw.get("verdict") == "eol"]
+        assert f and f[0].severity == Severity.LOW
+
+    def test_phpsessid_without_version_is_info(self, base_url):
+        from scanner.vulns.php2shell_detect import run
+        eng = self._home(base_url, headers={"set-cookie": "PHPSESSID=abc123; path=/"})
+        findings = run(eng)
+        assert findings and findings[0].severity == Severity.INFO
+        assert "Present but Version Not Exposed" in findings[0].title
+        assert findings[0].raw.get("php_detected") is True
+
+    def test_no_php_at_all_is_info(self, base_url):
+        from scanner.vulns.php2shell_detect import run
+        eng = self._home(base_url, headers={"server": "nginx/1.25.0"})
+        findings = run(eng)
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "No PHP Version Exposed" in findings[0].title
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.vulns.php2shell_detect" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["php2shell_detect"]["cwe"] == "CWE-416"
