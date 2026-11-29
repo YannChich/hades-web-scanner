@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import os
+import json
 from datetime import datetime, timezone, timedelta
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlparse
@@ -8961,3 +8962,102 @@ class TestDebugEndpoints:
         import config
         assert "scanner.web.debug_endpoints" in config.PROFILE_MODULES["full"]
         assert config.FINDING_TAXONOMY["debug_endpoints"]["cwe"] == "CWE-215"
+
+
+# ---------------------------------------------------------------------------
+# openapi_discovery tests (exposed OpenAPI/Swagger spec enumeration)
+# ---------------------------------------------------------------------------
+
+class TestOpenapiDiscovery:
+    def _eng(self, base_url, transport):
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
+        return eng
+
+    _SPEC = {
+        "openapi": "3.0.1", "info": {"title": "Acme API", "version": "1.0"},
+        "servers": [{"url": "/api/v1"}],
+        "paths": {
+            "/users": {"get": {}, "post": {}},
+            "/users/{id}": {"get": {}, "delete": {}},
+            "/admin/reset": {"post": {}},
+            "/health": {"get": {}},
+        },
+    }
+
+    def test_spec_is_parsed_and_enumerated(self, base_url):
+        from scanner.web.openapi_discovery import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/openapi.json":
+                    return httpx.Response(200, text=json.dumps(TestOpenapiDiscovery._SPEC),
+                                          headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        spec = [f for f in findings if f.raw.get("spec_url") == "/openapi.json"]
+        assert spec and spec[0].severity == Severity.LOW
+        f = spec[0]
+        assert f.raw["operation_count"] == 6         # 2 + 2 + 1 + 1
+        assert f.raw["write_operations"] == 3        # post, delete, post
+        assert "/admin/reset" in f.raw["admin_endpoints"]
+        assert f.raw["api_title"] == "Acme API"
+        assert any("POST /users" in e for e in f.raw["endpoints"])
+
+    def test_non_spec_json_is_not_flagged(self, base_url):
+        """A plain JSON API response (not an OpenAPI doc) at a spec path must not be flagged."""
+        from scanner.web.openapi_discovery import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path in ("/openapi.json", "/swagger.json", "/api-docs"):
+                    return httpx.Response(200, text='{"message":"not a spec","data":[]}',
+                                          headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and findings[0].severity == Severity.INFO
+        assert "None Found" in findings[0].title
+
+    def test_duplicate_spec_served_at_several_paths_reported_once(self, base_url):
+        from scanner.web.openapi_discovery import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                # The same spec is served at both /openapi.json and /swagger.json.
+                if req.url.path in ("/openapi.json", "/swagger.json"):
+                    return httpx.Response(200, text=json.dumps(TestOpenapiDiscovery._SPEC),
+                                          headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        specs = [f for f in findings if f.raw.get("spec_url")]
+        assert len(specs) == 1       # deduped by endpoint signature
+
+    def test_swagger_ui_only_is_info(self, base_url):
+        """A Swagger-UI page with no parseable spec is an INFO note, not a LOW finding."""
+        from scanner.web.openapi_discovery import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/swagger-ui.html":
+                    return httpx.Response(200, text="<html><div id='swagger-ui'></div></html>")
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and findings[0].severity == Severity.INFO
+        assert "Documentation UI" in findings[0].title
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.openapi_discovery" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["openapi_discovery"]["cwe"] == "CWE-200"
