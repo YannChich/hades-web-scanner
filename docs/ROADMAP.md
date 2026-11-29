@@ -119,7 +119,7 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [ ] **CRLF / HTTP response-splitting indicators** (`scanner/vulns/crlf_detect.py`): inject an
   encoded `%0d%0a` sentinel header into reflected parameters and detect it surfacing in a response
   header (CWE-113). Detection-only; a clear, self-contained Track-1 module.
-- [ ] **Mixed-content / insecure-resource audit** (`scanner/web/mixed_content.py`): on an HTTPS page,
+- [x] **Mixed-content / insecure-resource audit** (`scanner/web/mixed_content.py`): on an HTTPS page,
   flag `http://` scripts/iframes/forms and form `action`s posting over cleartext (CWE-319) — a quick,
   high-signal passive posture check.
 - [ ] **HTTP method / CORS write-method breadth**: confirm whether `PUT`/`DELETE`/`PATCH` are actually
@@ -141,6 +141,14 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-11-29 — Mixed-content / insecure-resource audit (`scanner/web/mixed_content.py`, Track 1,
+  passive, CWE-319 / A02). Parses the HTML already fetched during the crawl and flags absolute
+  `http://` references from HTTPS pages — forms posting over cleartext (HIGH), active mixed content
+  (script/stylesheet/iframe/object/embed, MEDIUM) and passive media (img/audio/video, LOW).
+  Protocol-relative (`//host`) and relative URLs are treated as safe (they inherit the page scheme);
+  HTTP pages are skipped (no secure context to downgrade); evidence caps the URL list per finding.
+  Wired into the web-passive profile, taxonomy and RedTeam-tool map; 8 tests. Suite 589 → 597 green.
 
 - 2026-11-29 — CSRF token-absence detection (`scanner/web/csrf_detect.py`, Track 1, detection-only,
   CWE-352 / A01). A new web-active module (added force-de-proposition — CSRF was an unlisted gap in a

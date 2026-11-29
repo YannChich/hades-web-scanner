@@ -525,7 +525,7 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 </details>
 
 <details>
-<summary><b>Website &amp; Misconfiguration (24)</b></summary>
+<summary><b>Website &amp; Misconfiguration (25)</b></summary>
 
 `headers_check` &middot; `robots_txt` &middot; `sitemap` &middot; `cms_detect` &middot; `admin_panel`
 &middot; `dir_scan` &middot; `subdomain_scan` (+ takeover) &middot; `broken_links` &middot;
@@ -535,7 +535,8 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 &middot; `favicon_hash` &middot; `cors_check` &middot; `clickjacking` &middot; `dir_listing` &middot;
 `blacklist_check` &middot; `screenshot` &middot; `graphql_detect` (introspection) &middot;
 `host_header` (injection / cache-poisoning indicators) &middot;
-`csrf_detect` (missing anti-CSRF token on state-changing forms)
+`csrf_detect` (missing anti-CSRF token on state-changing forms) &middot;
+`mixed_content` (cleartext http:// resources on HTTPS pages)
 
 </details>
 

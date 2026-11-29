@@ -4,7 +4,7 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
-## 2026-11-29 (Hades repère les formulaires sans protection anti-CSRF)
+## 2026-11-29 (formulaires sans protection anti-CSRF + pages HTTPS qui chargent du non-sécurisé)
 
 **Ce que j'ai ajouté aujourd'hui**
 
@@ -29,6 +29,15 @@
   victime sur un compte qu'il contrôle).
 - **Il ne touche à rien.** Comme toujours, c'est de la **détection pure** : Hades regarde, mais
   n'envoie jamais le formulaire et ne fait aucune action à la place de l'utilisateur.
+- **Un deuxième nouveau module : l'audit du « contenu mixte ».** Un site sérieux est en HTTPS (le
+  petit cadenas = la connexion est chiffrée). Mais il arrive qu'une page en HTTPS aille quand même
+  chercher des morceaux (un script, une image, une feuille de style, ou carrément l'envoi d'un
+  formulaire) en **HTTP non sécurisé**. C'est un trou dans le cadenas : un attaquant sur le réseau peut
+  modifier ces morceaux au passage. Hades lit maintenant le code des pages déjà récupérées et **repère
+  ces chargements en clair**. Il les classe par gravité : un **formulaire** envoyé en clair (le pire,
+  car il peut contenir un mot de passe) → élevé ; un **script/iframe** en clair → moyen ; une **image**
+  en clair → faible. Les liens « relatifs » ou « //site » (qui suivent automatiquement le HTTPS de la
+  page) sont considérés comme sûrs, donc pas de fausse alerte.
 
 **Les mots nouveaux**
 
@@ -38,17 +47,21 @@
   vérifie à l'envoi, ce qu'un attaquant extérieur ne peut pas deviner.
 - **SameSite** : un réglage de cookie qui dit au navigateur de ne pas envoyer le cookie quand la
   requête vient d'un autre site — c'est ce qui bloque une bonne partie des attaques CSRF aujourd'hui.
+- **Contenu mixte (mixed content)** : quand une page sécurisée (HTTPS) charge quand même des éléments
+  en non-sécurisé (HTTP). Ça affaiblit la sécurité de toute la page.
 
 **Pourquoi ça compte**
 
 Le CSRF fait partie des grands classiques de la sécurité web (catégorie « contrôle d'accès cassé » de
 l'OWASP Top 10). C'était un vrai trou dans Hades : il détectait déjà presque tout le Top 10, mais pas
-ça. Un pentester voit maintenant d'un coup d'œil quels formulaires sensibles sont mal protégés.
+ça. Le contenu mixte, lui, est un défaut de configuration très courant et facile à rater à l'œil nu —
+Hades le signale maintenant automatiquement. Un pentester voit d'un coup d'œil quels formulaires
+sensibles sont mal protégés et quelles pages HTTPS laissent passer du trafic en clair.
 
 **La suite**
 
 Ajouter la détection du « CRLF / découpage de réponse HTTP » (une autre faille d'injection classique),
-ou l'audit du « contenu mixte » (une page HTTPS qui charge des ressources en HTTP non sécurisé).
+et continuer à élargir la couverture des failles web.
 
 ## 2026-11-28 (depuis quand une faille traîne, un « contrat » pour le rapport, confusion d'algo JWT, et un fichier de config)
 
