@@ -44,6 +44,23 @@ InjectFn = Callable[[str], "httpx.Response | None"]
 _looks_blocked = ev.is_block_page
 
 
+def _html_ish(resp: "httpx.Response") -> bool:
+    """True when the response is rendered as HTML by a browser. A JSON (or other non-HTML) API
+    response that merely reflects ``<q>`` is NOT executable markup, so reporting HTML/attribute XSS on
+    it is a false positive. A missing Content-Type is treated as HTML (classic server-rendered app)."""
+    ct = ""
+    try:
+        ct = resp.headers.get("content-type", "").lower()
+    except Exception:  # noqa: BLE001
+        return True
+    if not ct:
+        return True
+    # Unambiguous DATA content types: a browser never parses these as HTML, so reflected markup is
+    # inert. (text/plain is intentionally left as HTML-ish: many misconfigured apps serve HTML with a
+    # missing/plain type, and treating it as data would cause false negatives.)
+    return not any(t in ct for t in ("json", "csv", "application/octet-stream"))
+
+
 # ---------------------------------------------------------------------------
 # Context classification
 # ---------------------------------------------------------------------------
@@ -237,9 +254,10 @@ def _probe(inject: InjectFn, where: str,
     for ctx in _classify_context(resp.text, canary):
         for payload, success in _breakouts(ctx, nonce):
             r2 = inject(payload)
-            # The breakout must succeed on a real application response — not a WAF/CDN block page that
-            # merely reflects the payload (e.g. a CloudFront "Request blocked" 403).
-            if r2 is not None and not _looks_blocked(r2) and success(r2.text):
+            # The breakout must succeed on a real, HTML-rendered application response — not a WAF/CDN
+            # block page that merely reflects the payload, nor a JSON/non-HTML API response where the
+            # reflected markup is inert data rather than executable HTML.
+            if r2 is not None and not _looks_blocked(r2) and _html_ish(r2) and success(r2.text):
                 proof_url = proof(payload) if proof else None
                 evidence = [f"injected into {where}: {ev.note(payload)[:80]}"] + ev.from_response(
                     r2, indicator=f"breakout survived unencoded in {_CTX_LABEL.get(ctx, ctx)} context")

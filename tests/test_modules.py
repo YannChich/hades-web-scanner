@@ -2391,6 +2391,21 @@ class TestXssDetect:
         findings = run(self._eng(base_url, _T()))
         assert not any(f.severity == Severity.HIGH for f in findings)
 
+    def test_json_api_reflection_is_not_xss(self, base_url):
+        """A JSON API that reflects the parameter must not be reported as HTML XSS — a browser renders
+        JSON as data, so the reflected markup is inert."""
+        from scanner.vulns.xss_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                import json as _json
+                val = parse_qs(urlparse(str(req.url)).query).get("q", [""])[0]
+                return httpx.Response(200, text=_json.dumps({"query": val, "results": []}),
+                                      headers={"content-type": "application/json"})
+
+        findings = run(self._eng(base_url, _T()))
+        assert not any(f.severity == Severity.HIGH for f in findings)
+
     def test_attribute_context_breakout_is_high(self, base_url):
         """A reflection inside a double-quoted attribute with an unencoded quote is a HIGH breakout."""
         from scanner.vulns.xss_detect import run
