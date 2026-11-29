@@ -2275,6 +2275,18 @@ class TestXssDetect:
         high = [f for f in findings if f.severity == Severity.HIGH]
         assert high and high[0].raw["context"] == "html_text"
 
+    def test_js_string_finding_has_context_specific_recommendation(self, base_url):
+        from scanner.vulns.xss_detect import _finding
+        f = _finding("URL parameter 'q'", "js_string", "';q();", Severity.HIGH, "high")
+        assert "JavaScript-string-encode" in f.recommendation
+        assert "Content-Security-Policy" in f.recommendation
+        assert "Impact:" in f.description
+
+    def test_html_finding_has_html_encoding_recommendation(self, base_url):
+        from scanner.vulns.xss_detect import _finding
+        f = _finding("URL parameter 'q'", "attr_double", '">x', Severity.HIGH, "high")
+        assert "attribute-encode" in f.recommendation.lower()
+
     def test_encoded_reflection_is_low(self, base_url):
         from scanner.vulns.xss_detect import run
         import html as htmllib
