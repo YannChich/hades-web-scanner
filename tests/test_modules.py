@@ -8611,3 +8611,51 @@ class TestJwtAndInjectorCoverage:
         assert {"comment", "name"} <= names
         form_inj = [i for i in iter_injectors(eng) if i.param == "comment"][0]
         assert form_inj.proof is None       # POST form → no shareable GET proof URL
+
+
+class TestDomXssPureHelpers:
+    """dom_xss's browser-independent logic (payload builders, candidate selection, finding mapping)."""
+
+    def test_detection_and_poc_payloads_wire_the_hook(self):
+        from scanner.vulns import dom_xss
+        det = dom_xss._det_payload("<img src=x onerror={cb}>", "'", "TKN123")
+        assert "window.__hadesxss" in det and "TKN123" in det
+        poc = dom_xss._poc_payload("<img src=x onerror={cb}>")
+        assert "{cb}" not in poc                        # the template was filled
+
+    def test_set_param_replaces_value(self):
+        from scanner.vulns import dom_xss
+        out = dom_xss._set_param("https://t/p?id=1&x=2", "id", "PAYLOAD")
+        assert "id=PAYLOAD" in out and "x=2" in out
+
+    def test_fired_token_reads_hit_log(self):
+        from scanner.vulns import dom_xss
+
+        class _P:
+            def __init__(self, hits):
+                self._h = hits
+            def evaluate(self, _expr):
+                return self._h
+        assert dom_xss._fired_token(_P(["ALERT:TKN"]), "TKN") == "alert"
+        assert dom_xss._fired_token(_P(["dom:TKN"]), "TKN") == "dom-hook"
+        assert dom_xss._fired_token(_P([]), "TKN") == ""
+
+    def test_to_finding_param_vector(self):
+        from scanner.vulns.dom_xss import DomXssHit, to_finding
+        f = to_finding(DomXssHit(url="https://t/s?q=1", field="URL parameter 'q'",
+                                 payload="<img src=x onerror=...>", trigger="dom-hook",
+                                 token="abc", vector="param", poc="https://t/s?q=PWN"))
+        assert f.module == "xss_detect" or f.module == "dom_xss" or f.module  # module is set
+        assert "Reflected XSS" in f.title
+        assert f.raw["vector"] == "param" and f.verified is True   # normalised to a bool by Finding
+        assert f.severity == Severity.HIGH
+
+    def test_to_finding_fragment_and_form_vectors(self):
+        from scanner.vulns.dom_xss import DomXssHit, to_finding
+        frag = to_finding(DomXssHit(url="https://t/p", field="URL fragment (#)", payload="x",
+                                    trigger="alert", token="t1", vector="fragment", poc="https://t/p#x"))
+        assert "DOM-based XSS" in frag.title
+        form = to_finding(DomXssHit(url="https://t/c", field="comment", payload="x",
+                                    trigger="dom-hook", token="t2", vector="form"))
+        assert "form field 'comment'" in form.title
+        assert form.raw["exploitation"]           # a reproduction chain is attached
