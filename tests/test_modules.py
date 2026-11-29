@@ -9191,6 +9191,109 @@ class TestOpenapiDiscovery:
         assert findings and findings[0].severity == Severity.INFO
         assert "Documentation UI" in findings[0].title
 
+    def test_swagger2_host_basepath_and_unauth_operations(self, base_url):
+        """Swagger 2.0: base is host+basePath; operations with no security scheme are counted."""
+        from scanner.web.openapi_discovery import run
+        spec = {"swagger": "2.0", "info": {"title": "Legacy API"}, "host": "api.corp",
+                "basePath": "/v1", "paths": {"/pay": {"post": {}}, "/me": {"get": {}}}}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/v2/api-docs":
+                    return httpx.Response(200, text=json.dumps(spec),
+                                          headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url")][0]
+        assert f.raw["base"] == "api.corp/v1"
+        assert f.raw["security_schemes"] == 0
+        assert f.raw["unauthenticated_operations"] == 2
+        assert "no security scheme" in f.description.lower()
+
+    def test_operations_with_security_scheme_are_not_all_unauth(self, base_url):
+        """When a global security requirement is set, operations are not counted as unauthenticated."""
+        from scanner.web.openapi_discovery import run
+        spec = {
+            "openapi": "3.0.0", "info": {"title": "Secured API"},
+            "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}},
+            "security": [{"bearer": []}],
+            "paths": {"/orders": {"get": {}}, "/public": {"get": {"security": []}}},
+        }
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/openapi.json":
+                    return httpx.Response(200, text=json.dumps(spec),
+                                          headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url")][0]
+        assert f.raw["security_schemes"] == 1
+        assert f.raw["unauthenticated_operations"] == 1       # only the security:[] opt-out one
+
+    def test_swagger_resources_listing_is_followed(self, base_url):
+        """A Springfox /swagger-resources listing points at the real spec, which is then parsed."""
+        from scanner.web.openapi_discovery import run
+        spec = {"openapi": "3.0.0", "info": {"title": "Followed API"},
+                "paths": {"/a": {"get": {}}}}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/swagger-resources":
+                    return httpx.Response(200, text=json.dumps(
+                        [{"name": "default", "location": "/v3/api-docs/custom", "url": "/v3/api-docs/custom"}]),
+                        headers={"content-type": "application/json"})
+                if req.url.path == "/v3/api-docs/custom":
+                    return httpx.Response(200, text=json.dumps(spec),
+                                          headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url") == "/v3/api-docs/custom"]
+        assert f and f[0].raw["api_title"] == "Followed API"
+
+    def test_yaml_spec_is_parsed(self, base_url):
+        """A YAML OpenAPI spec is parsed when PyYAML is available (skipped otherwise)."""
+        pytest.importorskip("yaml")
+        from scanner.web.openapi_discovery import run
+        yaml_spec = ("openapi: 3.0.0\ninfo:\n  title: YAML API\npaths:\n  /things:\n    get: {}\n"
+                     "  /things/{id}:\n    delete: {}\n")
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/openapi.yaml":
+                    return httpx.Response(200, text=yaml_spec, headers={"content-type": "application/yaml"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url") == "/openapi.yaml"]
+        assert f and f[0].raw["operation_count"] == 2 and f[0].raw["write_operations"] == 1
+
+    def test_large_api_endpoint_list_is_capped(self, base_url):
+        from scanner.web.openapi_discovery import run
+        paths = {f"/res{i}": {"get": {}} for i in range(100)}
+        spec = {"openapi": "3.0.0", "info": {"title": "Big API"}, "paths": paths}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/openapi.json":
+                    return httpx.Response(200, text=json.dumps(spec),
+                                          headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url")][0]
+        assert f.raw["operation_count"] == 100
+        assert len(f.raw["endpoints"]) == 40          # _MAX_LIST
+        assert any("and 60 more" in str(e) for e in f.raw["evidence"])
+
     def test_registered_in_profile_and_taxonomy(self):
         import config
         assert "scanner.web.openapi_discovery" in config.PROFILE_MODULES["full"]

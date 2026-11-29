@@ -15,6 +15,7 @@ attached to the finding for follow-up testing (and flags any state-changing or a
 from __future__ import annotations
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import httpx
@@ -27,11 +28,16 @@ MODULE = "openapi_discovery"
 
 # Machine-readable spec locations (OpenAPI 3.x / Swagger 2.0), most common first.
 _SPEC_PATHS: tuple[str, ...] = (
-    "/openapi.json", "/swagger.json", "/swagger/v1/swagger.json", "/v2/api-docs", "/v3/api-docs",
-    "/api-docs", "/api/swagger.json", "/api/openapi.json", "/api/v1/openapi.json", "/swagger/doc.json",
-    "/api-docs/swagger.json", "/docs/swagger.json", "/openapi.yaml", "/openapi.yml", "/swagger.yaml",
+    "/openapi.json", "/swagger.json", "/swagger/v1/swagger.json", "/swagger/v2/swagger.json",
+    "/v2/api-docs", "/v3/api-docs", "/v1/api-docs", "/api/v2/api-docs", "/api-docs",
+    "/api/swagger.json", "/api/openapi.json", "/api/v1/openapi.json", "/api.json",
+    "/swagger/doc.json", "/api-docs/swagger.json", "/docs/swagger.json", "/apispec_1.json",
+    "/api/schema/", "/redoc.json", "/openapi.yaml", "/openapi.yml", "/swagger.yaml",
     "/.well-known/openapi.json",
 )
+
+# Springfox-style resource listing: returns a JSON array of {location|url} pointing at the real specs.
+_RESOURCE_PATHS: tuple[str, ...] = ("/swagger-resources",)
 
 # Interactive doc UIs — a weaker, informational signal (the spec itself is the prize).
 _UI_PATHS: tuple[str, ...] = (
@@ -85,12 +91,69 @@ def _endpoints(spec: dict) -> list[str]:
     return out
 
 
+_HTTP_METHODS = ("get", "post", "put", "delete", "patch", "options", "head")
+
+
+def _security_summary(spec: dict) -> "tuple[int, int]":
+    """Return (declared_auth_scheme_count, operations_with_no_effective_security).
+
+    An operation requires no auth when neither it nor the global ``security`` list applies (or it sets
+    ``security: []`` to opt out). A high count of unauthenticated — especially state-changing —
+    operations is the interesting signal, not the mere presence of a spec."""
+    schemes: dict = {}
+    comp = spec.get("components")
+    if isinstance(comp, dict) and isinstance(comp.get("securitySchemes"), dict):
+        schemes = comp["securitySchemes"]
+    elif isinstance(spec.get("securityDefinitions"), dict):
+        schemes = spec["securityDefinitions"]
+    global_sec = spec.get("security")
+
+    unauth = 0
+    paths = spec.get("paths", {})
+    if isinstance(paths, dict):
+        for item in paths.values():
+            if not isinstance(item, dict):
+                continue
+            for method, op in item.items():
+                if str(method).lower() not in _HTTP_METHODS:
+                    continue
+                sec = op.get("security", global_sec) if isinstance(op, dict) else global_sec
+                if not sec:                       # None or [] → no authentication required
+                    unauth += 1
+    return len(schemes) if isinstance(schemes, dict) else 0, unauth
+
+
+def _resolve_resource_list(body: str) -> list[str]:
+    """Parse a Springfox /swagger-resources list into same-origin spec paths to follow."""
+    try:
+        data = json.loads(body)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    out: list[str] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        loc = entry.get("location") or entry.get("url")
+        if isinstance(loc, str) and loc:
+            # keep the path component only, so the follow-up fetch stays same-origin via the engine
+            m = re.match(r"https?://[^/]+(/.*)$", loc)
+            out.append(m.group(1) if m else (loc if loc.startswith("/") else "/" + loc))
+    return out
+
+
 def _base_hint(spec: dict) -> str:
-    """A human-readable base path/server, if the spec declares one."""
+    """A human-readable base path/server, if the spec declares one (OpenAPI 3.x servers, or Swagger 2.0
+    host + basePath)."""
     servers = spec.get("servers")
     if isinstance(servers, list) and servers and isinstance(servers[0], dict):
         return str(servers[0].get("url", ""))
-    return str(spec.get("basePath", "") or "")
+    host = str(spec.get("host", "") or "")
+    base = str(spec.get("basePath", "") or "")
+    if host or base:
+        return (host + base) if host else base
+    return ""
 
 
 def _finding(engine: ScanEngine, path: str, spec: dict, endpoints: list[str]) -> Finding:
@@ -100,13 +163,16 @@ def _finding(engine: ScanEngine, path: str, spec: dict, endpoints: list[str]) ->
     base = _base_hint(spec)
     writes = [e for e in endpoints if e.split(" ", 1)[0] in _WRITE_METHODS]
     admin = [e for e in endpoints if any(h in e.lower() for h in _ADMIN_HINTS)]
+    scheme_count, unauth = _security_summary(spec)
 
     listed = endpoints[:_MAX_LIST]
     evidence = [ev.note(f"OpenAPI/Swagger spec at {path}"
                         + (f" (spec version {version})" if version else "")),
                 ev.note(f"API '{title}', {len(endpoints)} operation(s)"
                         + (f", base {base}" if base else "")),
-                ev.note(f"{len(writes)} state-changing (POST/PUT/DELETE/PATCH) operation(s)")]
+                ev.note(f"{len(writes)} state-changing (POST/PUT/DELETE/PATCH) operation(s)"),
+                ev.note(f"{scheme_count} security scheme(s) declared; {unauth} operation(s) require no "
+                        "authentication per the spec")]
     if admin:
         evidence.append(ev.note(f"{len(admin)} admin/internal-looking route(s), e.g. "
                                 + ", ".join(a.split(' ', 1)[-1] for a in admin[:3])))
@@ -116,8 +182,13 @@ def _finding(engine: ScanEngine, path: str, spec: dict, endpoints: list[str]) ->
 
     note = ""
     if admin:
-        note = (" The spec includes admin/internal-looking routes, which are a high-value target if "
-                "they lack proper authorization.")
+        note += (" The spec includes admin/internal-looking routes, which are a high-value target if "
+                 "they lack proper authorization.")
+    if scheme_count == 0 and endpoints:
+        note += " The spec declares no security scheme at all — check whether these endpoints are open."
+    elif unauth:
+        note += (f" {unauth} operation(s) are declared without any authentication requirement — "
+                 "prioritise those for access-control testing.")
 
     return Finding(
         module=MODULE,
@@ -136,6 +207,7 @@ def _finding(engine: ScanEngine, path: str, spec: dict, endpoints: list[str]) ->
                         "protecting an endpoint."),
         raw={"spec_url": path, "api_title": title, "spec_version": version, "base": base,
              "operation_count": len(endpoints), "write_operations": len(writes),
+             "security_schemes": scheme_count, "unauthenticated_operations": unauth,
              "admin_endpoints": [a.split(" ", 1)[-1] for a in admin[:20]],
              "endpoints": listed, "confidence": "high", "evidence": evidence},
     )
@@ -169,13 +241,32 @@ def _probe_ui(engine: ScanEngine, path: str) -> str | None:
     return path if any(sign in low for sign in _UI_SIGNS) else None
 
 
+def _candidate_paths(engine: ScanEngine) -> list[str]:
+    """The conventional spec paths, plus any extra spec locations advertised by a Springfox
+    /swagger-resources listing."""
+    paths = list(_SPEC_PATHS)
+    for rp in _RESOURCE_PATHS:
+        resp = _get(engine, rp)
+        if resp is None or resp.status_code != 200 or ev.is_block_page(resp):
+            continue
+        try:
+            for extra in _resolve_resource_list(resp.text):
+                if extra not in paths:
+                    paths.append(extra)
+        except Exception:  # noqa: BLE001
+            continue
+    return paths
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     findings: list[Finding] = []
 
-    # 1) Machine-readable specs (the prize) — parse and enumerate.
+    # 1) Machine-readable specs (the prize) — parse and enumerate. Include any spec URLs advertised by
+    #    a /swagger-resources listing (Springfox).
+    spec_paths = _candidate_paths(engine)
     seen_signatures: set[tuple] = set()
     with ThreadPoolExecutor(max_workers=max(1, min(getattr(engine, "threads", 8) or 8, 10))) as pool:
-        futures = {pool.submit(_probe_spec, engine, p): p for p in _SPEC_PATHS}
+        futures = {pool.submit(_probe_spec, engine, p): p for p in spec_paths}
         for fut in as_completed(futures):
             try:
                 result = fut.result()
