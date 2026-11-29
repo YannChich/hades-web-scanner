@@ -6479,6 +6479,7 @@ class TestIdorDetect:
         f = findings[0]
         assert f.module == "idor_detect" and f.severity.value == "high"
         assert "id=6" in f.raw.get("proof_url", "")
+        assert "authorization check" in f.recommendation.lower()   # actionable remediation present
         eng.close()
 
     def test_bola_missing_authz_detected(self):

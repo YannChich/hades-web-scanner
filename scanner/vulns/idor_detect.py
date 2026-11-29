@@ -34,6 +34,17 @@ from scanner.vulns._common import get, inject_param, is_safe_mode
 
 MODULE = "idor_detect"
 
+# Shared remediation for both access-control findings (BOLA + IDOR enumeration). The core fix is the
+# same: a per-request authorization check that ties the authenticated principal to the specific object.
+_RECOMMENDATION = (
+    "Enforce an object-level authorization check on every request: verify that the authenticated "
+    "principal is allowed to access THIS specific object (not merely that they are logged in), and "
+    "deny by default. Do not rely on the identifier being secret or hard to guess. Prefer indirect "
+    "references (a per-user/per-session map from an opaque handle to the real id) and return 404/403 "
+    "for objects the caller may not see. Add automated access-control tests so a missing check is "
+    "caught in CI."
+)
+
 # Param / path-collection names that commonly carry an owned object reference (gate + confidence).
 _ID_NAMES = {
     "id", "uid", "userid", "user_id", "user", "users", "account", "accountid", "accounts", "acct",
@@ -259,6 +270,7 @@ def _check_missing_authz(engine: ScanEngine, ref: _Ref, base: "httpx.Response", 
                      f"token), essentially identically to the authenticated response — it is not "
                      f"protected by the login. Confirm the object should require authentication."),
         severity=Severity.HIGH,
+        recommendation=_RECOMMENDATION,
         poc=f'curl -sk "{ref.base_url}"   # returns the object with no session/token',
         raw={"url": ref.base_url, "proof_url": ref.base_url, "param": ref.label, "confidence": "high",
              "evidence": [
@@ -295,6 +307,7 @@ def _check_enumeration(engine: ScanEngine, ref: _Ref, base: "httpx.Response", so
                 description=(f"Changing the id from {ref.value} to {nv} returns {how}; the app may "
                             f"lack an ownership check. Verify the two objects belong to different users."),
                 severity=Severity.HIGH,
+                recommendation=_RECOMMENDATION,
                 poc=f'curl -sk "{ref.build(nv)}"   # object {nv} (you are {ref.value})',
                 raw={"url": ref.build(nv), "proof_url": ref.build(nv), "param": ref.label,
                      "confidence": "medium",
