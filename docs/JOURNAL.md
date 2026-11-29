@@ -4,6 +4,36 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-11-29 (tard) — chasse aux fausses alertes sur les injections (SQLi, XSS, cmd, SSTI, LFI)
+
+**Le contexte** : tu avais encore souvent des **fausses alertes** sur les détecteurs d'injection. J'ai
+donc fait une passe ciblée uniquement là-dessus, avec un test pour chaque correction.
+
+**Ce que j'ai corrigé**
+
+- **XSS — le plus gros gain.** Avant, dès qu'un paramètre était « renvoyé » dans la page mais
+  **correctement échappé** (donc sans danger), Hades le signalait comme une alerte de niveau *faible*.
+  C'était du bruit : un reflet bien échappé n'est pas une faille. Maintenant c'est classé en **info**
+  (simple point de reflet à noter), plus une alerte. En prime, si c'est une **API JSON** qui renvoie le
+  paramètre, Hades ne crie plus au XSS (un navigateur n'exécute pas du JSON comme du HTML).
+- **SQL — pages d'erreur génériques.** Certains sites renvoient une page « erreur base de données »
+  pour **n'importe quelle** entrée bizarre. Hades teste maintenant d'abord une valeur anodine : si
+  l'erreur apparaît déjà pour elle, il comprend que ce n'est pas une injection et ne signale rien.
+- **SQL + commandes — fausses détections « par le temps ».** Ces techniques mesurent si la réponse met
+  plus de temps (preuve qu'un `sleep` injecté s'est exécuté). Un simple ralentissement réseau pouvait
+  tromper l'outil. Désormais Hades **re-teste** le délai : il doit se reproduire, sinon c'est du bruit
+  réseau, pas une faille.
+- **SSTI (injection de template) — double vérification.** Hades injecte un petit calcul et vérifie que
+  le serveur en renvoie le résultat. Pour être sûr, il envoie maintenant **un deuxième calcul
+  différent** : un vrai moteur de template calcule les deux ; une coïncidence, non. Plus de fausse
+  alerte sur une page qui contiendrait le bon nombre par hasard.
+- **LFI (lecture de fichiers)** : déjà durci plus tôt ; j'ai ajouté des tests pour des pages qui citent
+  un extrait de `win.ini` ou un blob PHP, pour garantir qu'elles ne déclenchent pas d'alerte.
+
+**Pourquoi ça compte** : moins de fausses alertes = un rapport qu'on peut lire et livrer sans tout
+re-vérifier. Les vraies failles (breakout XSS confirmé, injection SQL prouvée, RCE) sont toujours
+détectées — c'est uniquement le bruit qui disparaît. Suite de tests : 638 → 647.
+
 ## 2026-11-29 (soir) — grand nettoyage des modules de « vulnérabilités » : moins de fausses alertes, explications plus claires
 
 **Ce que j'ai fait aujourd'hui (session du soir)**

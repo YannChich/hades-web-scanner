@@ -144,6 +144,21 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-11-29 (late) — **Injection false-positive hardening + tests** (second pass, after real-world FP
+  reports on the injection detectors). Suite 638 → 647.
+  - **SQLi**: error-based now also requires a benign control value NOT to trigger the DBMS error
+    (defeats endpoints that return a generic DB/500 page for any odd input); time-based re-confirms the
+    SLEEP delay on a second run (defeats one-off network jitter).
+  - **Command injection**: time-based re-confirms the delay too.
+  - **XSS**: properly-encoded reflections are now **INFO** (a reflection point), not **LOW** alerts —
+    the single biggest XSS noise source; and reflections in JSON/CSV/data API responses are no longer
+    flagged as HTML XSS (a browser renders them as data).
+  - **SSTI**: a hit must be confirmed by a **second, independent arithmetic expression** evaluating in
+    the same syntax — a coincidental magic-product match or an echo artefact no longer registers.
+  - **LFI**: added win.ini and base64-PHP baseline false-positive tests.
+  - New regression tests across all of the above (generic-error page, non-reproducing jitter, JSON-API
+    reflection, encoded-is-INFO, SSTI second-expression, LFI static signatures, WAF block page).
+
 - 2026-11-29 (evening) — **Vulnerability-module quality pass** (`scanner/vulns/*`): a focused sweep
   over every detection module to cut false positives and make findings clearer/more actionable. One
   atomic commit per module, suite kept green throughout (573 → 617). Highlights:
