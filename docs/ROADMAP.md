@@ -153,6 +153,17 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-11-29 (late) — **Hardened + expanded the two new modules, many more tests** (660 → 683).
+  **debug_endpoints**: added Actuator httpexchanges/httptrace (session-cookie/Authorization leak),
+  configprops, loggers and Jolokia (JMX→RCE), plus Symfony Web Profiler and Go pprof/expvar; tightened
+  the phpinfo() signature (no longer fires on a bare "PHP Version" string) via a new predicate option;
+  heap-dump detection also accepts a `.hprof` content-disposition. 18 new tests incl. FP guards
+  (phpinfo changelog, WAF block page, `.hprof`). **openapi_discovery**: more spec locations and a
+  Springfox `/swagger-resources` follow; a security summary (declared schemes + operations with no
+  effective authentication, honouring global/per-operation `security` and the `security: []` opt-out);
+  Swagger 2.0 base = host+basePath. 8 new tests (swagger2 unauth, secured-vs-open, resources follow,
+  YAML spec, endpoint-list cap).
+
 - 2026-11-29 (late) — **Two new detection modules** (new attack-surface coverage), each with tests:
   **debug_endpoints** (`scanner/web/debug_endpoints.py`, CWE-215 / A05) — detects exposed
   debug/management/monitoring surfaces by content signature (never status alone, with a homepage/

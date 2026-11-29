@@ -4,6 +4,40 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-11-29 (nuit, suite) — j'ai musclé les deux nouveaux modules + beaucoup plus de tests
+
+**Ce que j'ai amélioré aujourd'hui**
+
+- **Endpoints de debug : plus de cas détectés.** En plus de ce qui existait, Hades repère maintenant :
+  l'historique des requêtes d'Actuator (`httpexchanges`/`httptrace`, qui peut **fuiter les cookies de
+  session et les jetons d'authentification**), la config résolue (`configprops`), les `loggers`, et
+  **Jolokia** (du JMX exposé en HTTP → risque d'exécution de code). Côté autres technos : le **profiler
+  Symfony** et les endpoints **Go** (`pprof`, `expvar`).
+- **Moins de fausses alertes sur `phpinfo`.** Avant, une page qui disait juste « PHP Version 8.1 » (un
+  changelog, un pied de page) pouvait être prise pour une vraie page phpinfo. Maintenant Hades exige un
+  marqueur caractéristique de la vraie page (Zend Engine, crédits PHP, etc.).
+- **Découverte d'API : plus intelligente.** En plus de lister les points d'entrée, Hades analyse
+  maintenant la **sécurité déclarée** dans la spec : combien de « schémas d'authentification » existent,
+  et surtout **combien d'opérations n'exigent aucune authentification**. S'il y en a (ou si la spec
+  n'en déclare aucune), il le signale comme priorité à tester. Il sait aussi suivre une liste
+  `/swagger-resources` (Spring) pour retrouver la vraie spec, et gère l'ancien format Swagger 2.0.
+- **Énormément de tests ajoutés.** Chaque nouveau cas a son test, plus des tests « anti-faux-positifs »
+  (page de changelog, page bloquée par un pare-feu applicatif, etc.). La suite est passée de **660 à
+  683 tests**, tous au vert.
+
+**Les mots nouveaux**
+
+- **Jolokia** : un pont qui expose l'administration Java (JMX) via des requêtes HTTP — dangereux s'il
+  est public.
+- **Schéma d'authentification (security scheme)** : la façon dont une API dit « pour appeler ceci, il
+  faut un jeton/clé ». Une opération sans schéma = accessible sans authentification.
+
+**Pourquoi ça compte**
+
+Plus Hades reconnaît de surfaces réelles (et avec moins de fausses alertes), plus son rapport est fiable
+et directement exploitable. L'analyse de sécurité des specs d'API pointe en plus **directement** les
+endpoints à tester en premier (ceux sans authentification).
+
 ## 2026-11-29 (nuit) — deux nouveaux modules : endpoints de debug exposés + découverte d'API (Swagger/OpenAPI)
 
 **Ce que j'ai ajouté aujourd'hui**
