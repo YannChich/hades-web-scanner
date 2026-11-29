@@ -63,15 +63,24 @@ def _finding(inj: Injector, payload: str, mechanism: str,
              proof_lines: list[str] | None = None) -> Finding:
     proof_url = inj.proof(payload) if inj.proof else None
     auth = any(h in inj.param.lower() for h in _AUTH_HINTS)
+    auth_note = (" This parameter name suggests it drives a login/OAuth return flow, so it is rated "
+                 "HIGH: beyond phishing, it can defeat the redirect-URI allowlist and leak an OAuth "
+                 "code or token to the attacker." if auth
+                 else " Rated MEDIUM — primarily a phishing/credibility risk.")
     return Finding(
         module=MODULE,
         title=f"Open Redirect: {inj.param}",
-        description=(f"Parameter '{inj.param}' redirects to an arbitrary external URL ({mechanism}). "
-                     f"Payload: {payload!r}. An attacker can craft a link on your domain that sends "
-                     "victims to a malicious site (phishing), or bypass redirect allowlists in login/OAuth."),
+        description=(f"Parameter '{inj.param}' sends the user to an arbitrary external host, confirmed "
+                     f"via the {mechanism}: a unique random sentinel host was injected ({payload!r}) and "
+                     "the server redirected to it, so this cannot be a mere reflection. Impact: an "
+                     "attacker can craft a link that starts on your trusted domain but lands on a "
+                     f"malicious site — ideal for phishing and for bypassing redirect allowlists.{auth_note}"),
         severity=Severity.HIGH if auth else Severity.MEDIUM,
-        recommendation=("Do not redirect to user-supplied URLs. Use an allowlist of internal paths, or "
-                        "map an opaque token to a fixed destination server-side."),
+        recommendation=("Do not redirect to a user-supplied absolute URL. Prefer server-side mapping of "
+                        "an opaque token to a fixed destination. If a target must be accepted, allow only "
+                        "a relative path (starts with a single '/', not '//' or '/\\') or an exact-match "
+                        "allowlist of hostnames, and reject scheme-relative, backslash and userinfo "
+                        "('user@host') forms. For OAuth/SSO, exact-match the registered redirect_uri."),
         raw={"location": inj.label, "parameter": inj.param, "payload": payload,
              "mechanism": mechanism, "proof_url": proof_url, "confidence": "high",
              "verified": True,

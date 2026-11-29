@@ -2797,6 +2797,23 @@ class TestOpenRedirect:
         eng = _inj_engine(base_url, _T(), f"{base_url}/r?u=1")
         assert not [f for f in run(eng) if f.severity in (Severity.MEDIUM, Severity.HIGH)]
 
+    def test_auth_flow_param_is_high_with_oauth_note(self, base_url):
+        """A redirect on a login/return param escalates to HIGH and the finding explains the OAuth risk."""
+        from scanner.vulns.open_redirect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                val = parse_qs(urlparse(str(req.url)).query).get("returnUrl", [""])[0]
+                if val.startswith("https://hades-"):
+                    return httpx.Response(302, headers={"location": val})
+                return httpx.Response(200, text="ok")
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/login?returnUrl=1")
+        high = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert high, "login/return param should be HIGH"
+        assert "OAuth" in high[0].description or "oauth" in high[0].description.lower()
+        assert "allowlist" in high[0].recommendation.lower()
+
     def test_scheme_relative_bypass_detected(self, base_url):
         """An app that blocks https:// but still follows a scheme-relative //host is an open redirect."""
         from scanner.vulns.open_redirect import run
