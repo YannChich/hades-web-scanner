@@ -8850,6 +8850,140 @@ class TestDebugEndpoints:
         eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
         return eng
 
+    def _single(self, base_url, path, text, headers=None, status=200, home="<html>home</html>"):
+        """Engine that serves *text* at exactly *path* and a plain homepage everywhere else."""
+        want_path, want_text, want_headers, want_status = path, text, headers or {}, status
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == want_path:
+                    return httpx.Response(want_status, text=want_text, headers=want_headers)
+                if req.url.path == "/":
+                    return httpx.Response(200, text=home)
+                return httpx.Response(404, text="nope")
+
+        return self._eng(base_url, _T())
+
+    def _services(self, findings):
+        return {f.raw.get("service") for f in findings if f.raw.get("service")}
+
+    # ── Spring Boot Actuator surfaces ──
+    def test_actuator_base_is_low(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/actuator",
+                           '{"_links":{"self":{"href":"/actuator"},"health":{"href":"/actuator/health"}}}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if x.raw.get("service") == "Spring Boot Actuator"]
+        assert f and f[0].severity == Severity.LOW
+
+    def test_actuator_beans_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/actuator/beans",
+                           '{"beans":{"myBean":{"scope":"singleton","type":"com.x.Y","dependencies":[]}}}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if "beans" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_actuator_health_is_info(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/actuator/health", '{"status":"UP","components":{"db":{"status":"UP"}}}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if "health" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.INFO
+
+    def test_actuator_httpexchanges_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/actuator/httpexchanges",
+                           '{"exchanges":[{"timeTaken":"PT0.1S","request":{"uri":"/x","headers":{}}}]}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if "httpexchanges" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.HIGH
+
+    def test_actuator_configprops_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/actuator/configprops",
+                           '{"contexts":{"app":{"beans":{"x":{"configurationProperties":{}}}}}}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if "configprops" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_legacy_env_at_root_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/env", '{"propertySources":[{"name":"applicationConfig"}]}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if x.raw.get("endpoint") == "/env"]
+        assert f and f[0].severity == Severity.HIGH
+
+    # ── Jolokia (JMX over HTTP) ──
+    def test_jolokia_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/jolokia",
+                           '{"request":{"type":"version"},"value":{"agent":"1.6.2"},"status":200}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if "jolokia" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.HIGH
+
+    # ── Symfony / Go ──
+    def test_symfony_profiler_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/_profiler",
+                           "<html><title>Symfony Profiler</title><div class='sf-toolbar'></div></html>")
+        f = [x for x in run(eng) if "symfony" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.HIGH
+
+    def test_go_pprof_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/debug/pprof/",
+                           "<html>/debug/pprof/<br>Types of profiles available:<a href='heap'>heap</a> goroutine</html>")
+        f = [x for x in run(eng) if "pprof" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_go_expvar_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/debug/vars",
+                           '{"cmdline":["/app"],"memstats":{"Alloc":123,"GC":{}}}',
+                           {"content-type": "application/json"})
+        f = [x for x in run(eng) if "expvar" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    # ── Rails / Laravel ──
+    def test_rails_routes_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/rails/info/routes",
+                           "<table><tr><th>Helper</th><th>HTTP Verb</th><th>Path</th></tr></table>")
+        f = [x for x in run(eng) if "rails" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_laravel_telescope_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/telescope/requests",
+                           '{"entries":[],"telescope":true}', {"content-type": "application/json"})
+        f = [x for x in run(eng) if "telescope" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.HIGH
+
+    # ── False-positive guards ──
+    def test_phpinfo_signature_requires_more_than_version_string(self, base_url):
+        """A page that merely says 'PHP Version 8.1' (a changelog/footer) is NOT phpinfo()."""
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/info.php",
+                           "<html><body>Changelog: upgraded to PHP Version 8.1 last week.</body></html>")
+        assert not [f for f in run(eng) if f.raw.get("service") == "phpinfo()"]
+
+    def test_waf_block_page_with_signature_is_not_flagged(self, base_url):
+        """A WAF 403 block page that happens to echo a signature word must not be a finding."""
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/actuator/env",
+                           "<html>Request blocked. Generated by cloudfront. propertySources</html>",
+                           status=403)
+        assert not [f for f in run(eng) if f.raw.get("endpoint") == "/actuator/env"]
+
+    def test_heapdump_via_hprof_disposition_is_critical(self, base_url):
+        from scanner.web.debug_endpoints import run
+        eng = self._single(base_url, "/actuator/heapdump", "",
+                           {"content-disposition": 'attachment; filename="heapdump.hprof"'})
+        hd = [f for f in run(eng) if "heapdump" in f.title.lower()]
+        assert hd and hd[0].severity == Severity.CRITICAL
+
     def test_actuator_env_is_high(self, base_url):
         from scanner.web.debug_endpoints import run
 

@@ -25,8 +25,9 @@ from __future__ import annotations
 import re
 import secrets as _secrets
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from difflib import SequenceMatcher
+from typing import Callable, Optional
 
 import httpx
 from loguru import logger
@@ -35,6 +36,18 @@ from scanner import evidence as ev
 from scanner.engine import Finding, Severity, ScanEngine
 
 MODULE = "debug_endpoints"
+
+
+def _phpinfo_match(body: str) -> bool:
+    """phpinfo() confirmation — tighter than a bare "php version" substring (which a changelog or a
+    footer can carry). Require the phpinfo() marker, or "php version" together with a signature only
+    the real phpinfo table has."""
+    low = body.lower()
+    if "phpinfo()" in low:
+        return True
+    return "php version" in low and any(s in low for s in (
+        "zend engine", "php credits", "configuration file (php.ini)", "$_server[", "php license",
+        'class="e">', "this program is free software"))
 
 
 @dataclass(frozen=True)
@@ -47,6 +60,9 @@ class _Probe:
     needs_any: tuple[str, ...] = ()
     impact: str = ""
     method: str = "GET"          # HEAD for the heap dump (never download it)
+    # When set, this predicate decides the match instead of needs_all/needs_any (for signatures that
+    # need boolean logic a simple substring list can't express, e.g. phpinfo()).
+    predicate: Optional[Callable[[str], bool]] = None
 
 
 _PROBES: list[_Probe] = [
@@ -70,19 +86,48 @@ _PROBES: list[_Probe] = [
     _Probe("/actuator/threaddump", "Spring Boot Actuator /threaddump", Severity.MEDIUM,
            needs_any=("threadname", "stacktrace", "\"threads\""),
            impact="a full thread/stack dump is exposed (internal state)"),
+    _Probe("/actuator/httpexchanges", "Spring Boot Actuator /httpexchanges", Severity.HIGH,
+           needs_all=("exchanges",), needs_any=("\"request\"", "timetaken", "\"uri\""),
+           impact="recent HTTP exchanges are exposed — request/response headers can leak session "
+                  "cookies and Authorization tokens"),
+    _Probe("/actuator/httptrace", "Spring Boot Actuator /httptrace", Severity.HIGH,
+           needs_all=("traces",), needs_any=("\"request\"", "timetaken", "\"headers\""),
+           impact="recent HTTP traces are exposed — request/response headers can leak session cookies "
+                  "and Authorization tokens"),
+    _Probe("/actuator/configprops", "Spring Boot Actuator /configprops", Severity.MEDIUM,
+           needs_any=("configurationproperties", "\"contexts\""),
+           impact="resolved configuration properties are exposed (internal settings, sometimes secrets)"),
+    _Probe("/actuator/loggers", "Spring Boot Actuator /loggers", Severity.LOW,
+           needs_any=("configuredlevel", "\"loggers\""),
+           impact="the logging configuration is exposed and may be writable (log tampering)"),
     _Probe("/actuator/health", "Spring Boot Actuator /health", Severity.INFO,
            needs_all=("status",), needs_any=("\"up\"", "\"down\"", "components"),
            impact="the health endpoint is reachable (usually benign, but confirms Actuator is on)"),
+    _Probe("/actuator/jolokia", "Jolokia (Actuator)", Severity.HIGH,
+           needs_all=("\"request\"", "\"value\"", "\"agent\""),
+           impact="Jolokia exposes JMX over HTTP — MBean access can escalate to remote code execution"),
+    _Probe("/jolokia", "Jolokia", Severity.HIGH,
+           needs_all=("\"request\"", "\"value\"", "\"agent\""),
+           impact="Jolokia exposes JMX over HTTP — MBean access can escalate to remote code execution"),
     # ── phpinfo() ──
-    _Probe("/phpinfo.php", "phpinfo()", Severity.HIGH,
-           needs_any=("phpinfo()", "php version", "phpinfo();"),
+    _Probe("/phpinfo.php", "phpinfo()", Severity.HIGH, predicate=_phpinfo_match,
            impact="the full PHP configuration is exposed (paths, extensions, environment, secrets)"),
-    _Probe("/info.php", "phpinfo()", Severity.HIGH,
-           needs_any=("phpinfo()", "php version", "phpinfo();"),
+    _Probe("/info.php", "phpinfo()", Severity.HIGH, predicate=_phpinfo_match,
            impact="the full PHP configuration is exposed (paths, extensions, environment)"),
-    _Probe("/phpinfo", "phpinfo()", Severity.HIGH,
-           needs_any=("phpinfo()", "php version", "phpinfo();"),
+    _Probe("/phpinfo", "phpinfo()", Severity.HIGH, predicate=_phpinfo_match,
            impact="the full PHP configuration is exposed (paths, extensions, environment)"),
+    # ── Symfony web profiler ──
+    _Probe("/_profiler", "Symfony Web Profiler", Severity.HIGH,
+           needs_all=("symfony",), needs_any=("profiler", "web debug toolbar", "sf-toolbar"),
+           impact="the Symfony profiler exposes requests, config, env vars and tokens"),
+    # ── Go net/http/pprof + expvar ──
+    _Probe("/debug/pprof/", "Go pprof", Severity.MEDIUM,
+           needs_all=("pprof",), needs_any=("goroutine", "types of profiles available",
+                                            "full goroutine stack dump", "/debug/pprof/heap"),
+           impact="Go pprof exposes profiling data (heap, goroutine stacks) — memory/state disclosure"),
+    _Probe("/debug/vars", "Go expvar", Severity.MEDIUM,
+           needs_all=("memstats",), needs_any=("cmdline", "\"alloc\"", "\"gc"),
+           impact="Go expvar exposes runtime variables (command line, memory stats)"),
     # ── Laravel ──
     _Probe("/telescope/requests", "Laravel Telescope", Severity.HIGH,
            needs_any=("telescope",),
@@ -113,6 +158,8 @@ _DJANGO_DEBUG_RE = re.compile(
 
 
 def _match(body: str, probe: _Probe) -> bool:
+    if probe.predicate is not None:
+        return probe.predicate(body)
     low = body.lower()
     if probe.needs_all and not all(s in low for s in probe.needs_all):
         return False
@@ -175,7 +222,8 @@ def _check_heapdump(engine: ScanEngine) -> Finding | None:
             continue
         ctype = resp.headers.get("content-type", "").lower()
         disp = resp.headers.get("content-disposition", "").lower()
-        if "octet-stream" in ctype or "heapdump" in disp or "application/vnd" in ctype:
+        if ("octet-stream" in ctype or "heapdump" in disp or ".hprof" in disp
+                or "application/vnd" in ctype):
             evidence = [ev.request_line(resp),
                         ev.note(f"HEAD {path} → 200, content-type {ctype or '?'} "
                                 "(memory dump; body not downloaded)")]
