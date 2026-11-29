@@ -232,10 +232,18 @@ class TestVerificationStatus:
 
     def test_ssti_finding_is_verified(self):
         from scanner.vulns._common import Injector
-        from scanner.vulns.ssti_detect import _test, _PRODUCT, _PROBES
+        from scanner.vulns.ssti_detect import _test, _PRODUCT, _PRODUCT2, _PROBES
         payload = _PROBES[0][0]
-        inj = Injector(label="URL parameter 'q'", param="q",
-                       inject=lambda p: _resp(str(_PRODUCT) if p == payload else "q"),
+        confirm = payload.replace("9787*7919", "8209*7883")
+
+        # A real engine evaluates both the primary and the confirmation expression.
+        def _inject(p):
+            if p == payload:
+                return _resp(str(_PRODUCT))
+            if p == confirm:
+                return _resp(str(_PRODUCT2))
+            return _resp("q")
+        inj = Injector(label="URL parameter 'q'", param="q", inject=_inject,
                        proof=lambda p: "https://t/?q=" + p, url="https://t/?q=1")
         f = _test(inj)
         assert f is not None and f.verified is True
@@ -2767,17 +2775,40 @@ class TestCommandInjection:
 
 class TestSSTI:
     def test_evaluated_expression_is_critical(self, base_url):
-        from scanner.vulns.ssti_detect import run, _PRODUCT, _EXPR
+        from scanner.vulns.ssti_detect import run
+        import re as _re
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
-                q = parse_qs(urlparse(str(req.url)).query).get("q", [""])[0]
-                if _EXPR in q:                       # server evaluates → returns product only
-                    return httpx.Response(200, text=f"<html>result: {_PRODUCT}</html>")
+                from urllib.parse import unquote_plus
+                q = unquote_plus(parse_qs(urlparse(str(req.url)).query).get("q", [""])[0])
+                # A real engine evaluates ANY arithmetic inside a {{ }} expression (so both the primary
+                # and the confirmation expression are computed).
+                m = _re.search(r"\{\{\s*(\d+)\*(\d+)\s*\}\}", q)
+                if m:
+                    return httpx.Response(200, text=f"<html>result: {int(m.group(1))*int(m.group(2))}</html>")
                 return httpx.Response(200, text="<html>x</html>")
 
         eng = _inj_engine(base_url, _T(), f"{base_url}/t?q=1")
         assert any(f.severity == Severity.CRITICAL for f in run(eng))
+
+    def test_echo_of_product_without_evaluation_is_not_flagged(self, base_url):
+        """A page that returns the FIRST magic product for any input but does not actually evaluate
+        arithmetic (the confirmation expression's product never appears) must not be flagged."""
+        from scanner.vulns.ssti_detect import run, _PRODUCT
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                from urllib.parse import unquote_plus
+                q = unquote_plus(parse_qs(urlparse(str(req.url)).query).get("q", [""])[0])
+                # Returns the first product whenever the first expression is present, but never computes
+                # the second expression → confirmation fails → no finding.
+                if "9787*7919" in q:
+                    return httpx.Response(200, text=f"<html>{_PRODUCT}</html>")
+                return httpx.Response(200, text="<html>x</html>")
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/t?q=1")
+        assert not [f for f in run(eng) if f.severity == Severity.CRITICAL]
 
     def test_echoed_expression_not_flagged(self, base_url):
         from scanner.vulns.ssti_detect import run
@@ -2803,14 +2834,17 @@ class TestSSTI:
 
     def test_smarty_bare_brace_evaluated_is_critical(self, base_url):
         """The bare-brace {a*b} (Smarty/Velocity) syntax is evaluated → Critical SSTI."""
-        from scanner.vulns.ssti_detect import run, _PRODUCT, _EXPR
+        from scanner.vulns.ssti_detect import run
+        import re as _re
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
-                val = parse_qs(urlparse(str(req.url)).query).get("q", [""])[0].strip()
-                # Evaluate ONLY the bare single-brace form, not {{…}}/${…}/#{…}.
-                if val.startswith("{") and not val.startswith("{{") and _EXPR in val:
-                    return httpx.Response(200, text=f"<html>{_PRODUCT}</html>")
+                from urllib.parse import unquote_plus
+                val = unquote_plus(parse_qs(urlparse(str(req.url)).query).get("q", [""])[0]).strip()
+                # Evaluate ONLY the bare single-brace form, not {{…}}/${…}/#{…}; any arithmetic inside.
+                m = _re.match(r"\{(\d+)\*(\d+)\}$", val)
+                if m:
+                    return httpx.Response(200, text=f"<html>{int(m.group(1))*int(m.group(2))}</html>")
                 return httpx.Response(200, text="<html>x</html>")
 
         eng = _inj_engine(base_url, _T(), f"{base_url}/t?q=1")

@@ -22,6 +22,14 @@ _A, _B = 9787, 7919          # primes; product is highly distinctive
 _PRODUCT = str(_A * _B)      # "77523853"
 _EXPR = f"{_A}*{_B}"
 
+# A SECOND, independent expression used to confirm a hit. A real template engine evaluates ANY
+# arithmetic, so a genuine SSTI returns this product too; a page that merely happens to contain the
+# first product (a coincidental number, an odd echo-and-strip) will not produce the second — killing
+# the residual false positive the single-expression check could leave.
+_A2, _B2 = 8209, 7883
+_PRODUCT2 = str(_A2 * _B2)   # 64711547 — distinct from _PRODUCT
+_EXPR2 = f"{_A2}*{_B2}"
+
 # (template syntax, likely engine)
 _PROBES: list[tuple[str, str]] = [
     (f"{{{{{_EXPR}}}}}",   "Jinja2 / Twig / Nunjucks"),   # {{a*b}}
@@ -93,10 +101,19 @@ def _test(inj: Injector) -> Finding | None:
     for payload, engine_name in _PROBES:
         resp = inj.inject(payload)
         # Evaluated if the product is present but the literal expression is not echoed back.
-        if resp is not None and _PRODUCT in resp.text and _EXPR not in resp.text:
-            return _finding(inj, payload, engine_name,
-                            evidence(inj, payload, resp,
-                                     indicator=f"template evaluated {_EXPR} → {_PRODUCT} in response"))
+        if resp is None or _PRODUCT not in resp.text or _EXPR in resp.text:
+            continue
+        # Confirm with a SECOND expression in the same syntax: a real engine evaluates it too. If the
+        # second product does not come back (or its literal is echoed), the first hit was a coincidence
+        # or an echo artefact, not template evaluation → do not report.
+        confirm_payload = payload.replace(_EXPR, _EXPR2)
+        cr = inj.inject(confirm_payload)
+        if cr is None or _PRODUCT2 not in cr.text or _EXPR2 in cr.text:
+            continue
+        return _finding(inj, payload, engine_name,
+                        evidence(inj, payload, resp,
+                                 indicator=f"template evaluated {_EXPR}→{_PRODUCT} and {_EXPR2}→"
+                                           f"{_PRODUCT2} (two independent expressions)"))
     return None
 
 
