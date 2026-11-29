@@ -1509,14 +1509,22 @@ class TestEngage:
         from scanner.offensive import engage
 
         # The injectable parameter lives on the target URL itself, so iter_injectors picks
-        # it up without depending on link crawling. The endpoint reflects command output.
+        # it up without depending on link crawling. The endpoint runs the cmd value in a shell, so it
+        # only emits command output when an actual command is injected — a benign value runs nothing
+        # (this is what lets the detector's baseline guard tell a real RCE from a page that merely
+        # contains "uid=0(root)" text).
         rce_out = "uid=0(root) gid=0(root) groups=0(root)"
-        responses = {
-            "https://example.com/run": httpx.Response(200, text=rce_out,
-                                                      headers={"content-type": "text/html"}),
-        }
+
+        class _RceT(httpx.BaseTransport):
+            def handle_request(self, req):
+                cmd = parse_qs(urlparse(str(req.url)).query).get("cmd", [""])[0]
+                if any(c in cmd for c in (";", "|", "&", "$", "`")) or "id" in cmd or "whoami" in cmd:
+                    return httpx.Response(200, text=rce_out, headers={"content-type": "text/html"})
+                return httpx.Response(200, text="<html>usage: run?cmd=...</html>",
+                                      headers={"content-type": "text/html"})
+
         eng = ScanEngine("https://example.com/run?cmd=ls", rate_delay=0, exploit=True)
-        eng._client = httpx.Client(transport=MockTransport(responses), follow_redirects=True, verify=False)
+        eng._client = httpx.Client(transport=_RceT(), follow_redirects=True, verify=False)
         # Keep evidence writes inside the test's tmp dir (no project loot/ pollution).
         monkeypatch.setattr(engage, "_loot_dir", lambda e: tmp_path)
 
@@ -2596,6 +2604,19 @@ class TestCommandInjection:
         crit = [f for f in run(eng) if f.severity == Severity.CRITICAL]
         assert crit and crit[0].raw["technique"] == "output-based"
         assert crit[0].raw["commix"].startswith("commix -u")
+
+    def test_preexisting_command_output_text_is_not_false_positive(self, base_url):
+        """A page that always contains command-output-like text (baseline included) is not RCE."""
+        from scanner.vulns.command_injection import run
+
+        # Every response — benign baseline AND injected — contains "Directory of " (e.g. a tutorial
+        # page). The baseline guard must see the signal already present and refuse to flag it.
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="<html>Example: Directory of C:\\Users</html>")
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/c?q=1")
+        assert not [f for f in run(eng) if f.raw.get("technique") == "output-based"]
 
     def test_time_based_is_critical(self, base_url, monkeypatch):
         from scanner.vulns import command_injection
@@ -6948,8 +6969,11 @@ class TestEvidenceWiring:
     def test_command_injection_finding_has_evidence(self):
         from scanner.vulns._common import Injector
         from scanner.vulns.command_injection import _test
+        # Realistic injector: the command output appears only for an actual payload, not the benign
+        # baseline the module injects first (otherwise it is a false positive the guard should drop).
         inj = Injector(label="URL parameter 'q'", param="q",
-                       inject=lambda p: _resp("result: uid=0(root) gid=0(root)"),
+                       inject=lambda p: _resp("result: uid=0(root) gid=0(root)"
+                                              if ("id" in p or ";" in p or "|" in p) else "result: 1"),
                        proof=lambda p: "https://t/?q=" + p, url="https://t/?q=1")
         f = _test(None, inj, False)
         assert f is not None

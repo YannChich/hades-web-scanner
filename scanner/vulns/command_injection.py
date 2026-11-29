@@ -13,6 +13,7 @@ command is attached for exploitation on authorised targets.
 from __future__ import annotations
 
 import re
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from scanner.engine import Finding, Severity, ScanEngine
@@ -57,12 +58,19 @@ def _finding(inj: Injector, payload: str, technique: str, signal: str,
     return Finding(
         module=MODULE,
         title=f"OS Command Injection ({technique}): {inj.param}",
-        description=(f"Input to {inj.label} executes OS commands ({technique} verification). "
-                     f"Payload: {payload!r}." + (f" Output signal: {signal!r}." if signal else "")
+        description=(f"Input to {inj.label} is passed to an OS shell and executed, confirmed by "
+                     f"{technique} verification with the payload {payload!r}."
+                     + (f" Output signal observed: {signal!r}." if signal else "")
+                     + " Impact: this is remote code execution — an attacker can run arbitrary commands "
+                     "as the web/application user, read or modify files, harvest credentials and pivot "
+                     "into the internal network."
                      + (f"\n\nExploit with commix (authorised targets only):\n  {commix}" if commix else "")),
         severity=Severity.CRITICAL,
-        recommendation=("Never pass user input to a shell. Use language-native APIs with an argument "
-                        "array (no shell), validate against an allowlist, and strip shell metacharacters."),
+        recommendation=("Never build a shell command from user input. Call the OS API with an argument "
+                        "array and no shell (e.g. subprocess with shell=False, execve) so input is data, "
+                        "not code; avoid system()/popen()/backticks. Where a command is unavoidable, "
+                        "validate against a strict allowlist of known-good values and run with least "
+                        "privilege. Stripping metacharacters alone is not sufficient."),
         raw={"location": inj.label, "parameter": inj.param, "technique": technique,
              "payload": payload, "proof_url": proof_url, "commix": commix, "confidence": "high",
              "verified": True,
@@ -75,13 +83,21 @@ def _finding(inj: Injector, payload: str, technique: str, signal: str,
 
 
 def _test(engine: ScanEngine, inj: Injector, allow_time: bool) -> Finding | None:
-    # 1. Output-based
-    for payload in _OUTPUT_PAYLOADS:
-        resp = inj.inject(payload)
-        if resp is not None and (m := _OUTPUT_RE.search(resp.text)):
-            return _finding(inj, payload, "output-based", m.group(0),
-                            evidence(inj, payload, resp,
-                                     indicator=f"command output in response: {m.group(0)}"))
+    # 1. Output-based — the command output must be INTRODUCED by our payload, not already present in
+    #    the clean response. A page that legitimately contains "Directory of ", "uid=0(root)" or
+    #    "Windows IP Configuration" (a Linux/Windows tutorial, a real directory listing) would otherwise
+    #    false-positive. Inject a harmless sentinel value first and only trust the signal if it is absent
+    #    from that baseline.
+    base = inj.inject(f"hades{uuid.uuid4().hex[:8]}")
+    base_has_signal = base is not None and _OUTPUT_RE.search(base.text) is not None
+    if not base_has_signal:
+        for payload in _OUTPUT_PAYLOADS:
+            resp = inj.inject(payload)
+            if resp is not None and (m := _OUTPUT_RE.search(resp.text)):
+                return _finding(inj, payload, "output-based", m.group(0),
+                                evidence(inj, payload, resp,
+                                         indicator=f"command output appeared in response "
+                                                   f"(absent in baseline): {m.group(0)}"))
 
     # 2. Time-based (URL parameters only — needs a timeable proof URL)
     if allow_time and inj.proof:
