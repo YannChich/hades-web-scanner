@@ -3051,6 +3051,89 @@ class TestOpenRedirect:
         assert med and med[0].raw["payload"].startswith("//hades-")
 
 
+class TestCRLFDetect:
+    """crlf_detect — CRLF injection / HTTP response-splitting indicators (CWE-113)."""
+
+    @staticmethod
+    def _split_server(reflect=("x-hades-crlf", "set-cookie")):
+        """A transport that simulates a vulnerable server: it decodes the param value and, for any
+        injected header line whose name is in *reflect*, emits it as a real response header (a split).
+        ``reflect=()`` makes it a safe server that never splits."""
+        from urllib.parse import unquote
+        allow = {r.lower() for r in reflect}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                val = unquote(parse_qs(urlparse(str(req.url)).query).get("p", [""])[0])
+                headers = []
+                if "\n" in val:
+                    for line in val.replace("\r\n", "\n").split("\n")[1:]:
+                        if ":" in line:
+                            k, v = line.split(":", 1)
+                            if k.strip().lower() in allow:
+                                headers.append((k.strip(), v.strip()))
+                return httpx.Response(200, headers=headers, text="ok")
+
+        return _T()
+
+    def test_header_injection_is_high_and_verified(self, base_url):
+        from scanner.vulns.crlf_detect import run
+        eng = _inj_engine(base_url, self._split_server(), f"{base_url}/r?p=1")
+        high = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert high, "a server that reflects an injected header should be flagged HIGH"
+        f = high[0]
+        assert f.verified is True
+        assert f.cwe == "CWE-113"
+        assert "nuclei" in f.redteam_tools
+        assert "X-Hades-CRLF" in f.raw["payload"] or "Set-Cookie" in f.raw["payload"]
+
+    def test_set_cookie_injection_detected(self, base_url):
+        """A server that rejects an arbitrary custom header but still allows a Set-Cookie split."""
+        from scanner.vulns.crlf_detect import run
+        eng = _inj_engine(base_url, self._split_server(reflect=("set-cookie",)),
+                          f"{base_url}/r?p=1")
+        high = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert high and high[0].raw["vector"] == "set-cookie"
+
+    def test_body_only_reflection_not_flagged(self, base_url):
+        """The value echoed only in the body (never as a parsed header) must NOT be a false positive."""
+        from scanner.vulns.crlf_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                val = parse_qs(urlparse(str(req.url)).query).get("p", [""])[0]
+                return httpx.Response(200, text=f"you said: {val}")   # reflected in BODY only
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/r?p=1")
+        assert not [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert any(f.severity == Severity.INFO for f in run(eng))
+
+    def test_clean_server_is_info(self, base_url):
+        from scanner.vulns.crlf_detect import run
+        eng = _inj_engine(base_url, self._split_server(reflect=()), f"{base_url}/r?p=1")
+        findings = run(eng)
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert "None Detected" in findings[0].title
+
+    def test_safe_mode_skips(self, base_url):
+        import config
+        from scanner.vulns.crlf_detect import run
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=config.SAFE_MODE_RATE_DELAY)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/r?p=1"]))
+        findings = run(eng)
+        assert findings[0].severity == Severity.INFO and "Safe Mode" in findings[0].title
+
+    def test_no_params_is_info(self, base_url):
+        from scanner.vulns.crlf_detect import run
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult())
+        findings = run(eng)
+        assert findings[0].severity == Severity.INFO
+        assert "No Injectable Parameters" in findings[0].title
+
+
 class TestSSRF:
     def test_metadata_read_is_medium(self, base_url):
         from scanner.vulns.ssrf_detect import run
