@@ -9687,3 +9687,66 @@ class TestErrorDisclosure:
         assert "scanner.web.error_disclosure" in config.PROFILE_MODULES["passive"]
         assert "scanner.web.error_disclosure" in config.PROFILE_MODULES["full"]
         assert config.FINDING_TAXONOMY["error_disclosure"]["cwe"] == "CWE-209"
+
+
+# ---------------------------------------------------------------------------
+# sri_check — missing Subresource Integrity on third-party assets (CWE-353, passive)
+# ---------------------------------------------------------------------------
+
+class TestSRICheck:
+    def _run(self, pages):
+        from scanner.web.sri_check import run
+        return run(_FakeCrawlEngine(pages))
+
+    def test_third_party_script_without_sri_is_medium(self):
+        html = ('<script src="https://cdn.example.net/jquery.min.js"></script>')
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "script"]
+        assert hit and hit[0].severity is Severity.MEDIUM
+        assert hit[0].cwe == "CWE-353"
+        assert "cdn.example.net/jquery.min.js" in hit[0].raw["examples"][0]
+
+    def test_protocol_relative_third_party_flagged(self):
+        html = '<script src="//cdn.other.com/a.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert any(f.raw.get("category") == "script" for f in fs)
+
+    def test_same_origin_script_not_flagged(self):
+        html = '<script src="https://t/local.js"></script><script src="/also-local.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_script_with_integrity_not_flagged(self):
+        html = ('<script src="https://cdn.example.net/x.js" '
+                'integrity="sha384-abc" crossorigin="anonymous"></script>')
+        fs = self._run({"https://t/": html})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_third_party_stylesheet_is_low(self):
+        html = '<link rel="stylesheet" href="https://fonts.vendor.com/style.css">'
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "stylesheet"]
+        assert hit and hit[0].severity is Severity.LOW
+
+    def test_data_uri_and_inline_ignored(self):
+        html = ('<script>var x=1;</script>'
+                '<script src="data:text/javascript,alert(1)"></script>'
+                '<link rel="icon" href="https://cdn.x.com/favicon.ico">')
+        fs = self._run({"https://t/": html})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_same_cdn_from_many_pages_deduped(self):
+        html = '<script src="https://cdn.example.net/app.js"></script>'
+        fs = self._run({"https://t/a": html, "https://t/b": html, "https://t/c": html})
+        hit = [f for f in fs if f.raw.get("category") == "script"][0]
+        assert hit.raw["count"] == 1 and hit.raw["pages"] == 3
+
+    def test_clean_is_info(self):
+        fs = self._run({"https://t/": "<html><body>hi</body></html>"})
+        assert fs[0].severity is Severity.INFO and "No Missing SRI" in fs[0].title
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.sri_check" in config.PROFILE_MODULES["passive"]
+        assert config.FINDING_TAXONOMY["sri_check"]["cwe"] == "CWE-353"
+        assert config.FINDING_TAXONOMY["sri_check"]["owasp"].startswith("A08")
