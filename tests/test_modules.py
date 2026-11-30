@@ -9608,3 +9608,82 @@ class TestPhp2Shell:
         import config
         assert "scanner.vulns.php2shell_detect" in config.PROFILE_MODULES["full"]
         assert config.FINDING_TAXONOMY["php2shell_detect"]["cwe"] == "CWE-416"
+
+
+# ---------------------------------------------------------------------------
+# error_disclosure — verbose errors / stack traces / debug pages (CWE-209, passive)
+# ---------------------------------------------------------------------------
+
+class TestErrorDisclosure:
+    def _run(self, pages):
+        from scanner.web.error_disclosure import run
+        return run(_FakeCrawlEngine(pages))
+
+    def test_python_traceback_is_medium(self):
+        html = ('Traceback (most recent call last):\n'
+                '  File "/app/views.py", line 42, in index\n'
+                '    raise ValueError(x)\nValueError: boom')
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "python"]
+        assert hit and hit[0].severity is Severity.MEDIUM
+        assert hit[0].cwe == "CWE-209"
+
+    def test_werkzeug_debugger_is_high(self):
+        html = ("<title>Werkzeug Debugger</title> werkzeug.debug "
+                "The debugger caught an exception in your WSGI application.")
+        fs = self._run({"https://t/boom": html})
+        assert fs[0].raw["category"] == "werkzeug" and fs[0].severity is Severity.HIGH
+
+    def test_dotnet_ysod_is_medium(self):
+        html = ("Server Error in '/' Application. Stack Trace: "
+                "System.NullReferenceException: Object reference not set.")
+        fs = self._run({"https://t/x.aspx": html})
+        assert any(f.raw.get("category") == "dotnet" and f.severity is Severity.MEDIUM for f in fs)
+
+    def test_java_stack_trace_detected(self):
+        html = ("java.lang.NullPointerException\n"
+                "\tat com.example.Foo.bar(Foo.java:21)\n"
+                "\tat org.apache.catalina.core.StandardWrapper.service(StandardWrapper.java:100)")
+        fs = self._run({"https://t/app": html})
+        assert any(f.raw.get("category") == "java" for f in fs)
+
+    def test_php_warning_is_low(self):
+        html = "<b>Warning</b>: mysqli_connect() failed in /var/www/html/db.php on line 12"
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "php"]
+        assert hit and hit[0].severity is Severity.LOW
+
+    def test_sql_error_detected(self):
+        html = ("You have an error in your SQL syntax; check the manual. "
+                "SQLSTATE[42000]: Syntax error or access violation")
+        fs = self._run({"https://t/search?q=1": html})
+        assert any(f.raw.get("category") == "sql" for f in fs)
+
+    def test_generic_error_page_not_flagged(self):
+        """A styled, generic 'something went wrong' page has no stack trace — must not false-positive."""
+        html = "<html><h1>Oops, something went wrong</h1><p>Please try again later.</p></html>"
+        fs = self._run({"https://t/": html})
+        assert len(fs) == 1 and fs[0].severity is Severity.INFO
+
+    def test_single_keyword_does_not_fire(self):
+        """One lone marker ('Exception:') is below the co-occurrence threshold — no finding."""
+        html = "<p>An Exception: was logged. Contact support.</p>"
+        fs = self._run({"https://t/": html})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_snippet_is_captured_and_bounded(self):
+        html = 'Traceback (most recent call last):\n  File "/secret/app.py", line 9, in f\nKeyError: k'
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "python"][0]
+        leak = [e for e in hit.raw["evidence"] if e.startswith("leak:")]
+        assert leak and "Traceback" in leak[0]
+
+    def test_clean_pages_is_info(self):
+        fs = self._run({"https://t/": "<html><body>Welcome home</body></html>"})
+        assert fs[0].severity is Severity.INFO and "None Detected" in fs[0].title
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.error_disclosure" in config.PROFILE_MODULES["passive"]
+        assert "scanner.web.error_disclosure" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["error_disclosure"]["cwe"] == "CWE-209"
