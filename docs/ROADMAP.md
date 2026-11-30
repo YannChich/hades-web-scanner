@@ -116,18 +116,24 @@ natively for Hades' Python CLI architecture — no code is copied.
   contact/expiry — a quick credibility + recon win.
 - [x] Config file support (`hades.toml`) for default flags per project.
 - [ ] More unit tests: raise coverage on `scanner/vulns/*` and `scanner/output/*`.
-- [ ] **CRLF / HTTP response-splitting indicators** (`scanner/vulns/crlf_detect.py`): inject an
+- [x] **CRLF / HTTP response-splitting indicators** (`scanner/vulns/crlf_detect.py`): inject an
   encoded `%0d%0a` sentinel header into reflected parameters and detect it surfacing in a response
   header (CWE-113). Detection-only; a clear, self-contained Track-1 module.
-- [ ] **Verbose error / stack-trace disclosure** (`scanner/web/error_disclosure.py`): detect framework
+- [x] **Verbose error / stack-trace disclosure** (`scanner/web/error_disclosure.py`): detect framework
   stack traces / debug pages in responses (Python traceback, Java stack, .NET yellow-screen, PHP
   warnings) — path/version/SQL leakage (CWE-209). Passive, signature + baseline.
-- [ ] **Secrets exposure scanner** (`scanner/web/secrets_scan.py`): tight regexes for cloud keys
+- [x] **Secrets exposure scanner** (`scanner/web/secrets_scan.py`): tight regexes for cloud keys
   (AWS/GCP/Azure), tokens (Stripe/Slack/GitHub) and PEM private keys in HTML/JS/headers — broader than
   `llm_recon` (AI-only). Entropy + context guards to stay low-FP.
-- [ ] **Subresource Integrity (SRI) missing** (`scanner/web/sri_check.py`): third-party `<script>`/
+- [x] **Subresource Integrity (SRI) missing** (`scanner/web/sri_check.py`): third-party `<script>`/
   `<link>` without an `integrity` attribute (CWE-353). Passive.
 - [ ] **HTTP Parameter Pollution (HPP)**: probe how the app resolves `?x=1&x=2` (first/last/concat).
+- [ ] **Cache-deception / `Cache-Control` audit** (`scanner/web/cache_audit.py`): flag authenticated/
+  dynamic responses served cacheable (missing `Cache-Control: no-store`/`private`), and a path-confusion
+  cache-deception indicator (`/account/foo.css` still returns the account page). Passive + 1 safe probe.
+- [ ] **`secrets_scan` breadth**: add more provider shapes (GCP API key `AIza` context-gated to avoid
+  llm_recon overlap, JWT-in-storage, Facebook/Shopify/Datadog tokens) and an optional `.map`/sourcemap
+  fetch that un-minifies bundles before scanning. Keep the entropy/placeholder guards.
 - [x] **Mixed-content / insecure-resource audit** (`scanner/web/mixed_content.py`): on an HTTPS page,
   flag `http://` scripts/iframes/forms and form `action`s posting over cleartext (CWE-319) — a quick,
   high-signal passive posture check.
@@ -152,6 +158,30 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-11-30 — **Four new detection modules shipped (all Track-1, detection-first), each with tests +
+  docs; suite 733 → 773 green.** Plus a Track-3 taxonomy contract test and a README/count refresh.
+  - **crlf_detect** (`scanner/vulns/crlf_detect.py`, CWE-113 / A03) — CRLF injection / HTTP
+    response-splitting. Smuggles a unique sentinel header through each URL parameter (raw CR/LF
+    percent-encoded on the wire) and confirms a split *only* when the sentinel comes back as a parsed
+    response header or Set-Cookie — never from a body reflection, so no FP from an echoing page. HIGH,
+    verified, detection-only (never weaponised), skipped in safe mode. 6 tests.
+  - **error_disclosure** (`scanner/web/error_disclosure.py`, CWE-209 / A05) — passive detection of
+    framework stack traces / debug pages in crawled HTML: Python tracebacks, the Werkzeug/Flask
+    debugger (HIGH, RCE-capable), .NET YSOD, Java/servlet traces, PHP warnings, Rails, Node/Express and
+    DB-driver error banners. Each signature needs ≥2 co-occurring markers so a styled generic error
+    page never fires. Never triggers an error. 11 tests.
+  - **sri_check** (`scanner/web/sri_check.py`, CWE-353 / A08) — passive: cross-origin `<script>`
+    (MEDIUM) and `<link rel=stylesheet/preload>` (LOW) loaded with no `integrity` attribute (CDN
+    supply-chain / Magecart). Same-origin / relative / inline / data: skipped; a resource with
+    integrity is treated as protected; identical CDN URLs across pages dedupe. 9 tests.
+  - **secrets_scan** (`scanner/web/secrets_scan.py`, CWE-798/312 / A05) — passive hunt for general
+    cloud/SaaS secrets llm_recon doesn't cover (AWS, GitHub/GitLab, Slack, Stripe, Twilio, SendGrid,
+    Mailgun, npm, PyPI, DigitalOcean, Square, Azure conn strings, PEM private keys) + a guarded generic
+    rule. Shannon-entropy floor + placeholder filter drop fakes (AWS docs key, `your_api_key_here`);
+    AI keys/JWTs left to llm_recon/jwt_attacks; every value redacted. 12 tests.
+  - **Track-3 quality**: a FINDING_TAXONOMY well-formedness contract (CWE/OWASP/MITRE shapes) + a
+    no-duplicate-module-per-profile guard, so a typo'd tag or an accidental dup fails CI.
 
 - 2026-11-29 (late) — **PHP2Shell CVE-2026-109618 detector** (`scanner/vulns/php2shell_detect.py`,
   CWE-416 / A06, version-based). PHP2Shell = unauthenticated RCE in PHP's Zend request handling

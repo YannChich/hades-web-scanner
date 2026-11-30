@@ -4,6 +4,60 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-11-30 — quatre nouveaux modules de détection : CRLF, pages d'erreur, intégrité des scripts, secrets exposés
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Détection de l'injection CRLF / « response splitting ».** Hades essaie de glisser, dans les
+  paramètres d'une URL, un retour à la ligne caché suivi d'un faux en-tête. Si le serveur recrache cet
+  en-tête comme un vrai en-tête de réponse (et pas juste dans le texte de la page), c'est la preuve
+  qu'on peut « couper » sa réponse en deux et en fabriquer une autre. C'est la brique de départ pour
+  empoisonner un cache, forger un cookie ou injecter du code. Hades confirme la faille mais ne l'exploite
+  jamais, et saute ce test en mode sûr.
+- **Détection des pages d'erreur bavardes.** Quand un site plante, il affiche parfois toute sa « pile
+  d'appels » : chemins de fichiers, versions, bouts de code source, erreurs SQL. C'est un cadeau pour un
+  attaquant. Hades reconnaît désormais ces pages (Python, Java, .NET, PHP, Ruby on Rails, Node.js, erreurs
+  de base de données) **en lisant les pages déjà récupérées** — il ne provoque jamais l'erreur lui-même.
+  Pour éviter les fausses alertes, il exige au moins deux indices concordants : une page d'erreur jolie et
+  générique (« Oups, une erreur est survenue ») ne déclenche rien.
+- **Détection des scripts externes sans « cachet d'intégrité » (SRI).** Beaucoup de sites chargent du
+  JavaScript depuis un service tiers (un CDN). Si ce tiers est piraté, du code malveillant s'exécute chez
+  tous les visiteurs. La parade s'appelle **SRI** : on colle une empreinte du fichier attendu, et le
+  navigateur refuse le fichier s'il a été modifié. Hades signale maintenant les scripts et feuilles de
+  style externes qui n'ont pas cette protection.
+- **Scanner de secrets exposés.** Hades cherche des clés et mots de passe oubliés dans le code des pages :
+  clés AWS, jetons GitHub/GitLab/Slack, clés de paiement Stripe, clés privées, etc. Pour ne pas crier au
+  loup, il élimine les fausses clés (exemples de documentation, « votre_cle_ici », valeurs trop peu
+  aléatoires) grâce à un calcul de « désordre » (entropie), et il **masque** toujours la valeur trouvée.
+  Il complète l'ancien module qui ne cherchait que les clés d'IA.
+- **Un garde-fou qualité.** J'ai ajouté un test qui vérifie que chaque module est bien étiqueté avec des
+  références standard correctes (CWE/OWASP/MITRE) et qu'aucun module n'est lancé en double. Si quelqu'un
+  fait une faute de frappe plus tard, les tests échouent au lieu de laisser passer une erreur.
+
+**Les mots nouveaux**
+
+- **CRLF / response splitting** : couper en deux la réponse d'un serveur en y glissant un retour à la
+  ligne, pour y insérer ses propres en-têtes ou sa propre page.
+- **Pile d'appels (stack trace)** : la liste technique des étapes qu'a suivies le programme avant de
+  planter ; utile aux développeurs, mais trop bavarde en production.
+- **SRI (Subresource Integrity)** : une empreinte attachée à un fichier externe pour que le navigateur
+  refuse une version modifiée.
+- **Entropie** : une mesure du « désordre » d'une chaîne de caractères ; une vraie clé secrète est très
+  désordonnée, un texte comme « aaaaaaaa » ne l'est pas.
+
+**Pourquoi ça compte**
+
+Ces quatre modules bouchent des trous classiques du Top 10 OWASP qui manquaient encore à Hades : une faille
+d'injection (CRLF), une fuite d'information (pages d'erreur), un risque de chaîne d'approvisionnement (SRI)
+et la fuite de secrets. Chacun est **de la détection pure**, sans rien casser ni rien attaquer, avec des
+garde-fous pour limiter les fausses alertes. Au total : 38 nouveaux tests, suite passée de 733 à 773, tout
+au vert.
+
+**La suite**
+
+Prochaine piste prévue : la **pollution de paramètres HTTP (HPP)** — tester comment une application réagit
+quand on lui envoie deux fois le même paramètre (`?x=1&x=2`).
+
 ## 2026-11-29 (nuit) — nouveau module : détection de « PHP2Shell » (CVE-2026-109618) par la version
 
 **Ce que j'ai ajouté aujourd'hui**
