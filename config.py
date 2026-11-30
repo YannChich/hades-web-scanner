@@ -106,6 +106,7 @@ _WEB_PASSIVE: list[str] = [
     "scanner.web.clickjacking",
     "scanner.web.mixed_content",
     "scanner.web.error_disclosure",
+    "scanner.web.sri_check",
     "scanner.web.dir_listing",
     "scanner.web.blacklist_check",
     "scanner.web.screenshot",
@@ -299,6 +300,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "ssl_check":         {"cwe": "CWE-326", "owasp": "A02:2021 Cryptographic Failures",             "mitre": []},
     "mixed_content":     {"cwe": "CWE-319", "owasp": "A02:2021 Cryptographic Failures",             "mitre": ["T1557"]},
     "error_disclosure":  {"cwe": "CWE-209", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1592"]},
+    "sri_check":         {"cwe": "CWE-353", "owasp": "A08:2021 Software and Data Integrity Failures","mitre": ["T1195.002"]},
     # ── External-tool integrations ──
     "nmap_scan":         {"cwe": "CWE-668", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1046"]},
 }
@@ -452,6 +454,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "wellknown":         ["nuclei"],
     "mixed_content":     ["nuclei"],
     "error_disclosure":  ["nuclei"],
+    "sri_check":         ["nuclei"],
     "debug_endpoints":   ["nuclei"],
     "openapi_discovery": ["nuclei"],
     "cve_mapping":       ["nuclei"],
