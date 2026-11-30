@@ -139,6 +139,32 @@ class TestFindingTaxonomy:
                     raw={"attack": "T1190 Exploit Public-Facing Application"})
         assert "T1190" in f.mitre
 
+    # ── Taxonomy well-formedness contract (guards future module additions) ──
+    def test_every_taxonomy_entry_is_well_formed(self):
+        """A typo in a CWE / OWASP / MITRE tag silently ships a wrong framework label on every finding
+        of that module. Lock the shapes so a bad entry fails CI instead."""
+        import re as _re
+        import config
+        cwe_re = _re.compile(r"^CWE-\d+$")
+        owasp_re = _re.compile(r"^(?:A\d{2}:2021|LLM\d{2}:2025) .+")
+        mitre_re = _re.compile(r"^(?:T\d{4}(?:\.\d{3})?|AML\.T\d{4}(?:\.\d{3})?)$")
+        for module, tax in config.FINDING_TAXONOMY.items():
+            cwe = str(tax.get("cwe", ""))
+            if cwe:
+                assert cwe_re.match(cwe), f"{module}: malformed CWE {cwe!r}"
+            owasp = str(tax.get("owasp", ""))
+            assert owasp and owasp_re.match(owasp), f"{module}: malformed OWASP {owasp!r}"
+            for mid in tax.get("mitre", []):
+                assert mitre_re.match(str(mid)), f"{module}: malformed MITRE id {mid!r}"
+
+    def test_full_profile_has_no_duplicate_module(self):
+        """The same scan module listed twice in a profile would run (and report) twice."""
+        import config
+        for profile, modules in config.PROFILE_MODULES.items():
+            leaves = [m.rsplit(".", 1)[1] for m in modules]
+            dups = {m for m in leaves if leaves.count(m) > 1}
+            assert not dups, f"profile {profile!r} lists duplicate module(s): {dups}"
+
     def test_poc_backfilled_from_proof_url(self):
         f = Finding(module="sqli_detect", title="t", description="", severity=Severity.CRITICAL,
                     raw={"proof_url": "https://t/?id=1'"})
