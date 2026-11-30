@@ -9750,3 +9750,76 @@ class TestSRICheck:
         assert "scanner.web.sri_check" in config.PROFILE_MODULES["passive"]
         assert config.FINDING_TAXONOMY["sri_check"]["cwe"] == "CWE-353"
         assert config.FINDING_TAXONOMY["sri_check"]["owasp"].startswith("A08")
+
+
+# ---------------------------------------------------------------------------
+# secrets_scan — exposed cloud/SaaS credentials in crawled content (CWE-798, passive)
+# ---------------------------------------------------------------------------
+
+class TestSecretsScan:
+    # A realistic 36-char GitHub token body and a 40-char AWS secret body (not the docs example).
+    _GH = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    _AWS_SECRET = "wJalrXUtnFEMI/K7MDENGbPxRfiCYzEXAMPLEKEY"[:-7] + "zQ3xT9Lm"  # 40 chars, high entropy
+
+    def _run(self, pages):
+        from scanner.web.secrets_scan import run
+        return run(_FakeCrawlEngine(pages))
+
+    def test_github_token_is_critical(self):
+        fs = self._run({"https://t/app.js": f'const t="{self._GH}";'})
+        hit = [f for f in fs if f.raw.get("provider") == "GitHub Token"]
+        assert hit and hit[0].severity is Severity.CRITICAL
+        assert hit[0].cwe == "CWE-798"
+        assert self._GH not in hit[0].raw["secret"]              # redacted, never the full value
+
+    def test_aws_access_key_id_is_high(self):
+        fs = self._run({"https://t/": 'AWS_KEY = "AKIA1234567890ABCDEF"'})
+        assert any(f.raw.get("provider") == "AWS Access Key ID" and f.severity is Severity.HIGH
+                   for f in fs)
+
+    def test_aws_docs_example_key_not_flagged(self):
+        fs = self._run({"https://t/": "AKIAIOSFODNN7EXAMPLE"})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_placeholder_value_not_flagged(self):
+        fs = self._run({"https://t/": 'api_key = "your_api_key_here"'})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_low_entropy_generic_value_not_flagged(self):
+        fs = self._run({"https://t/": 'password = "aaaaaaaaaaaaaaaa"'})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_pem_private_key_is_critical(self):
+        fs = self._run({"https://t/key": "-----BEGIN RSA PRIVATE KEY-----\nMIIEx...\n-----END"})
+        assert any(f.raw.get("provider") == "Private Key (PEM)" and f.severity is Severity.CRITICAL
+                   for f in fs)
+
+    def test_stripe_live_key_is_critical(self):
+        fs = self._run({"https://t/": 'k="sk_live_' + "A1b2C3d4E5f6G7h8I9j0K1l2" + '"'})
+        assert any(f.raw.get("provider") == "Stripe Live Secret Key" for f in fs)
+
+    def test_generic_high_entropy_secret_is_medium(self):
+        fs = self._run({"https://t/": 'client_secret = "x7Qf9Lz2Rm4Tn8Vp1Wc6Yd3"'})
+        hit = [f for f in fs if f.raw.get("provider") == "Generic Hard-coded Secret"]
+        assert hit and hit[0].severity is Severity.MEDIUM
+
+    def test_same_secret_across_pages_deduped(self):
+        page = f'const t="{self._GH}";'
+        fs = self._run({"https://t/a": page, "https://t/b": page})
+        hit = [f for f in fs if f.raw.get("provider") == "GitHub Token"][0]
+        assert hit.raw["pages"] == 2
+
+    def test_does_not_flag_ai_keys_owned_by_llm_recon(self):
+        """sk-ant / sk-proj / AIza belong to llm_recon — secrets_scan must not double-report them."""
+        fs = self._run({"https://t/": 'A="sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV"; '
+                                      'B="AIzaSyA1234567890abcdefghijklmnopqrst0"'})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_clean_is_info(self):
+        fs = self._run({"https://t/": "<html>nothing secret here</html>"})
+        assert fs[0].severity is Severity.INFO and "None Detected" in fs[0].title
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.secrets_scan" in config.PROFILE_MODULES["passive"]
+        assert config.FINDING_TAXONOMY["secrets_scan"]["cwe"] == "CWE-798"
