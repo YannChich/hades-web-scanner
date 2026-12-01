@@ -1,0 +1,220 @@
+"""
+cache_audit — are sensitive, per-user responses served *cacheable*? (+ a gated cache-deception probe)
+
+Two related misconfigurations around HTTP caching:
+
+* **Cacheable sensitive response** (CWE-525, *Information Exposure Through Browser/Shared Caching*):
+  a response that sets a session cookie or otherwise carries per-user data should tell every cache
+  not to store it (``Cache-Control: no-store`` or at least ``private``). When it is instead served
+  ``public`` / with a positive ``max-age`` / with no cache directives at all, a shared cache (CDN,
+  reverse proxy, corporate forward proxy) may store one user's page and hand it to the next visitor.
+
+* **Web-cache deception** (the active, gated check): many CDNs cache by file extension — a request for
+  ``/account/foo.css`` is treated as a static asset and cached, even if the origin ignores the suffix
+  and returns the *dynamic account page*. An attacker lures a victim to such a crafted URL; the
+  victim's authenticated page is then cached under a path the attacker can fetch unauthenticated.
+
+The header audit is **passive** — it only reads the cache directives on responses Hades fetches. The
+cache-deception check sends **one** extra, benign request (a path-confusion ``.css`` suffix) and is
+therefore gated: it runs only when active testing is permitted (not in safe/passive mode). It never
+weaponises anything — it just observes whether the origin returns the same sensitive page under a
+cacheable-looking static path.
+"""
+from __future__ import annotations
+
+import secrets
+from urllib.parse import urlparse
+
+import httpx
+from loguru import logger
+
+from scanner import evidence as ev
+from scanner.engine import Finding, Severity, ScanEngine
+from scanner.vulns._common import is_safe_mode, similar
+
+MODULE = "cache_audit"
+
+_MAX_PAGES = 6            # cap pages fetched for the passive header audit
+
+# Cookie names that signal a session / authentication cookie (a cacheable response carrying one is the
+# high-impact shape: a shared cache could serve one user's authenticated page to another).
+_SESSION_COOKIE_HINTS: tuple[str, ...] = (
+    "sessionid", "session_id", "session", "phpsessid", "jsessionid", "asp.net_sessionid",
+    "aspsessionid", "connect.sid", "sid", "auth", "authtoken", "access_token", "jwt",
+    "remember", "laravel_session", "_session", "csrftoken",
+)
+
+
+def _set_cookie_names(resp: "httpx.Response") -> list[str]:
+    """Lower-cased cookie names set by *resp* (handles multiple Set-Cookie headers)."""
+    names: list[str] = []
+    try:
+        raw = resp.headers.get_list("set-cookie")  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        v = resp.headers.get("set-cookie", "")
+        raw = [v] if v else []
+    for line in raw:
+        if "=" in line:
+            names.append(line.split("=", 1)[0].strip().lower())
+    return names
+
+
+def _session_cookie(resp: "httpx.Response") -> str | None:
+    for name in _set_cookie_names(resp):
+        if any(hint in name for hint in _SESSION_COOKIE_HINTS):
+            return name
+    return None
+
+
+def _cache_directives(resp: "httpx.Response") -> set[str]:
+    cc = resp.headers.get("cache-control", "").lower()
+    return {d.strip() for d in cc.split(",") if d.strip()}
+
+
+def _cacheable(resp: "httpx.Response") -> tuple[bool, str]:
+    """Would a *shared* cache be allowed to store this response? Return (cacheable, reason)."""
+    directives = _cache_directives(resp)
+    joined = ",".join(directives)
+    # Explicit opt-outs — the correct posture for sensitive content.
+    if "no-store" in directives:
+        return (False, "Cache-Control: no-store")
+    if "private" in directives:
+        return (False, "Cache-Control: private (not stored by shared caches)")
+    pragma = resp.headers.get("pragma", "").lower()
+    # Explicit opt-ins / permissive directives.
+    if "public" in directives:
+        return (True, "Cache-Control: public")
+    for d in directives:
+        if d.startswith("max-age=") or d.startswith("s-maxage="):
+            try:
+                if int(d.split("=", 1)[1]) > 0:
+                    return (True, f"Cache-Control: {d}")
+            except ValueError:
+                pass
+    if "no-cache" in directives or pragma == "no-cache":
+        # no-cache allows storage but forces revalidation — a shared cache can still hold the body.
+        return (True, "Cache-Control: no-cache (stored, revalidated — body still cached)")
+    if not directives and not pragma:
+        return (True, "no Cache-Control / Pragma directives (heuristically cacheable)")
+    return (False, joined or "non-cacheable directives")
+
+
+def _audit_response(url: str, resp: "httpx.Response") -> Finding | None:
+    """Flag *resp* if it is sensitive (sets a session cookie) yet storable by a shared cache."""
+    cookie = _session_cookie(resp)
+    if not cookie:
+        return None
+    cacheable, reason = _cacheable(resp)
+    if not cacheable:
+        return None
+    severity = Severity.MEDIUM          # a cacheable response that sets a session cookie
+    return Finding(
+        module=MODULE,
+        title="Sensitive Response Served Cacheable (session cookie)",
+        description=(f"{url} sets a session cookie ('{cookie}') but is storable by a shared cache "
+                     f"({reason}). A CDN, reverse proxy or corporate forward proxy may cache this "
+                     "per-user response and serve it to a different visitor, leaking the session or "
+                     "the authenticated page. Detection is passive — Hades read the response's cache "
+                     "directives."),
+        severity=severity,
+        recommendation=("Send 'Cache-Control: no-store' (or at least 'private, no-cache') on every "
+                        "authenticated or per-user response, and set 'Vary' appropriately. Never serve "
+                        "a response that sets a session cookie as cacheable 'public'."),
+        raw={"url": url, "cookie": cookie, "cache_reason": reason, "confidence": "high",
+             "verified": True, "verification": f"response sets '{cookie}' and is cacheable ({reason})",
+             "evidence": ev.from_response(resp, indicator=f"sets session cookie '{cookie}'; {reason}")},
+    )
+
+
+def _deception_probe(engine: ScanEngine, url: str, base: "httpx.Response") -> Finding | None:
+    """One benign path-confusion request: does ``<url>/<rand>.css`` return the same sensitive page?"""
+    parsed = urlparse(url)
+    probe_path = f"{parsed.path.rstrip('/')}/hades{secrets.token_hex(3)}.css"
+    probe_url = parsed._replace(path=probe_path).geturl()
+    try:
+        resp = engine.request("GET", probe_url)
+    except httpx.HTTPError as exc:
+        logger.debug(f"cache_audit: deception probe {probe_url} → {exc}")
+        return None
+    if resp is None or resp.status_code != 200 or ev.is_block_page(resp):
+        return None
+    try:
+        base_body, probe_body = base.text, resp.text
+    except Exception:  # noqa: BLE001
+        return None
+    # The origin must have *ignored* the .css suffix and returned the same dynamic page (not a real
+    # stylesheet, not a soft-404). Require close body similarity so a generic error page doesn't fire.
+    ctype = resp.headers.get("content-type", "").lower()
+    if "css" in ctype:                               # a genuine stylesheet — not deception
+        return None
+    if not base_body or not similar(base_body, probe_body, tol=0.10):
+        return None
+    cacheable, reason = _cacheable(resp)
+    return Finding(
+        module=MODULE,
+        title="Web-Cache Deception Indicator (static suffix returns dynamic page)",
+        description=(f"Requesting a path-confusion URL ({probe_url}) returned the same dynamic page as "
+                     f"{url} with a non-CSS content-type. A CDN that caches by '.css' extension could "
+                     "store this authenticated page under an attacker-chosen static path and serve it "
+                     f"to anyone ({reason}). Hades sent one benign probe and compared the bodies; it "
+                     "did not attempt to poison any cache."),
+        severity=Severity.MEDIUM,
+        recommendation=("Make the origin reject or 404 unknown static-looking paths instead of serving "
+                        "the dynamic page, and configure the CDN to cache by content-type / explicit "
+                        "rules rather than by URL extension. Send 'Cache-Control: no-store' on "
+                        "authenticated responses."),
+        raw={"url": url, "probe": probe_url, "cache_reason": reason, "confidence": "medium",
+             "verified": True, "verification": "path-confusion .css suffix returned the same dynamic page",
+             "evidence": ev.from_response(resp, indicator="static .css suffix returned the dynamic page")},
+    )
+
+
+def _candidate_urls(engine: ScanEngine) -> list[str]:
+    crawl = engine.get_crawl()
+    urls: list[str] = [engine.url]
+    for u in list(getattr(crawl, "parametrised_urls", []) or []):
+        if u not in urls:
+            urls.append(u)
+    for u in list((getattr(crawl, "pages", {}) or {}).keys()):
+        if u not in urls:
+            urls.append(u)
+        if len(urls) >= _MAX_PAGES:
+            break
+    return urls[:_MAX_PAGES]
+
+
+def run(engine: ScanEngine) -> list[Finding]:
+    findings: list[Finding] = []
+    deception_base: tuple[str, "httpx.Response"] | None = None
+
+    for url in _candidate_urls(engine):
+        try:
+            resp = engine.request("GET", url)
+        except httpx.HTTPError as exc:
+            logger.debug(f"cache_audit: GET {url} → {exc}")
+            continue
+        if resp is None:
+            continue
+        f = _audit_response(url, resp)
+        if f:
+            findings.append(f)
+        # Remember the first session-cookie page as the deception-probe base.
+        if deception_base is None and _session_cookie(resp):
+            deception_base = (url, resp)
+
+    # Gated active check: one path-confusion probe against a sensitive page.
+    if deception_base is not None and not is_safe_mode(engine) and engine.profile != "passive":
+        url, base = deception_base
+        f = _deception_probe(engine, url, base)
+        if f:
+            findings.append(f)
+
+    if findings:
+        logger.info(f"cache_audit: {len(findings)} caching issue(s)")
+        return findings
+
+    return [Finding(MODULE, "Cache Posture: No Sensitive Response Served Cacheable",
+                    "No fetched response both set a session cookie and was storable by a shared cache; "
+                    "no web-cache-deception indicator was observed. Cache posture looks sound for the "
+                    "pages checked.", Severity.INFO, "",
+                    {"pages_checked": len(_candidate_urls(engine)), "confidence": "high"})]

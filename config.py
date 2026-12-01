@@ -105,6 +105,7 @@ _WEB_PASSIVE: list[str] = [
     "scanner.web.cors_check",
     "scanner.web.clickjacking",
     "scanner.web.mixed_content",
+    "scanner.web.cache_audit",
     "scanner.web.error_disclosure",
     "scanner.web.sri_check",
     "scanner.web.secrets_scan",
@@ -303,6 +304,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     # ── Transport / crypto ──
     "ssl_check":         {"cwe": "CWE-326", "owasp": "A02:2021 Cryptographic Failures",             "mitre": []},
     "mixed_content":     {"cwe": "CWE-319", "owasp": "A02:2021 Cryptographic Failures",             "mitre": ["T1557"]},
+    "cache_audit":       {"cwe": "CWE-525", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1213"]},
     "error_disclosure":  {"cwe": "CWE-209", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1592"]},
     "sri_check":         {"cwe": "CWE-353", "owasp": "A08:2021 Software and Data Integrity Failures","mitre": ["T1195.002"]},
     # ── External-tool integrations ──
@@ -461,6 +463,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "security_txt":      ["nuclei"],
     "wellknown":         ["nuclei"],
     "mixed_content":     ["nuclei"],
+    "cache_audit":       ["nuclei"],
     "error_disclosure":  ["nuclei"],
     "sri_check":         ["nuclei"],
     "secrets_scan":      ["truffleHog", "GitHarvester"],
