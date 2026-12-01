@@ -9849,3 +9849,103 @@ class TestSecretsScan:
         import config
         assert "scanner.web.secrets_scan" in config.PROFILE_MODULES["passive"]
         assert config.FINDING_TAXONOMY["secrets_scan"]["cwe"] == "CWE-798"
+
+
+# ---------------------------------------------------------------------------
+# HTTP Parameter Pollution (hpp_detect)
+# ---------------------------------------------------------------------------
+
+class _HPPReflect(httpx.BaseTransport):
+    """Reflect a duplicated parameter according to *policy*: first|last|both|concat|none."""
+
+    def __init__(self, param: str, policy: str) -> None:
+        self.param, self.policy = param, policy
+
+    def handle_request(self, request):
+        from urllib.parse import parse_qsl, urlparse
+        vals = [v for k, v in parse_qsl(urlparse(str(request.url)).query, keep_blank_values=True)
+                if k == self.param]
+        if len(vals) < 2 or self.policy == "none":
+            return httpx.Response(200, text="<html>no reflection</html>")
+        a, b = vals[0], vals[1]
+        if self.policy == "first":
+            shown = a
+        elif self.policy == "last":
+            shown = b
+        elif self.policy == "concat":
+            shown = f"{a},{b}"
+        else:  # both
+            shown = f"{a} and {b}"
+        return httpx.Response(200, text=f"<html>value={shown}</html>")
+
+
+class TestHPP:
+    def _engine(self, transport, params):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine("http://hpp.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=params))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def _run(self, policy, param="id"):
+        url = f"http://hpp.test/p?{param}=1"
+        eng = self._engine(_HPPReflect(param, policy), [url])
+        from scanner.web import hpp_detect
+        return hpp_detect.run(eng)
+
+    def test_concat_is_low_indicator(self):
+        fs = self._run("concat")
+        hit = [f for f in fs if f.raw.get("behaviour") == "concat"]
+        assert hit and hit[0].severity is Severity.LOW and hit[0].verified
+
+    def test_both_is_low_indicator(self):
+        fs = self._run("both")
+        hit = [f for f in fs if f.raw.get("behaviour") == "both"]
+        assert hit and hit[0].severity is Severity.LOW
+
+    def test_last_wins_is_info(self):
+        fs = self._run("last")
+        hit = [f for f in fs if f.raw.get("behaviour") == "last"]
+        assert hit and hit[0].severity is Severity.INFO
+
+    def test_first_wins_is_info(self):
+        fs = self._run("first")
+        hit = [f for f in fs if f.raw.get("behaviour") == "first"]
+        assert hit and hit[0].severity is Severity.INFO
+
+    def test_no_reflection_is_clean_info(self):
+        fs = self._run("none")
+        assert len(fs) == 1 and fs[0].severity is Severity.INFO
+        assert "No Reflected" in fs[0].title
+
+    def test_no_params_is_info(self):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine("http://hpp.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[]))
+        eng._client = httpx.Client(transport=_HPPReflect("x", "none"), verify=False)
+        from scanner.web import hpp_detect
+        fs = hpp_detect.run(eng)
+        assert len(fs) == 1 and "No Parameters" in fs[0].title
+
+    def test_safe_mode_skips(self):
+        from scanner.crawler import CrawlResult
+        from config import SAFE_MODE_RATE_DELAY
+        eng = ScanEngine("http://hpp.test", rate_delay=SAFE_MODE_RATE_DELAY)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=["http://hpp.test/p?id=1"]))
+        eng._client = httpx.Client(transport=_HPPReflect("id", "concat"), verify=False)
+        from scanner.web import hpp_detect
+        fs = hpp_detect.run(eng)
+        assert len(fs) == 1 and fs[0].raw.get("reason") == "safe_mode"
+
+    def test_param_cap_respected(self):
+        # 20 distinct params, only _MAX_PARAMS (12) should be probed.
+        from scanner.web import hpp_detect
+        url = "http://hpp.test/p?" + "&".join(f"q{i}=1" for i in range(20))
+        eng = self._engine(_HPPReflect("none", "none"), [url])
+        targets = hpp_detect._discover(eng)
+        assert len(targets) == hpp_detect._MAX_PARAMS
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.hpp_detect" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["hpp_detect"]["cwe"] == "CWE-235"
