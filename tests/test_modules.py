@@ -9820,6 +9820,46 @@ class TestSecretsScan:
         assert any(f.raw.get("provider") == "Private Key (PEM)" and f.severity is Severity.CRITICAL
                    for f in fs)
 
+    def test_shopify_access_token_is_critical(self):
+        tok = "shpat_" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+        fs = self._run({"https://t/app.js": f'SHOP="{tok}"'})
+        hit = [f for f in fs if f.raw.get("provider") == "Shopify Access Token"]
+        assert hit and hit[0].severity is Severity.CRITICAL and tok not in hit[0].raw["secret"]
+
+    def test_google_oauth_client_secret_is_high(self):
+        tok = "GOCSPX-" + "aB3dE5gH7jK9mN1pQ3sU5wX7zB9d"
+        fs = self._run({"https://t/": f'client_secret="{tok}"'})
+        assert any(f.raw.get("provider") == "Google OAuth Client Secret"
+                   and f.severity is Severity.HIGH for f in fs)
+
+    def test_google_access_token_ya29_is_high(self):
+        tok = "ya29." + "A0b1C2d3E4f5G6h7I8j9K0l1M2n3O4p5Q6r7S8t9U0v1W2"
+        fs = self._run({"https://t/": f'access_token="{tok}"'})
+        assert any(f.raw.get("provider") == "Google OAuth Access Token"
+                   and f.severity is Severity.HIGH for f in fs)
+
+    def test_mailchimp_key_is_high(self):
+        # Built from fragments so the contiguous key shape never appears in source (push protection).
+        tok = "a1b2c3d4e5f6a7b8" + "c9d0e1f2a3b4c5d6" + "-us7"
+        fs = self._run({"https://t/": f'MC="{tok}"'})
+        assert any(f.raw.get("provider") == "Mailchimp API Key" for f in fs)
+
+    def test_postman_key_is_high(self):
+        tok = "PMAK-" + "a1b2c3d4e5f6a7b8c9d0e1f2" + "-" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7"
+        fs = self._run({"https://t/": f'PM="{tok}"'})
+        assert any(f.raw.get("provider") == "Postman API Key" for f in fs)
+
+    def test_telegram_bot_token_is_medium(self):
+        tok = "123456789:AA" + "GhJkLmNoPqRsTuVwXyZ0123456789abcd_e"
+        fs = self._run({"https://t/": f'BOT="{tok}"'})
+        assert any(f.raw.get("provider") == "Telegram Bot Token"
+                   and f.severity is Severity.MEDIUM for f in fs)
+
+    def test_new_providers_dont_touch_aiza_ai_key(self):
+        """The non-AI Google secrets must not steal llm_recon's AIza keys."""
+        fs = self._run({"https://t/": 'K="AIzaSyA1234567890abcdefghijklmnopqrst0"'})
+        assert all(f.severity is Severity.INFO for f in fs)
+
     def test_stripe_live_key_is_critical(self):
         fs = self._run({"https://t/": 'k="sk_live_' + "A1b2C3d4E5f6G7h8I9j0K1l2" + '"'})
         assert any(f.raw.get("provider") == "Stripe Live Secret Key" for f in fs)
@@ -9849,6 +9889,55 @@ class TestSecretsScan:
         import config
         assert "scanner.web.secrets_scan" in config.PROFILE_MODULES["passive"]
         assert config.FINDING_TAXONOMY["secrets_scan"]["cwe"] == "CWE-798"
+
+    # ── gated sourcemap pass ──
+    def _active_engine(self, pages, transport, profile="full", rate_delay=0):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine("https://t", profile=profile, rate_delay=rate_delay)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_sourcemap_reveals_secret_in_active_mode(self):
+        from scanner.web import secrets_scan
+        gh = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+        sm = json.dumps({"version": 3, "sources": ["app.ts"],
+                         "sourcesContent": [f'const token = "{gh}";']})
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if str(request.url).endswith(".js.map"):
+                    return httpx.Response(200, text=sm)
+                return httpx.Response(404, text="nope")
+
+        eng = self._active_engine({"https://t/bundle.js": "var a=1;//minified"}, _T())
+        fs = secrets_scan.run(eng)
+        hit = [f for f in fs if f.raw.get("provider") == "GitHub Token"]
+        assert hit and any("sourcemap" in e for e in hit[0].raw["examples"])
+
+    def test_sourcemap_not_fetched_in_passive_profile(self):
+        from scanner.web import secrets_scan
+        gh = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+        sm = json.dumps({"sourcesContent": [f'const token = "{gh}";']})
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text=sm)
+
+        eng = self._active_engine({"https://t/bundle.js": "var a=1;"}, _T(), profile="passive")
+        fs = secrets_scan.run(eng)
+        assert all(f.severity is Severity.INFO for f in fs)   # passive never fetched the map
+
+    def test_sourcemap_pass_tolerates_non_json(self):
+        from scanner.web import secrets_scan
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<html>not a sourcemap</html>")
+
+        eng = self._active_engine({"https://t/bundle.js": "var a=1;"}, _T())
+        fs = secrets_scan.run(eng)        # must not raise
+        assert fs and fs[0].severity is Severity.INFO
 
 
 # ---------------------------------------------------------------------------

@@ -8,8 +8,11 @@ stack or TLS identity. OWASP covers this under A05 misconfiguration / A02 crypto
 CWE-798 *Use of Hard-coded Credentials* and CWE-312 *Cleartext Storage of Sensitive Information*.
 
 This complements ``llm_recon`` (which hunts **AI-provider** keys specifically): here Hades looks for
-general cloud and SaaS credentials. It is **passive and detection-only** — it parses HTML Hades
-already fetched and never submits or replays a found credential. To stay low false-positive:
+general cloud and SaaS credentials. The page scan is **passive and detection-only** — it parses HTML
+Hades already fetched and never submits or replays a found credential. In an active profile (not
+passive / safe mode) it additionally fetches sibling ``.js.map`` **sourcemaps** and scans their
+un-minified ``sourcesContent``, where a secret stripped of its string context by minification is often
+readable again. To stay low false-positive:
 
 * each provider pattern is specific (a distinctive prefix/shape), not a bare "40 hex chars";
 * a Shannon-entropy floor and a placeholder filter drop obvious fakes
@@ -18,15 +21,19 @@ already fetched and never submits or replays a found credential. To stay low fal
   value;
 * every reported value is **redacted** (prefix + length) — Hades never prints the full secret.
 
-JWTs and AI-provider keys are intentionally left to ``jwt_attacks`` / ``llm_recon`` so a single scan
-does not double-report the same string.
+JWTs and AI-provider keys (including Google's ``AIza`` keys) are intentionally left to
+``jwt_attacks`` / ``llm_recon`` so a single scan does not double-report the same string. The
+non-AI Google secrets here (OAuth client secret ``GOCSPX-``, access token ``ya29.``) do not overlap.
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass
+from urllib.parse import urljoin, urlparse
 
+import httpx
 from loguru import logger
 
 from scanner import evidence as ev
@@ -35,6 +42,8 @@ from scanner.engine import Finding, Severity, ScanEngine
 MODULE = "secrets_scan"
 
 _MAX_EXAMPLES = 10
+_MAX_SOURCEMAPS = 8          # cap sourcemap fetches in the gated active pass
+_SOURCEMAP_HINT = re.compile(r"(?i)//[#@]\s*sourceMappingURL=([^\s'\"]+)")
 
 # Obvious non-secrets: documentation placeholders and well-known example values.
 _PLACEHOLDER_RE = re.compile(
@@ -111,6 +120,19 @@ _RULES: list[_Rule] = [
           min_entropy=3.5),
     _Rule("Private Key (PEM)",        Severity.CRITICAL,
           re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"), min_entropy=0.0),
+    # ── Added breadth (all distinctive prefixes; AI/Google-AI AIza keys stay with llm_recon) ──
+    _Rule("Shopify Access Token",     Severity.CRITICAL,
+          re.compile(r"\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b"), min_entropy=3.0),
+    _Rule("Google OAuth Client Secret", Severity.HIGH,
+          re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{28}\b"), min_entropy=3.0),
+    _Rule("Google OAuth Access Token", Severity.HIGH,
+          re.compile(r"\bya29\.[A-Za-z0-9_-]{30,}"), min_entropy=3.5, min_len=35),
+    _Rule("Mailchimp API Key",        Severity.HIGH,
+          re.compile(r"\b[0-9a-f]{32}-us[0-9]{1,2}\b"), min_entropy=3.0),
+    _Rule("Postman API Key",          Severity.HIGH,
+          re.compile(r"\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"), min_entropy=3.0),
+    _Rule("Telegram Bot Token",       Severity.MEDIUM,
+          re.compile(r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{32,}\b"), min_entropy=3.0),
     # Generic catch-all: a secret-looking variable name assigned a high-entropy literal.
     _Rule("Generic Hard-coded Secret",Severity.MEDIUM,
           re.compile(r"(?i)(?:api[_-]?key|secret|passwd|password|auth[_-]?token|access[_-]?token|"
@@ -158,11 +180,80 @@ def _accept(rule: _Rule, value: str) -> bool:
     return True
 
 
+def _scan_text(text: str, source: str,
+               hits: dict[tuple[str, str], list[str]],
+               rule_by_key: dict[tuple[str, str], _Rule]) -> None:
+    """Scan *text* (from *source*) against every rule, recording accepted, redacted hits."""
+    for rule in _RULES:
+        for m in rule.pattern.finditer(text):
+            value = m.group(rule.group)
+            if not value or not _accept(rule, value):
+                continue
+            key = (rule.provider, _redact(value))
+            hits.setdefault(key, [])
+            if source not in hits[key]:
+                hits[key].append(source)
+            rule_by_key[key] = rule
+
+
+def _sourcemap_urls(pages: dict[str, str]) -> list[str]:
+    """Candidate .js.map URLs: an explicit sourceMappingURL hint, else <js-url>.map."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for url, body in pages.items():
+        candidates: list[str] = []
+        if body:
+            for m in _SOURCEMAP_HINT.finditer(body):
+                ref = m.group(1).strip()
+                if ref and not ref.startswith("data:"):     # skip inlined data: sourcemaps (already in body)
+                    candidates.append(urljoin(url, ref))
+        if urlparse(url).path.endswith(".js"):
+            candidates.append(url + ".map")
+        for c in candidates:
+            if c not in seen:
+                seen.add(c)
+                out.append(c)
+        if len(out) >= _MAX_SOURCEMAPS:
+            break
+    return out[:_MAX_SOURCEMAPS]
+
+
+def _scan_sourcemaps(engine: ScanEngine, pages: dict[str, str],
+                     hits: dict[tuple[str, str], list[str]],
+                     rule_by_key: dict[tuple[str, str], _Rule]) -> int:
+    """Gated active pass: fetch .js.map files and scan their un-minified ``sourcesContent``.
+
+    Minified production bundles routinely strip the string context a secret needs to be recognised;
+    the sibling sourcemap often ships the original, readable source. Returns the number of maps read.
+    """
+    read = 0
+    for map_url in _sourcemap_urls(pages):
+        try:
+            resp = engine.request("GET", map_url)
+        except httpx.HTTPError as exc:
+            logger.debug(f"secrets_scan: sourcemap {map_url} → {exc}")
+            continue
+        if resp is None or resp.status_code != 200:
+            continue
+        try:
+            data = json.loads(resp.text)
+        except Exception:  # noqa: BLE001 — not a JSON sourcemap
+            continue
+        contents = data.get("sourcesContent") if isinstance(data, dict) else None
+        if not isinstance(contents, list):
+            continue
+        read += 1
+        blob = "\n".join(c for c in contents if isinstance(c, str))
+        if blob:
+            _scan_text(blob, f"{map_url} (sourcemap)", hits, rule_by_key)
+    return read
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     crawl = engine.get_crawl()
     pages = getattr(crawl, "pages", {}) or {}
 
-    # (provider, redacted value) → pages it appeared on. Keyed on the redaction so the same secret
+    # (provider, redacted value) → sources it appeared on. Keyed on the redaction so the same secret
     # across many pages collapses to one finding, and the full value never leaves this function twice.
     hits: dict[tuple[str, str], list[str]] = {}
     rule_by_key: dict[tuple[str, str], _Rule] = {}
@@ -172,16 +263,19 @@ def run(engine: ScanEngine) -> list[Finding]:
         if not html:
             continue
         inspected += 1
-        for rule in _RULES:
-            for m in rule.pattern.finditer(html):
-                value = m.group(rule.group)
-                if not value or not _accept(rule, value):
-                    continue
-                key = (rule.provider, _redact(value))
-                hits.setdefault(key, [])
-                if url not in hits[key]:
-                    hits[key].append(url)
-                rule_by_key[key] = rule
+        _scan_text(html, url, hits, rule_by_key)
+
+    # Gated active pass: only when the engine is a real active scan (not passive/safe mode) and can
+    # actually make requests. The passive page scan above is always run.
+    profile = getattr(engine, "profile", None)
+    can_request = callable(getattr(engine, "request", None))
+    if can_request and profile not in (None, "passive"):
+        try:
+            active = not engine.is_safe_mode()
+        except AttributeError:
+            active = False
+        if active:
+            _scan_sourcemaps(engine, pages, hits, rule_by_key)
 
     findings = [_finding(rule_by_key[key], key[1], urls)
                 for key, urls in hits.items()]
