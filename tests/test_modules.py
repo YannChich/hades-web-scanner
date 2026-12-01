@@ -9949,3 +9949,101 @@ class TestHPP:
         import config
         assert "scanner.web.hpp_detect" in config.PROFILE_MODULES["full"]
         assert config.FINDING_TAXONOMY["hpp_detect"]["cwe"] == "CWE-235"
+
+
+# ---------------------------------------------------------------------------
+# Cache posture audit (cache_audit)
+# ---------------------------------------------------------------------------
+
+class _CacheTransport(httpx.BaseTransport):
+    """Return a configured (headers, body) for the root, and optionally a deception body for .css."""
+
+    def __init__(self, root_headers, root_body="<html>account page for alice</html>",
+                 css_body=None, css_ctype="text/html", css_status=200):
+        self.root_headers = root_headers
+        self.root_body = root_body
+        self.css_body = css_body
+        self.css_ctype = css_ctype
+        self.css_status = css_status
+
+    def handle_request(self, request):
+        path = urlparse(str(request.url)).path
+        if path.endswith(".css"):
+            if self.css_body is None:
+                return httpx.Response(404, text="not found")
+            return httpx.Response(self.css_status, text=self.css_body,
+                                  headers={"content-type": self.css_ctype})
+        return httpx.Response(200, text=self.root_body, headers=self.root_headers)
+
+
+class TestCacheAudit:
+    def _engine(self, transport, profile="full", rate_delay=0, pages=None):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine("http://cache.test", profile=profile, rate_delay=rate_delay)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages or {}))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_cacheable_session_cookie_is_medium(self):
+        from scanner.web import cache_audit
+        t = _CacheTransport({"set-cookie": "sessionid=abc; Path=/",
+                             "cache-control": "public, max-age=600"})
+        fs = cache_audit.run(self._engine(t))
+        hit = [f for f in fs if "Served Cacheable" in f.title]
+        assert hit and hit[0].severity is Severity.MEDIUM and hit[0].verified
+
+    def test_no_store_session_cookie_is_clean(self):
+        from scanner.web import cache_audit
+        t = _CacheTransport({"set-cookie": "sessionid=abc", "cache-control": "no-store"})
+        fs = cache_audit.run(self._engine(t))
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_private_session_cookie_is_clean(self):
+        from scanner.web import cache_audit
+        t = _CacheTransport({"set-cookie": "sessionid=abc", "cache-control": "private"})
+        fs = cache_audit.run(self._engine(t))
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_cacheable_without_session_cookie_not_flagged(self):
+        from scanner.web import cache_audit
+        t = _CacheTransport({"cache-control": "public, max-age=3600"})  # no cookie
+        fs = cache_audit.run(self._engine(t))
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_cache_deception_indicator(self):
+        from scanner.web import cache_audit
+        body = "<html>account dashboard for alice with secrets</html>"
+        t = _CacheTransport({"set-cookie": "sessionid=abc"}, root_body=body,
+                            css_body=body, css_ctype="text/html")
+        fs = cache_audit.run(self._engine(t))
+        hit = [f for f in fs if "Deception" in f.title]
+        assert hit and hit[0].severity is Severity.MEDIUM
+
+    def test_deception_not_flagged_when_css_is_real_stylesheet(self):
+        from scanner.web import cache_audit
+        t = _CacheTransport({"set-cookie": "sessionid=abc"},
+                            css_body="body{color:red}", css_ctype="text/css")
+        fs = cache_audit.run(self._engine(t))
+        assert not [f for f in fs if "Deception" in f.title]
+
+    def test_deception_not_flagged_on_soft_404(self):
+        from scanner.web import cache_audit
+        t = _CacheTransport({"set-cookie": "sessionid=abc"},
+                            root_body="<html>account dashboard for alice</html>",
+                            css_body="<html>404 totally different error page here</html>")
+        fs = cache_audit.run(self._engine(t))
+        assert not [f for f in fs if "Deception" in f.title]
+
+    def test_deception_probe_skipped_in_passive(self):
+        from scanner.web import cache_audit
+        from config import SAFE_MODE_RATE_DELAY
+        body = "<html>account dashboard for alice</html>"
+        t = _CacheTransport({"set-cookie": "sessionid=abc"}, root_body=body, css_body=body)
+        # passive profile → gated probe must not run
+        fs = cache_audit.run(self._engine(t, profile="passive"))
+        assert not [f for f in fs if "Deception" in f.title]
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.cache_audit" in config.PROFILE_MODULES["passive"]
+        assert config.FINDING_TAXONOMY["cache_audit"]["cwe"] == "CWE-525"
