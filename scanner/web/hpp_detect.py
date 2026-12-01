@@ -164,8 +164,19 @@ def run(engine: ScanEngine) -> list[Finding]:
             if r:
                 results.append(r)
 
+    _REC = ("Normalise duplicate parameters to a single value at the edge (reject or canonicalise "
+            "repeated keys), and make sure every component in the request path — WAF, proxy and "
+            "application — resolves duplicates the same way so a filter cannot be bypassed by a second "
+            "copy of a parameter.")
+
+    # Risky shapes (concat/both) widen the HPP attack surface → one LOW indicator per parameter.
+    # Benign shapes (first/last-wins) are the common framework default → folded into ONE INFO summary
+    # so a same-framework, param-heavy page produces a single line instead of N identical findings.
+    risky = sorted((p, b) for p, b in results if b in ("concat", "both"))
+    benign = sorted((p, b) for p, b in results if b in ("first", "last"))
+
     findings: list[Finding] = []
-    for param, behaviour in sorted(results):
+    for param, behaviour in risky:
         severity, label, why = _VERDICTS[behaviour]
         findings.append(Finding(
             module=MODULE,
@@ -174,15 +185,32 @@ def run(engine: ScanEngine) -> list[Finding]:
                          "This is reported as an indicator — Hades only observed which of two random "
                          "sentinel values was reflected and sent no attack payload."),
             severity=severity,
-            recommendation=("Normalise duplicate parameters to a single value at the edge (reject or "
-                            "canonicalise repeated keys), and make sure every component in the request "
-                            "path — WAF, proxy and application — resolves duplicates the same way so a "
-                            "filter cannot be bypassed by a second copy of a parameter."),
+            recommendation=_REC,
             raw={"param": param, "behaviour": behaviour, "confidence": "high", "verified": True,
                  "verification": f"two random sentinels injected under '{param}'; "
                                  f"reflection shows the app {label}",
                  "evidence": [ev.note(f"parameter '{param}' resolved as: {behaviour}"),
                               ev.note(f"probe: ?{param}=<sentinelA>&{param}=<sentinelB>")]},
+        ))
+
+    if benign:
+        behaviours = {p: b for p, b in benign}
+        params = ", ".join(f"'{p}' ({b}-wins)" for p, b in benign)
+        findings.append(Finding(
+            module=MODULE,
+            title="HTTP Parameter Pollution: Duplicate-Parameter Handling Observed",
+            description=(f"{engine.url} resolves a duplicated parameter deterministically for "
+                         f"{len(benign)} tested parameter(s): {params}. First/last-wins is the common "
+                         "framework default and is low-risk on its own, but it still matters when a "
+                         "front-end proxy or WAF inspects a different copy than the application reads "
+                         "(a parser discrepancy that can be used to bypass a filter). Reported as an "
+                         "indicator — Hades only observed which random sentinel was reflected."),
+            severity=Severity.INFO,
+            recommendation=_REC,
+            raw={"behaviour": behaviours.get(benign[0][0]), "behaviours": behaviours,
+                 "params": [p for p, _ in benign], "confidence": "high", "verified": True,
+                 "verification": "random-sentinel reflection shows a deterministic duplicate-param order",
+                 "evidence": [ev.note(f"{p}: {b}-wins") for p, b in benign]},
         ))
 
     if not findings:

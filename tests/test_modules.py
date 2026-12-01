@@ -10034,6 +10034,28 @@ class TestHPP:
         targets = hpp_detect._discover(eng)
         assert len(targets) == hpp_detect._MAX_PARAMS
 
+    def test_benign_params_folded_into_single_summary(self):
+        # Several params all last-wins → one INFO summary, not one finding per param.
+        from scanner.crawler import CrawlResult
+        from scanner.web import hpp_detect
+
+        class _AllLast(httpx.BaseTransport):
+            def handle_request(self, request):
+                from urllib.parse import parse_qsl, urlparse
+                q = parse_qsl(urlparse(str(request.url)).query, keep_blank_values=True)
+                # reflect the *last* value of whichever param has a duplicate
+                dup = [k for k in {k for k, _ in q} if [kk for kk, _ in q].count(k) >= 2]
+                shown = [v for k, v in q if k == dup[0]][-1] if dup else ""
+                return httpx.Response(200, text=f"<html>{shown}</html>")
+
+        url = "http://hpp.test/p?a=1&b=2&c=3"
+        eng = self._engine(_AllLast(), [url])
+        fs = hpp_detect.run(eng)
+        summaries = [f for f in fs if "Duplicate-Parameter Handling Observed" in f.title]
+        assert len(summaries) == 1
+        assert sorted(summaries[0].raw["params"]) == ["a", "b", "c"]
+        assert summaries[0].severity is Severity.INFO
+
     def test_registered_in_profile_and_taxonomy(self):
         import config
         assert "scanner.web.hpp_detect" in config.PROFILE_MODULES["full"]
