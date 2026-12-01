@@ -127,13 +127,16 @@ natively for Hades' Python CLI architecture — no code is copied.
   `llm_recon` (AI-only). Entropy + context guards to stay low-FP.
 - [x] **Subresource Integrity (SRI) missing** (`scanner/web/sri_check.py`): third-party `<script>`/
   `<link>` without an `integrity` attribute (CWE-353). Passive.
-- [ ] **HTTP Parameter Pollution (HPP)**: probe how the app resolves `?x=1&x=2` (first/last/concat).
-- [ ] **Cache-deception / `Cache-Control` audit** (`scanner/web/cache_audit.py`): flag authenticated/
+- [x] **HTTP Parameter Pollution (HPP)**: probe how the app resolves `?x=1&x=2` (first/last/concat).
+- [x] **Cache-deception / `Cache-Control` audit** (`scanner/web/cache_audit.py`): flag authenticated/
   dynamic responses served cacheable (missing `Cache-Control: no-store`/`private`), and a path-confusion
   cache-deception indicator (`/account/foo.css` still returns the account page). Passive + 1 safe probe.
-- [ ] **`secrets_scan` breadth**: add more provider shapes (GCP API key `AIza` context-gated to avoid
+- [x] **`secrets_scan` breadth**: add more provider shapes (GCP API key `AIza` context-gated to avoid
   llm_recon overlap, JWT-in-storage, Facebook/Shopify/Datadog tokens) and an optional `.map`/sourcemap
-  fetch that un-minifies bundles before scanning. Keep the entropy/placeholder guards.
+  fetch that un-minifies bundles before scanning. Keep the entropy/placeholder guards. *(Shipped:
+  Shopify / Google OAuth (GOCSPX-, ya29.) / Mailchimp / Postman / Telegram added; AIza stays owned by
+  llm_recon, and Facebook/Datadog were dropped as too shape-ambiguous to add without false positives —
+  reframed as distinctive-prefix providers. Sourcemap pass shipped, gated to active mode.)*
 - [x] **Mixed-content / insecure-resource audit** (`scanner/web/mixed_content.py`): on an HTTPS page,
   flag `http://` scripts/iframes/forms and form `action`s posting over cleartext (CWE-319) — a quick,
   high-signal passive posture check.
@@ -158,6 +161,26 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-01 — **Two new detection modules + a secrets-coverage pass, balanced across the tracks;
+  each with tests + docs; suite 773 → 801 green.**
+  - **hpp_detect** (`scanner/web/hpp_detect.py`, CWE-235 / A03, Track-1) — HTTP Parameter Pollution.
+    Sends one request per parameter carrying two random sentinel values under the same key and infers
+    how the back-end resolves the duplicate from which sentinel is reflected: first/last-wins (INFO),
+    comma-concatenation (ASP.NET) or both-exposed (LOW indicator — the shapes that let a second copy of
+    a parameter slip past a front-end filter). Detection-only, never sends an attack payload, safe-mode
+    skipped, param-capped. 9 tests.
+  - **cache_audit** (`scanner/web/cache_audit.py`, CWE-525 / A05, Track-1) — passive: flags a response
+    that sets a session cookie yet is storable by a shared cache (`public` / positive `max-age` / no
+    directives) — a CDN/proxy could serve one user's authenticated page to another. Plus a gated active
+    check (non-passive, non-safe-mode): one benign path-confusion `.css` probe that flags web-cache
+    deception when the origin returns the same dynamic page under a static-looking suffix (CSS
+    content-type and soft-404 bodies are guarded out). 9 tests.
+  - **secrets_scan breadth** (Track-3) — six new distinctive-prefix providers (Shopify, Google OAuth
+    `GOCSPX-`/`ya29.`, Mailchimp, Postman, Telegram); Google `AIza` AI keys stay with `llm_recon` (no
+    double-report, guard test added). New gated sourcemap pass: in an active profile, fetch sibling
+    `.js.map` files (capped) and scan their un-minified `sourcesContent`, where a minified secret is
+    often readable again. Entropy/placeholder guards intact. 10 tests.
 
 - 2026-11-30 — **Four new detection modules shipped (all Track-1, detection-first), each with tests +
   docs; suite 733 → 773 green.** Plus a Track-3 taxonomy contract test and a README/count refresh.

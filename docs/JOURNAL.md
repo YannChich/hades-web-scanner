@@ -4,6 +4,56 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-01 — deux nouveaux modules (pollution de paramètres, audit du cache) + plus de secrets détectés
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Détection de la « pollution de paramètres » (HPP).** Dans une adresse web, on peut écrire deux fois
+  le même paramètre : `?role=user&role=admin`. Le problème, c'est qu'il n'existe aucune règle unique :
+  certains serveurs gardent la première valeur, d'autres la dernière, d'autres collent les deux. Hades
+  envoie deux valeurs-témoins au hasard sous le même nom et regarde laquelle revient, pour deviner le
+  comportement du serveur. Ça compte parce que si un pare-feu vérifie une copie et que l'application en
+  lit une autre, un attaquant peut faire passer une valeur interdite en ajoutant simplement une deuxième
+  copie. Hades se contente d'observer : il n'envoie aucune charge d'attaque.
+- **Audit du cache (deux problèmes).** Premièrement, Hades repère les pages personnelles (celles qui
+  posent un cookie de session) qui autorisent quand même un cache partagé à les stocker : un serveur
+  intermédiaire ou un CDN pourrait alors servir la page connectée d'un utilisateur à quelqu'un d'autre.
+  Deuxièmement, il teste la « tromperie de cache » (web-cache deception) : il demande une adresse piégée
+  qui se termine par `.css` ; si le serveur renvoie quand même la vraie page dynamique, un CDN risque de
+  la mettre en cache comme un simple fichier de style et de la rendre lisible par n'importe qui. Ce
+  deuxième test envoie **une seule** requête inoffensive, et seulement quand le mode actif est autorisé.
+- **Plus de secrets reconnus.** Le chasseur de secrets de Hades sait maintenant reconnaître six nouveaux
+  types de clés : Shopify (boutiques), deux types de clés Google « non-IA », Mailchimp (e-mailing),
+  Postman et les jetons de robots Telegram. Les clés d'IA Google (`AIza`) restent gérées par l'autre
+  module pour éviter de les signaler deux fois.
+- **Lecture des « sourcemaps » pour trouver des secrets cachés.** Le code JavaScript envoyé aux
+  navigateurs est souvent « minifié » (compressé, illisible), ce qui peut cacher une clé. Mais les sites
+  publient parfois à côté un fichier `.map` qui contient le code d'origine, lisible. Hades va maintenant
+  chercher ces fichiers (en mode actif seulement) et y relance sa recherche de secrets.
+
+**Les mots nouveaux**
+
+- **HPP (HTTP Parameter Pollution)** : envoyer deux fois le même paramètre pour exploiter le fait que le
+  pare-feu et l'application ne choisissent pas forcément la même valeur.
+- **Cache** : une mémoire intermédiaire qui garde une copie d'une page pour la resservir plus vite. Pratique,
+  mais dangereux si une page personnelle s'y retrouve par erreur.
+- **Web-cache deception** : piéger un cache pour qu'il stocke une page privée sous une adresse que
+  l'attaquant peut ensuite consulter.
+- **Minification / sourcemap** : la minification compresse le code pour le rendre plus léger et illisible ;
+  la « sourcemap » est le plan qui permet de retrouver le code d'origine, et qui est parfois laissé en ligne.
+
+**Pourquoi ça compte**
+
+Ces trois ajouts bouchent des angles morts classiques du Top 10 OWASP : deux failles de configuration
+peu testées par les scanners (pollution de paramètres, mauvaise gestion du cache) et une meilleure
+capacité à retrouver des identifiants oubliés, y compris ceux cachés dans du code compressé. Hades
+détecte plus de choses sérieuses, sans jamais rien casser ni attaquer une vraie cible.
+
+**La suite**
+
+Continuer à élargir la couverture — par exemple une passe d'anti-faux-positifs ou un nouveau module de
+détection — en gardant l'équilibre entre détection, vérification et qualité.
+
 ## 2026-11-30 — quatre nouveaux modules de détection : CRLF, pages d'erreur, intégrité des scripts, secrets exposés
 
 **Ce que j'ai ajouté aujourd'hui**
