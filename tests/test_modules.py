@@ -1063,6 +1063,62 @@ class TestSSRFOutOfBand:
 # xxe_detect tests (in-band XML External Entity detection)
 # ---------------------------------------------------------------------------
 
+class TestXxeOutOfBand:
+    """xxe_detect's gated (--exploit + --oob-host) out-of-band confirmation pass."""
+
+    @staticmethod
+    def _callback_transport(*, disclose=False):
+        """A target whose XML parser resolves an external SYSTEM entity to a remote host (blind XXE).
+        When *disclose*, it also returns /etc/passwd for a file:// entity so an in-band finding exists."""
+        import re as _re
+        passwd = "root:x:0:0:root:/root:/bin/bash\n"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                body = req.content.decode(errors="ignore")
+                if disclose and "file:///etc/passwd" in body:
+                    return httpx.Response(200, text=f"<hades>{passwd}</hades>")
+                m = _re.search(r'ENTITY xxe SYSTEM "(http://127\.0\.0\.1[^"]+)"', body)
+                if m:
+                    try:
+                        httpx.get(m.group(1), timeout=2)
+                    except Exception:
+                        pass
+                return httpx.Response(200, text="<ok/>")
+        return _T()
+
+    def _engine(self, base_url, transport, *, exploit):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0, exploit=exploit, oob_host="127.0.0.1", oob_port=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[], forms=[]))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        eng.oob_wait = 0.5
+        return eng
+
+    def test_blind_xxe_proven_out_of_band(self, base_url):
+        from scanner.vulns.xxe_detect import run
+        findings = run(self._engine(base_url, self._callback_transport(), exploit=True))
+        oob = [f for f in findings if f.raw.get("oob_confirmed")]
+        assert oob, "a blind XXE should be proven via the out-of-band callback"
+        assert oob[0].severity is Severity.HIGH
+        assert oob[0].verified is True
+        assert oob[0].raw.get("source_ip") == "127.0.0.1"
+
+    def test_in_band_finding_upgraded_by_callback(self, base_url):
+        from scanner.vulns.xxe_detect import run
+        findings = run(self._engine(base_url, self._callback_transport(disclose=True), exploit=True))
+        upgraded = [f for f in findings if f.raw.get("oob_confirmed")]
+        assert upgraded, "the in-band XXE finding should be upgraded, not duplicated"
+        assert upgraded[0].severity is Severity.HIGH
+        # one finding for the endpoint, not an in-band + a separate OOB duplicate
+        assert len([f for f in findings if f.severity is Severity.HIGH]) == 1
+
+    def test_no_oob_without_exploit_flag(self, base_url):
+        from scanner.vulns.xxe_detect import run
+        findings = run(self._engine(base_url, self._callback_transport(), exploit=False))
+        assert not any(f.raw.get("oob_confirmed") for f in findings)
+
+
 class TestXxeDetect:
     def _eng(self, base_url, transport, parametrised=None, forms=None):
         from scanner.crawler import CrawlResult
