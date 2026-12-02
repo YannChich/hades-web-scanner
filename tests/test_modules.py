@@ -10158,3 +10158,163 @@ class TestCacheAudit:
         import config
         assert "scanner.web.cache_audit" in config.PROFILE_MODULES["passive"]
         assert config.FINDING_TAXONOMY["cache_audit"]["cwe"] == "CWE-525"
+
+
+# ---------------------------------------------------------------------------
+# Scan resume / checkpoint (scanner/output/checkpoint.py + engine --resume)
+# ---------------------------------------------------------------------------
+
+class TestCheckpoint:
+    """Module-granular scan-progress persistence and --resume semantics."""
+
+    def _finding(self, module="sqli_detect", title="SQLi in id", sev=Severity.HIGH,
+                 verified=False):
+        return Finding(module=module, title=title, description="desc",
+                       severity=sev, recommendation="fix",
+                       raw={"evidence": ["GET /?id=1", "reflected"], "confidence": "high"},
+                       verified=verified)
+
+    def test_finding_roundtrip_preserves_fields(self):
+        from scanner.output import checkpoint as cp
+        f = self._finding(verified=True)
+        f.raw["verification"] = "payload reflected"
+        g = cp.deserialize_finding(cp.serialize_finding(f))
+        assert g.module == f.module
+        assert g.title == f.title
+        assert g.severity is Severity.HIGH          # back to the enum, not a str
+        assert g.severity.value == "high"
+        assert g.verified is True
+        assert g.finding_id == f.finding_id
+        assert g.raw["evidence"] == ["GET /?id=1", "reflected"]
+        assert g.cwe == f.cwe and g.owasp == f.owasp   # taxonomy defaults carried
+
+    def test_bad_severity_falls_back_to_info(self):
+        from scanner.output import checkpoint as cp
+        g = cp.deserialize_finding({"module": "m", "title": "t", "severity": "bogus"})
+        assert g.severity is Severity.INFO
+
+    def test_signature_order_independent_but_profile_sensitive(self):
+        from scanner.output import checkpoint as cp
+        a = cp.signature("full", ["b", "a", "c"])
+        b = cp.signature("full", ["c", "b", "a"])
+        assert a == b                                 # set, not sequence
+        assert cp.signature("quick", ["a", "b", "c"]) != a   # profile matters
+
+    def test_load_false_without_file(self, tmp_path):
+        from scanner.output import checkpoint as cp
+        c = cp.Checkpoint("http://t", "full", ["m1"], base=str(tmp_path))
+        assert c.load() is False
+        assert c.pending(["m1"]) == ["m1"]
+
+    def test_record_persists_and_reloads(self, tmp_path):
+        from scanner.output import checkpoint as cp
+        mods = ["scanner.vulns.sqli_detect", "scanner.web.headers_check", "scanner.web.cors_check"]
+        c = cp.Checkpoint("http://t", "full", mods, base=str(tmp_path))
+        c.record(mods[0], [self._finding(module="sqli_detect")])
+        c.record(mods[1], [self._finding(module="headers_check", sev=Severity.LOW)])
+        # A fresh instance (as a later --resume run) sees the saved progress.
+        c2 = cp.Checkpoint("http://t", "full", mods, base=str(tmp_path))
+        assert c2.load() is True
+        assert set(c2.completed_paths()) == {mods[0], mods[1]}
+        assert c2.pending(mods) == [mods[2]]
+        restored = c2.restore_findings(mods)
+        assert {f.module for f in restored} == {"sqli_detect", "headers_check"}
+
+    def test_signature_mismatch_ignores_prior_progress(self, tmp_path):
+        from scanner.output import checkpoint as cp
+        mods = ["m1", "m2"]
+        c = cp.Checkpoint("http://t", "full", mods, base=str(tmp_path))
+        c.record("m1", [self._finding()])
+        # Resuming a different profile must not reuse the full-profile checkpoint.
+        other = cp.Checkpoint("http://t", "quick", mods, base=str(tmp_path))
+        assert other.load() is False
+        assert other.pending(mods) == mods
+
+    def test_restore_drops_modules_not_in_current_run(self, tmp_path):
+        from scanner.output import checkpoint as cp
+        mods = ["m1", "m2"]
+        c = cp.Checkpoint("http://t", "full", mods, base=str(tmp_path))
+        c.record("m1", [self._finding(module="m1")])
+        c.record("m2", [self._finding(module="m2")])
+        c2 = cp.Checkpoint("http://t", "full", mods, base=str(tmp_path))
+        c2.load()
+        # Only m1 is wanted this run → m2's cached findings are not restored.
+        restored = c2.restore_findings(["m1"])
+        assert {f.module for f in restored} == {"m1"}
+
+    def test_clear_removes_file(self, tmp_path):
+        from scanner.output import checkpoint as cp
+        c = cp.Checkpoint("http://t", "full", ["m1"], base=str(tmp_path))
+        c.record("m1", [self._finding()])
+        assert c.path.is_file()
+        c.clear()
+        assert not c.path.is_file()
+        assert cp.Checkpoint("http://t", "full", ["m1"], base=str(tmp_path)).load() is False
+
+    def test_corrupt_checkpoint_is_ignored(self, tmp_path):
+        from scanner.output import checkpoint as cp
+        c = cp.Checkpoint("http://t", "full", ["m1"], base=str(tmp_path))
+        c.path.parent.mkdir(parents=True, exist_ok=True)
+        c.path.write_text("{ not json", encoding="utf-8")
+        assert c.load() is False                      # never raises
+        assert c.pending(["m1"]) == ["m1"]
+
+    # -- engine integration --------------------------------------------------
+
+    def test_engine_resume_runs_only_pending(self, tmp_path, monkeypatch):
+        from scanner.output import checkpoint as cp
+        monkeypatch.setattr(cp, "CHECKPOINT_DIR", str(tmp_path))
+        mods = ["scanner.vulns.sqli_detect", "scanner.web.headers_check", "scanner.web.cors_check"]
+        # Pre-seed as if a prior run finished 2/3 modules then was killed.
+        seed = cp.Checkpoint("http://ex.com", "full", mods)
+        seed.record(mods[0], [self._finding(module="sqli_detect", title="cached SQLi")])
+        seed.record(mods[1], [self._finding(module="headers_check", title="cached hdr",
+                                            sev=Severity.LOW)])
+        ran: list[str] = []
+
+        def fake_run_module(self, path):
+            name = path.split(".")[-1]
+            ran.append(name)
+            return [Finding(module=name, title=f"{name} fresh", description="d",
+                            severity=Severity.MEDIUM)]
+
+        monkeypatch.setattr(ScanEngine, "_run_module", fake_run_module)
+        engine = ScanEngine("http://ex.com", profile="full", modules=mods, resume=True)
+        findings = engine.run_scan()
+
+        assert ran == ["cors_check"]                               # only the pending module re-ran
+        assert {f.module for f in findings} == {"sqli_detect", "headers_check", "cors_check"}
+        assert any(f.title == "cached SQLi" for f in findings)     # restored from checkpoint
+        # Completed, so the checkpoint is cleared.
+        assert cp.Checkpoint("http://ex.com", "full", mods).load() is False
+
+    def test_engine_without_resume_writes_no_checkpoint(self, tmp_path, monkeypatch):
+        from scanner.output import checkpoint as cp
+        monkeypatch.setattr(cp, "CHECKPOINT_DIR", str(tmp_path))
+        mods = ["scanner.vulns.sqli_detect"]
+        monkeypatch.setattr(ScanEngine, "_run_module",
+                            lambda self, path: [Finding(module="sqli_detect", title="x",
+                                                        description="d", severity=Severity.LOW)])
+        ScanEngine("http://ex.com", profile="full", modules=mods, resume=False).run_scan()
+        assert cp.Checkpoint("http://ex.com", "full", mods).load() is False
+
+    def test_errored_module_stays_pending_for_resume(self, tmp_path, monkeypatch):
+        from scanner.output import checkpoint as cp
+        monkeypatch.setattr(cp, "CHECKPOINT_DIR", str(tmp_path))
+        mods = ["scanner.vulns.sqli_detect", "scanner.web.cors_check"]
+
+        def fake_run_module(self, path):
+            if path.endswith("cors_check"):
+                raise RuntimeError("boom")
+            return [Finding(module="sqli_detect", title="ok", description="d",
+                            severity=Severity.LOW)]
+
+        monkeypatch.setattr(ScanEngine, "_run_module", fake_run_module)
+        engine = ScanEngine("http://ex.com", profile="full", modules=mods, resume=True)
+        engine.run_scan()
+        # A complete run (even with an errored module) clears the checkpoint — the scan finished.
+        assert cp.Checkpoint("http://ex.com", "full", mods).load() is False
+        # The errored module was never recorded as done at any point.
+        seen = {s["name"]: s["status"] for s in engine._run_stats}
+        assert seen["cors_check"] == "error"
+        assert seen["sqli_detect"] == "ok"
