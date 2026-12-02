@@ -987,6 +987,41 @@ class TestSSRFAccuracy:
         f = _test(inj)
         assert f is not None and "AWS" in f.raw["signal"]
 
+    @staticmethod
+    def _payload_for(signal_substr):
+        from scanner.vulns.ssrf_detect import _PAYLOADS
+        for payload, _re, signal in _PAYLOADS:
+            if signal_substr in signal:
+                return payload, signal
+        raise AssertionError(f"no payload with signal containing {signal_substr!r}")
+
+    @pytest.mark.parametrize("provider,body", [
+        ("DigitalOcean", '{"droplet_id":123,"region":"nyc1","floating_ip":{"ipv4":{}}}'),
+        ("Oracle OCI", '{"availabilityDomain":"AD-1","compartmentId":"ocid1.tenancy.oc1..","ociAdId":"x"}'),
+        ("Alibaba", "image-id\nregion-id\nzone-id\ninstance/instance-type\n"),
+        ("Azure", '{"compute": {"azEnvironment":"AzurePublicCloud","vmId":"abc","subscriptionId":"s"}}'),
+    ])
+    def test_ssrf_detects_more_cloud_providers(self, provider, body):
+        from scanner.vulns._common import Injector
+        from scanner.vulns.ssrf_detect import _test
+        payload, signal = self._payload_for(provider)
+        inj = Injector(label="URL parameter 'url'", param="url",
+                       inject=lambda p, pay=payload, b=body: _resp(b if p == pay else "", 200),
+                       proof=lambda p: "https://t/?url=" + p, url="https://t/?url=1")
+        f = _test(inj)
+        assert f is not None and f.raw["signal"] == signal
+
+    def test_ssrf_catches_decimal_ip_bypass(self):
+        """A server that blocks the literal 169.254.169.254 but follows its decimal encoding is caught."""
+        from scanner.vulns._common import Injector
+        from scanner.vulns.ssrf_detect import _test
+        decimal_payload, signal = self._payload_for("decimal-IP")
+        inj = Injector(label="URL parameter 'url'", param="url",
+                       inject=lambda p: _resp(_REAL_AWS_META if p == decimal_payload else "", 200),
+                       proof=lambda p: "https://t/?url=" + p, url="https://t/?url=1")
+        f = _test(inj)
+        assert f is not None and f.raw["signal"] == signal
+
     def test_engage_ssrf_ignores_reflected_page(self):
         from scanner.vulns._common import Injector
         from scanner.offensive.engage import _exploit_ssrf
