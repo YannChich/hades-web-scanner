@@ -312,6 +312,7 @@ class ScanEngine:
         oob_port: int = 0,
         scope: "Optional[ScopeRules]" = None,
         noise: Optional[str] = None,
+        resume: bool = False,
     ) -> None:
         self.url          = url.rstrip("/")
         # Optional engagement scope: when set, every outbound request is checked against the
@@ -340,6 +341,9 @@ class ScanEngine:
         # Out-of-band (OAST) callback address for the oob_scan profile (auto-detected if None).
         self.oob_host     = oob_host
         self.oob_port     = oob_port
+        # Resume/checkpoint: when True, run_scan persists each completed module's findings and, if
+        # a matching checkpoint already exists, skips the modules already done (see run_scan).
+        self.resume       = resume
 
         # Noise governor profile (--quiet / --aggressive) tunes the per-lane delay, how many request
         # lanes run, and the timing jitter. It does not touch the module-execution pool (self.threads).
@@ -612,6 +616,32 @@ class ScanEngine:
         starts: dict[str, float] = {}                   # module path → when its thread began
         poll = min(2.0, max(0.1, MODULE_TIMEOUT / 5))
 
+        # Resume/checkpoint (--resume): reload the modules already completed in an interrupted run
+        # of this exact scan (same target + profile + module set) and run only those still pending.
+        # The checkpoint is updated as each module finishes and cleared on a clean, complete run.
+        checkpoint = None
+        run_paths = module_paths
+        if self.resume:
+            from scanner.output.checkpoint import Checkpoint  # local import avoids a cycle
+            checkpoint = Checkpoint(self.url, self.profile, module_paths)
+            if checkpoint.load():
+                restored = checkpoint.restore_findings(module_paths)
+                run_paths = checkpoint.pending(module_paths)
+                done_n = len(module_paths) - len(run_paths)
+                if done_n:
+                    findings.extend(restored)
+                    for path in checkpoint.completed_paths():
+                        if path in set(module_paths):
+                            name = path.split(".")[-1]
+                            n = sum(1 for f in restored if f.module == name)
+                            stats.append({"name": name, "seconds": 0.0, "count": n,
+                                          "status": "ok"})
+                    console.print(
+                        f"[dim]  ⏯ Resume: {done_n} module(s) already done "
+                        f"({len(restored)} finding(s) restored) — running the remaining "
+                        f"{len(run_paths)}.[/dim]")
+                    logger.info(f"resume: {done_n} modules cached, {len(run_paths)} to run")
+
         def _runner(path: str) -> list[Finding]:
             starts[path] = time.monotonic()
             return self._run_module(path)
@@ -626,9 +656,12 @@ class ScanEngine:
             transient=False,
         ) as progress:
             task_id = progress.add_task(f"Scanning {self.url}", total=len(module_paths))
+            # Modules restored from a checkpoint are already "done" — advance the bar for them.
+            if len(run_paths) < len(module_paths):
+                progress.advance(task_id, len(module_paths) - len(run_paths))
             pool = ThreadPoolExecutor(max_workers=self.threads)
             try:
-                fut_to_mod: dict[Future, str] = {pool.submit(_runner, p): p for p in module_paths}
+                fut_to_mod: dict[Future, str] = {pool.submit(_runner, p): p for p in run_paths}
                 pending = set(fut_to_mod)
                 while pending:
                     done, pending = wait(pending, timeout=poll, return_when=FIRST_COMPLETED)
@@ -641,6 +674,11 @@ class ScanEngine:
                             findings.extend(result)
                             stats.append({"name": name, "seconds": elapsed,
                                           "count": len(result), "status": "ok"})
+                            # Persist this module's findings so an interrupted scan can resume
+                            # without re-running it. Only successful modules are checkpointed —
+                            # errored/timed-out ones stay pending and are retried on resume.
+                            if checkpoint is not None:
+                                checkpoint.record(path, result)
                             progress.console.print(
                                 f"  [green]+[/green] [dim]{name:<28}[/dim] "
                                 f"[cyan]{len(result)} finding(s)[/cyan] [dim]{elapsed:.1f}s[/dim]")
@@ -668,6 +706,12 @@ class ScanEngine:
                     pending -= overdue
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
+
+        # A clean, complete run supersedes any saved progress — drop the checkpoint so the next
+        # scan of this target starts fresh. (If the process is killed before reaching here, the
+        # checkpoint survives and a later --resume picks up where it left off.)
+        if checkpoint is not None:
+            checkpoint.clear()
 
         self._run_stats = stats
         _print_run_summary(stats)
@@ -774,6 +818,7 @@ def run_scan(
     ignore_file: Optional[str] = None,
     diff_only: bool = False,
     fail_on: Optional[str] = None,
+    resume: bool = False,
 ) -> int:
     """Instantiate the engine, run the scan, print results, and export a report if requested.
 
@@ -808,6 +853,7 @@ def run_scan(
         oob_port=oob_port,
         scope=scope,
         noise=noise,
+        resume=resume,
     ) as engine:
         if engine.authenticated:
             console.print("[dim]  🔓 Authenticated session established — scanning the logged-in surface.[/dim]")

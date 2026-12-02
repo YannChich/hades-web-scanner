@@ -40,9 +40,13 @@ CHECKPOINT_DIR = "reports/checkpoints"
 # Identity / signature
 # ---------------------------------------------------------------------------
 
-def checkpoint_path(url: str, base: str = CHECKPOINT_DIR) -> Path:
-    """Path to the checkpoint file for *url* (one file per host)."""
-    return Path(base) / f"{_slug_host(url)}.json"
+def checkpoint_path(url: str, base: Optional[str] = None) -> Path:
+    """Path to the checkpoint file for *url* (one file per host).
+
+    ``base`` resolves to :data:`CHECKPOINT_DIR` at call time (not import time) so the directory
+    stays overridable for tests and embedding.
+    """
+    return Path(base or CHECKPOINT_DIR) / f"{_slug_host(url)}.json"
 
 
 def signature(profile: str, module_paths: list[str]) -> str:
@@ -141,7 +145,7 @@ class Checkpoint:
     """
 
     def __init__(self, url: str, profile: str, module_paths: list[str],
-                 base: str = CHECKPOINT_DIR) -> None:
+                 base: Optional[str] = None) -> None:
         self.url = url
         self.profile = profile
         self.signature = signature(profile, module_paths)
