@@ -10517,3 +10517,59 @@ class TestCheckpoint:
         seen = {s["name"]: s["status"] for s in engine._run_stats}
         assert seen["cors_check"] == "error"
         assert seen["sqli_detect"] == "ok"
+
+
+# ---------------------------------------------------------------------------
+# proto_pollution tests (server-side prototype-pollution indicator)
+# ---------------------------------------------------------------------------
+
+class TestProtoPollution:
+    def _engine(self, transport, url="http://t.test/api?q=1"):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[url], forms=[]))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+        assert "scanner.web.proto_pollution" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["proto_pollution"]["cwe"] == "CWE-1321"
+
+    def test_detects_merged_prototype_key(self):
+        """A back-end that parses __proto__[k]=v into a real object field is flagged (MEDIUM, verified)."""
+        import re as _re
+        from scanner.web.proto_pollution import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                q = parse_qs(urlparse(str(req.url)).query)
+                for key, vals in q.items():
+                    m = _re.match(r"(?:__proto__|constructor\[prototype\])\[([^\]]+)\]$", key)
+                    if m:   # simulate the deep-merge reflecting the nested key as a bare field
+                        return httpx.Response(200, text='{"ok":true,"%s":"%s"}' % (m.group(1), vals[0]))
+                return httpx.Response(200, json={"ok": True})
+
+        findings = run(self._engine(_T()))
+        hits = [f for f in findings if f.severity is Severity.MEDIUM]
+        assert hits, "a merged prototype key should be flagged"
+        assert hits[0].raw["verified"] is True
+        assert hits[0].cwe == "CWE-1321"
+
+    def test_no_false_positive_on_raw_query_echo(self):
+        """A server that echoes the raw query verbatim (mere reflection) must NOT be flagged."""
+        from scanner.web.proto_pollution import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="you requested: " + str(req.url))
+
+        findings = run(self._engine(_T()))
+        assert all(f.severity is Severity.INFO for f in findings)
+
+    def test_skipped_in_safe_mode(self):
+        from scanner.web.proto_pollution import run
+        eng = self._engine(httpx.MockTransport(lambda r: httpx.Response(200)))
+        eng.is_safe_mode = lambda: True
+        findings = run(eng)
+        assert findings and "Safe Mode" in findings[0].title
