@@ -47,10 +47,11 @@ natively for Hades' Python CLI architecture — no code is copied.
   `--quiet`/`--aggressive` profile that tunes concurrency and delays. Back off on 429/503.
 - [x] **SARIF export** (`report_sarif.py`): emit findings in SARIF 2.1.0 so results load into
   GitHub code scanning / CI dashboards.
-- [ ] **Scan resume / checkpoint**: persist engine progress so an interrupted scan can
-  resume (`--resume`) instead of restarting from scratch. *(Taken out of strict priority order this
-  session: it touches the threaded scan loop and mid-scan persistence, so it was deferred in favour
-  of the self-contained SARIF export rather than risk a half-done checkpoint on `main`.)*
+- [x] **Scan resume / checkpoint**: persist engine progress so an interrupted scan can
+  resume (`--resume`) instead of restarting from scratch. *(Shipped 2026-12-02 at **module
+  granularity** — the safe, atomic boundary the earlier deferrals were waiting for: a module is
+  either finished (its findings checkpointed) or not. No mid-module persistence touches the
+  threaded loop; the pool still runs unchanged, only the pending set is filtered.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -162,6 +163,22 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-02 — **Scan resume / checkpoint (`--resume`) — the last open item in "In progress / Next
+  up", shipped at module granularity so it never touches the threaded scan loop. Suite 802 → 814 green.**
+  - **checkpoint** (`scanner/output/checkpoint.py`) — persists each completed module's findings to
+    `reports/checkpoints/<host>.json`, keyed by a `signature(profile, module-set)` so a resume can
+    never splice one scan's progress into a different scan shape. Findings serialise/restore in full
+    (severity back to the `Severity` enum, taxonomy + raw evidence preserved). Atomic temp-file
+    replace per module, so a crash mid-write can't leave a truncated checkpoint. Local, detection-only.
+  - **engine wiring** — with `--resume`, `run_scan()` reloads the finished modules' findings, runs
+    only the pending ones (errored/timed-out modules stay pending and are retried), writes the
+    checkpoint as each module finishes, and clears it on a clean, complete run. The thread pool is
+    unchanged; only the submitted set is filtered and the progress bar pre-advanced for cached modules.
+  - **CLI** — `--resume` flag (also settable via `hades.toml`, `resume = true`).
+  - 12 new tests: round-trip fidelity, signature order-independence + profile sensitivity,
+    record/reload, signature-mismatch isolation, run-scoped restore, clear, corrupt-file tolerance,
+    and three engine-integration cases (resume runs only pending, no-resume writes nothing, errored
+    module stays uncheckpointed).
 - 2026-12-01 — **Two new detection modules + a secrets-coverage pass, balanced across the tracks;
   each with tests + docs; suite 773 → 801 green.**
   - **hpp_detect** (`scanner/web/hpp_detect.py`, CWE-235 / A03, Track-1) — HTTP Parameter Pollution.

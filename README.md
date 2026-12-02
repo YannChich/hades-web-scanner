@@ -247,6 +247,14 @@ evidence**, and every piece of evidence comes with the next move.
   each finding's **first-seen** date, so the console and HTML retest panels show the **longest-standing
   open issues** ("open 12d since 2026-11-16") and the JSON report carries `first_seen` / `days_open` —
   a direct read on how long an issue has gone unremediated.
+- **Scan resume / checkpoint** (`--resume`): long scans run dozens of modules — if one is
+  interrupted (Ctrl-C, a dropped connection, a killed process) you normally lose everything and start
+  over. With `--resume` Hades writes progress to `reports/checkpoints/<host>.json` as **each module
+  finishes**, so a later run of the same target + profile **skips the modules already done** (restoring
+  their findings) and runs only what is left. Checkpointing is at **module granularity** — the atomic
+  boundary, so a half-finished module is simply retried, never half-saved. A clean, complete run clears
+  the checkpoint. The checkpoint is keyed by a profile + module-set signature, so it never splices one
+  scan's progress into a different scan shape.
 - **JSON report schema** (`--schema`): print the published JSON Schema (draft 2020-12) for
   `reports/*.json` to stdout — a stable contract for CI dashboards, triage scripts and ticket
   importers that consume Hades output. The test-suite validates a real report against it, so the
@@ -464,6 +472,7 @@ python hades.py --url https://example.com --proxy http://127.0.0.1:8080 --cookie
 | `--skills` | | `false` | Open the **Skills Library** — a searchable HTML catalogue of the 754 expert playbooks Hades draws on, grouped by subdomain, each linking to its full write-up (no scan; also menu option **10**) |
 | `--retest` | | `false` | Diff the scan against the target's previous run — labels every finding **new / still-present / fixed**, shows the score delta, and records the run under `reports/history/` (first run becomes the baseline) |
 | `--diff-only` | | `false` | With `--retest`: show only the findings **new** since the last scan (the retest panel still reports fixed / still-present). The score reflects the full posture |
+| `--resume` | | `false` | Persist scan progress to `reports/checkpoints/` as each module finishes; if an earlier run of the same target + profile was interrupted, skip the modules already done and run only the rest. A clean, complete run clears the checkpoint |
 | `--scope` | | — | Allowlist a host or host/path for the engagement (repeatable; e.g. `*.example.com`, `example.com/api`). The target host is always in scope; anything not allowed is blocked before the request leaves |
 | `--deny` | | — | Denylist a host or host/path (repeatable); **deny wins** over `--scope` (e.g. `logout.example.com`) |
 | `--scope-file` | | — | Read scope patterns from a file (one per line; `!` prefix = deny, `#` = comment). Merged with `--scope` / `--deny` |
@@ -656,6 +665,7 @@ Hades is under active development. Planned and in-progress work:
 - [ ] Blind SQL injection over DNS (OAST DNS listener)
 - [x] Authenticated / session-aware crawling and BOLA / IDOR testing
 - [x] Retest / diff loop (`--retest`) — new / still-present / fixed across runs
+- [x] Scan resume / checkpoint (`--resume`) — skip modules already done after an interrupted run
 - [ ] WAF-aware payload mutation (auto-bypass and re-confirm)
 - [ ] Nuclei template bridge (ingest results into the framework/playbook layer)
 - [ ] Expanded MITRE ATLAS coverage for the AI/LLM profile
