@@ -104,7 +104,7 @@ natively for Hades' Python CLI architecture — no code is copied.
   newer modules (every new behaviour mocked, no live traffic). *(Ongoing: dedicated pass done
   2026-11-25 — SSTI/open_redirect regressions + a JSON-report contract suite. Keep topping up as
   modules change.)*
-- [ ] **Broaden SSRF payloads** (`ssrf_detect`): add more cloud-metadata providers (Azure IMDS,
+- [x] **Broaden SSRF payloads** (`ssrf_detect`): add more cloud-metadata providers (Azure IMDS,
   DigitalOcean, Oracle OCI, Alibaba) and link-local bypass encodings of `169.254.169.254` (decimal,
   octal, hex, mixed, and the IPv6-mapped `[::ffff:a9fe:a9fe]`) so an allowlist that only blocks the
   dotted-quad string is still caught. Keep the reflection-strip + benign-baseline guards intact.
@@ -170,6 +170,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-02 (later) — **Track-3: broadened `ssrf_detect` coverage. Suite 825 → 830 green.** Added
+  DigitalOcean, Oracle OCI, Alibaba Cloud and Azure IMDS metadata signatures, and four alternative
+  encodings of `169.254.169.254` (decimal `2852039166`, hex `0xA9FEA9FE`, octal `0251.0376.0251.0376`,
+  IPv6-mapped `[::ffff:169.254.169.254]`) so an allowlist that only blocks the literal dotted quad is
+  still caught. Content-only signatures ⇒ no new false positives; guards unchanged. 5 tests.
 
 - 2026-12-02 (later) — **Track-2: out-of-band (OAST) confirmation for SSRF & XXE — upgrades an
   in-band suspicion to hard proof, fully gated. Suite 814 → 825 green.**
