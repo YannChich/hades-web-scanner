@@ -15,10 +15,17 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import unquote
 
+from loguru import logger
+
 from scanner.engine import Finding, Severity, ScanEngine
+from scanner.oob.oob_confirm import OOBConfirmer, oob_confirmation_enabled
+from scanner.severity import sort_by_severity
 from scanner.vulns._common import Injector, evidence, is_safe_mode, iter_injectors
 
 MODULE = "ssrf_detect"
+
+# Cap the OOB injection surface so an authorised confirmation run stays bounded.
+_OOB_MAX = 20
 
 _URL_HINTS = ("url", "uri", "link", "src", "source", "dest", "redirect", "callback",
               "webhook", "proxy", "fetch", "load", "image", "img", "file", "path",
@@ -136,6 +143,90 @@ def _test(inj: Injector) -> Finding | None:
     return None
 
 
+def _oob_blind_finding(inj: Injector, hit, url: str) -> Finding:
+    """A fresh HIGH, OOB-verified finding for a blind SSRF (no in-band reflection)."""
+    return Finding(
+        module=MODULE,
+        title=f"Server-Side Request Forgery (out-of-band): {inj.param}",
+        description=(f"Parameter '{inj.param}' caused the server to make an outbound request to a "
+                     f"unique Hades callback URL: a real HTTP {hit.method} from {hit.source_ip} was "
+                     "recorded, proving the server fetches attacker-supplied URLs even though nothing "
+                     "is reflected in the HTTP response (blind SSRF). Impact: an attacker can read "
+                     "cloud instance metadata (stealing IAM credentials), reach internal-only services "
+                     "and admin panels, scan the internal network, or read local files. Proven "
+                     "out-of-band, so this is HIGH with high confidence."),
+        severity=Severity.HIGH,
+        recommendation=("Allowlist outbound destinations by exact host, and resolve the hostname then "
+                        "re-check the resolved IP against a blocklist of link-local (169.254.0.0/16), "
+                        "loopback and RFC-1918 ranges to defeat DNS-rebinding; re-validate after every "
+                        "redirect. Permit only http/https, fetch through a dedicated egress proxy with "
+                        "no cloud-metadata access, and disable unused URL fetchers."),
+        raw={"location": inj.label, "parameter": inj.param, "payload": url,
+             "proof_url": inj.proof(url) if inj.proof else url, "confidence": "high",
+             "verified": True, "oob_confirmed": True, "source_ip": hit.source_ip,
+             "verification": f"out-of-band callback received from {hit.source_ip} ({hit.method})",
+             "evidence": [f"injected OOB callback URL into {inj.label}: {url}",
+                          f"server called back from {hit.source_ip} via {hit.method}"],
+             "exploitation": _exploitation_steps(inj, url)},
+    )
+
+
+def _upgrade_with_oob(finding: Finding, hit, url: str) -> None:
+    """Promote an in-band SSRF finding (MEDIUM) to HIGH, now backed by an out-of-band callback."""
+    finding.severity = Severity.HIGH
+    finding.verified = True
+    finding.verification = (f"out-of-band callback from {hit.source_ip} ({hit.method}) — "
+                            "the server really fetches attacker-supplied URLs")
+    finding.raw["verified"] = True
+    finding.raw["verification"] = finding.verification
+    finding.raw["oob_confirmed"] = True
+    finding.raw["source_ip"] = hit.source_ip
+    finding.raw["oob_proof_url"] = url
+    finding.raw.setdefault("evidence", []).append(
+        f"out-of-band: server called back from {hit.source_ip} ({hit.method}) on {url}")
+
+
+def _confirm_oob(engine: ScanEngine, injectors: list[Injector],
+                 findings: list[Finding]) -> list[Finding]:
+    """Gated (--exploit + --oob-host) out-of-band pass: inject a unique callback URL into every input,
+    wait once, and mark as proven any input the server actually fetched. Upgrades a matching in-band
+    finding or adds a blind-SSRF one. A no-op when the gate is not met."""
+    if not oob_confirmation_enabled(engine):
+        return findings
+
+    by_label = {f.raw.get("location"): f for f in findings}
+    with OOBConfirmer(engine) as oob:
+        if not oob.enabled:
+            return findings
+        pending: list[tuple[str, str, Injector]] = []
+        for inj in injectors[:_OOB_MAX]:
+            token, url = oob.mint()
+            try:
+                inj.inject(url)                       # SSRF payload: the bare callback URL
+            except Exception as exc:                  # noqa: BLE001
+                logger.debug(f"ssrf_detect: OOB inject into {inj.label} failed: {exc}")
+            pending.append((token, url, inj))
+
+        oob.wait()
+
+        confirmed = 0
+        for token, url, inj in pending:
+            hit = oob.hit(token)
+            if hit is None:
+                continue
+            confirmed += 1
+            existing = by_label.get(inj.label)
+            if existing is not None:
+                _upgrade_with_oob(existing, hit, url)
+            else:
+                new = _oob_blind_finding(inj, hit, url)
+                findings.append(new)
+                by_label[inj.label] = new
+    if confirmed:
+        logger.info(f"ssrf_detect: {confirmed} SSRF finding(s) proven out-of-band")
+    return findings
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     if is_safe_mode(engine):
         return [Finding(MODULE, "SSRF Scan Skipped (Safe Mode)",
@@ -158,9 +249,12 @@ def run(engine: ScanEngine) -> list[Finding]:
             if result:
                 findings.append(result)
 
+    # Optional out-of-band confirmation (authorised, gated): upgrade to proof / catch blind SSRF.
+    findings = _confirm_oob(engine, injectors, findings)
+
     if not findings:
         return [Finding(MODULE, "SSRF: None Detected (in-band)",
                         f"Tested {len(injectors)} input(s) with metadata/file payloads. Blind SSRF "
                         "requires an out-of-band test.",
                         Severity.INFO, "", {"inputs_tested": len(injectors), "confidence": "high"})]
-    return findings
+    return sort_by_severity(findings)

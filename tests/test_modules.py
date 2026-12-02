@@ -1005,6 +1005,60 @@ class TestSSRFAccuracy:
         assert res is not None and res.raw["engage_category"] == "ssrf_read"
 
 
+class TestSSRFOutOfBand:
+    """ssrf_detect's gated (--exploit + --oob-host) out-of-band confirmation pass."""
+
+    @staticmethod
+    def _callback_transport(param, *, meta=False):
+        """A target that fetches any http://127.0.0.1 URL in *param* (blind SSRF). When *meta*,
+        it also returns AWS metadata for the in-band metadata payload so an in-band finding exists."""
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                val = (parse_qs(urlparse(str(request.url)).query).get(param) or [""])[0]
+                if val.startswith("http://127.0.0.1"):
+                    try:
+                        httpx.get(val, timeout=2)
+                    except Exception:
+                        pass
+                    return httpx.Response(200, text="ok")
+                if meta and "169.254.169.254" in val:
+                    return httpx.Response(200, text="ami-id\ninstance-id\nlocal-ipv4\niam/security-credentials/role")
+                return httpx.Response(200, text="ok")
+        return _T()
+
+    def _engine(self, transport, *, exploit, host="127.0.0.1"):
+        eng = ScanEngine("http://target.test/vuln?url=1", rate_delay=0,
+                         exploit=exploit, oob_host=host, oob_port=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        eng.oob_wait = 0.5
+        return eng
+
+    def test_blind_ssrf_proven_out_of_band(self):
+        from scanner.vulns import ssrf_detect
+        eng = self._engine(self._callback_transport("url"), exploit=True)
+        findings = ssrf_detect.run(eng)
+        oob = [f for f in findings if f.raw.get("oob_confirmed")]
+        assert oob, "a blind SSRF should be proven via the out-of-band callback"
+        assert oob[0].severity is Severity.HIGH
+        assert oob[0].verified is True
+        assert oob[0].raw.get("source_ip") == "127.0.0.1"
+
+    def test_in_band_finding_upgraded_by_callback(self):
+        from scanner.vulns import ssrf_detect
+        eng = self._engine(self._callback_transport("url", meta=True), exploit=True)
+        findings = ssrf_detect.run(eng)
+        real = [f for f in findings if f.raw.get("parameter") == "url" and f.raw.get("oob_confirmed")]
+        assert real, "the in-band SSRF finding should be upgraded, not duplicated"
+        assert real[0].severity is Severity.HIGH          # MEDIUM in-band → HIGH once OOB-proven
+        assert "169.254.169.254" in str(real[0].raw.get("payload", "")) or real[0].raw.get("signal")
+
+    def test_no_oob_without_exploit_flag(self):
+        from scanner.vulns import ssrf_detect
+        eng = self._engine(self._callback_transport("url"), exploit=False)
+        findings = ssrf_detect.run(eng)
+        assert not any(f.raw.get("oob_confirmed") for f in findings)
+
+
 # ---------------------------------------------------------------------------
 # xxe_detect tests (in-band XML External Entity detection)
 # ---------------------------------------------------------------------------
