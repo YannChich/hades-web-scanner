@@ -545,6 +545,13 @@ def build_parser() -> argparse.ArgumentParser:
              "panel still reports fixed / still-present). The score reflects the full posture",
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Persist scan progress to reports/checkpoints/ as each module finishes; if an "
+             "earlier run of the same target + profile was interrupted, skip the modules already "
+             "done and run only the rest. A clean, complete run clears the checkpoint",
+    )
+    parser.add_argument(
         "--scope",
         action="append",
         metavar="PATTERN",
@@ -757,6 +764,7 @@ def main() -> int:
         ignore_file=getattr(args, "ignore_file", None),
         diff_only=getattr(args, "diff_only", False),
         fail_on=getattr(args, "fail_on", None),
+        resume=getattr(args, "resume", False),
     ) or 0
 
 
