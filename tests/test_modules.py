@@ -1516,6 +1516,60 @@ class TestOOB:
         assert ssrf[0].raw.get("source_ip")
 
 
+class TestOOBConfirm:
+    """The shared OOB-confirmation helper used by the in-band SSRF/XXE modules."""
+
+    class _Eng:
+        """Minimal engine stub exposing just the attributes the gate reads."""
+        def __init__(self, *, exploit=False, oob_host=None, safe=False):
+            self.exploit = exploit
+            self.oob_host = oob_host
+            self.oob_port = 0
+            self._safe = safe
+        def is_safe_mode(self):
+            return self._safe
+
+    def test_gate_requires_exploit_and_host(self):
+        from scanner.oob.oob_confirm import oob_confirmation_enabled
+        assert oob_confirmation_enabled(self._Eng()) is False                       # neither
+        assert oob_confirmation_enabled(self._Eng(exploit=True)) is False           # no host
+        assert oob_confirmation_enabled(self._Eng(oob_host="1.2.3.4")) is False     # no exploit
+        assert oob_confirmation_enabled(self._Eng(exploit=True, oob_host="1.2.3.4")) is True
+
+    def test_gate_false_in_safe_mode(self):
+        from scanner.oob.oob_confirm import oob_confirmation_enabled
+        eng = self._Eng(exploit=True, oob_host="1.2.3.4", safe=True)
+        assert oob_confirmation_enabled(eng) is False
+
+    def test_gate_reads_environment_host(self, monkeypatch):
+        from scanner.oob.oob_confirm import oob_confirmation_enabled
+        monkeypatch.setenv("HADES_OOB_HOST", "9.9.9.9")
+        assert oob_confirmation_enabled(self._Eng(exploit=True)) is True
+
+    def test_disabled_confirmer_is_safe_noop(self):
+        from scanner.oob.oob_confirm import OOBConfirmer
+        with OOBConfirmer(self._Eng()) as oob:        # gate not met → never binds a socket
+            assert oob.enabled is False
+            assert oob.hit("anything") is None
+            assert oob.base_url == ""
+            oob.wait()                                 # no-op, no sleep
+
+    def test_enabled_confirmer_records_real_callback(self):
+        import time
+        from scanner.oob.oob_confirm import OOBConfirmer
+        eng = self._Eng(exploit=True, oob_host="127.0.0.1")
+        eng.oob_wait = 0.4
+        with OOBConfirmer(eng) as oob:
+            assert oob.enabled is True
+            token, url = oob.mint()
+            assert oob.hit(token) is None             # nothing has called back yet
+            httpx.get(url, timeout=2)                 # simulate the server fetching the URL
+            time.sleep(0.2)
+            interaction = oob.hit(token)
+            assert interaction is not None
+            assert interaction.source_ip == "127.0.0.1"
+
+
 # ---------------------------------------------------------------------------
 # Active engagement (auto-pwn) tests
 # ---------------------------------------------------------------------------
