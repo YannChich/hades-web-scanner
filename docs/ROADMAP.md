@@ -75,10 +75,11 @@ natively for Hades' Python CLI architecture — no code is copied.
   (Django/Rails/Laravel/ASP.NET/WordPress/Magento/Drupal names + generic csrf/xsrf/forgery match).
   Detection-only — never submits a form. LOW indicator by default (SameSite=Lax default mitigates),
   MEDIUM when a session cookie is served SameSite=None; login forms noted as login-CSRF exposed.
-- [ ] **Client-side prototype-pollution indicators** (`scanner/web/proto_pollution.py`): probe URL
-  params with `__proto__[hades]=x` and `constructor[prototype][hades]=x` and flag when the injected
-  marker is reflected into a JSON/JS sink, plus fingerprint known-vulnerable client library versions.
-  Detection/heuristic only — never attempts gadget execution.
+- [x] **Prototype-pollution indicators** (`scanner/web/proto_pollution.py`): probe URL params with
+  `__proto__[hades]=x` and `constructor[prototype][hades]=x` and flag when the injected marker is
+  reflected back as a bare object field (server-side object-merge indicator). Detection/heuristic
+  only — never attempts gadget execution. *(Shipped as a server-side indicator keyed on bare-key
+  reflection; client-library version fingerprinting can be a later add-on.)*
 
 ### Track 2 — New active capabilities (gated behind `--exploit`, verified)
 
@@ -170,6 +171,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-02 (later) — **Track-1: prototype-pollution indicator module** (`scanner/web/proto_pollution.py`,
+  CWE-1321 / A03). Injects a benign nested key via `?__proto__[marker]=value` and the
+  `constructor[prototype][marker]` variant and flags the endpoint only when the marker is reflected
+  back as a BARE object field (`"marker":"value"` / `marker=value`), never the literal bracketed query
+  echo — so a server that merely echoes the query cannot false-positive. Proves the app parsed the
+  nested key into a real property (the prototype-pollution precondition). MEDIUM, verified,
+  detection-only, skipped in safe mode; wired into the full profile, taxonomy and RedTeam map. 4 tests.
+  Suite 830 → 834 green.
 
 - 2026-12-02 (later) — **Track-3: broadened `ssrf_detect` coverage. Suite 825 → 830 green.** Added
   DigitalOcean, Oracle OCI, Alibaba Cloud and Azure IMDS metadata signatures, and four alternative
