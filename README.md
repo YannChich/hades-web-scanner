@@ -433,6 +433,11 @@ python hades.py --url https://example.com --profile engage
 # Out-of-band / blind vulnerabilities (auto-tunnels via cloudflared behind NAT)
 python hades.py --url https://example.com --profile oob_scan
 
+# Upgrade in-band SSRF/XXE to OUT-OF-BAND PROOF (authorised targets only):
+# with --exploit + a reachable --oob-host, the full-profile SSRF and XXE modules
+# also fire a callback payload and mark a finding verified only on a real hit.
+python hades.py --url https://example.com --profile full --exploit --oob-host <reachable-ip>
+
 # CVE Vulnerability Intelligence — run the interactive menu and pick option 8
 python hades.py --url https://example.com          # then choose [8] CVE Vulnerability Intelligence
 

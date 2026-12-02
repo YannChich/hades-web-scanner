@@ -75,10 +75,14 @@ natively for Hades' Python CLI architecture — no code is copied.
   (Django/Rails/Laravel/ASP.NET/WordPress/Magento/Drupal names + generic csrf/xsrf/forgery match).
   Detection-only — never submits a form. LOW indicator by default (SameSite=Lax default mitigates),
   MEDIUM when a session cookie is served SameSite=None; login forms noted as login-CSRF exposed.
+- [ ] **Client-side prototype-pollution indicators** (`scanner/web/proto_pollution.py`): probe URL
+  params with `__proto__[hades]=x` and `constructor[prototype][hades]=x` and flag when the injected
+  marker is reflected into a JSON/JS sink, plus fingerprint known-vulnerable client library versions.
+  Detection/heuristic only — never attempts gadget execution.
 
 ### Track 2 — New active capabilities (gated behind `--exploit`, verified)
 
-- [ ] **OOB confirmation for SSRF & XXE**: when `--exploit` + an OOB host are set, send a callback
+- [x] **OOB confirmation for SSRF & XXE**: when `--exploit` + an OOB host are set, send a callback
   payload through the existing `scanner/oob/` listener and mark the finding `verified` only on a real
   interaction. Detection stays in-band by default; this just upgrades confidence to proof.
 - [ ] **Gated active IDOR confirmation**: with `--exploit`, re-request a neighbouring object id with
@@ -100,6 +104,10 @@ natively for Hades' Python CLI architecture — no code is copied.
   newer modules (every new behaviour mocked, no live traffic). *(Ongoing: dedicated pass done
   2026-11-25 — SSTI/open_redirect regressions + a JSON-report contract suite. Keep topping up as
   modules change.)*
+- [ ] **Broaden SSRF payloads** (`ssrf_detect`): add more cloud-metadata providers (Azure IMDS,
+  DigitalOcean, Oracle OCI, Alibaba) and link-local bypass encodings of `169.254.169.254` (decimal,
+  octal, hex, mixed, and the IPv6-mapped `[::ffff:a9fe:a9fe]`) so an allowlist that only blocks the
+  dotted-quad string is still caught. Keep the reflection-strip + benign-baseline guards intact.
 
 ## Backlog (unordered ideas)
 
@@ -162,6 +170,22 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-02 (later) — **Track-2: out-of-band (OAST) confirmation for SSRF & XXE — upgrades an
+  in-band suspicion to hard proof, fully gated. Suite 814 → 825 green.**
+  - **oob_confirm** (`scanner/oob/oob_confirm.py`) — a shared helper (`OOBConfirmer` +
+    `oob_confirmation_enabled`) that is a safe no-op unless BOTH `--exploit` and a reachable
+    `--oob-host`/`HADES_OOB_HOST` are set, and never fires in safe mode. It mints single-use callback
+    tokens on the existing `OOBListener`, waits one shared grace period, and reports a genuine inbound
+    HTTP hit as proof. Does **not** auto-start a public tunnel (that stays the `oob_scan` profile's
+    job) so the behaviour is predictable. 5 tests.
+  - **ssrf_detect** — gated OOB pass injects a unique callback URL into every input; on a real
+    callback it upgrades the matching in-band finding (MEDIUM → HIGH, `verified`, `oob_confirmed`) or
+    adds a blind-SSRF HIGH finding for inputs that reflect nothing. Default run stays in-band. 3 tests.
+  - **xxe_detect** — gated OOB pass POSTs an external-entity doc pointing at a unique callback URL to
+    each endpoint; a real callback upgrades the in-band finding or adds a blind-XXE HIGH finding. 3 tests.
+  - Never fabricates a result (proof = a real token-correlated callback from the target), documented in
+    the README with the authorised-use example command.
 
 - 2026-12-02 — **Scan resume / checkpoint (`--resume`) — the last open item in "In progress / Next
   up", shipped at module granularity so it never touches the threaded scan loop. Suite 802 → 814 green.**
