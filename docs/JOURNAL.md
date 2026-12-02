@@ -4,6 +4,53 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-02 — reprendre un scan interrompu là où il s'était arrêté (`--resume`)
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Reprise d'un scan interrompu (`--resume`).** Un scan complet lance des dizaines de modules et peut
+  durer longtemps. Avant, si le scan était coupé en plein milieu (Ctrl-C, coupure de connexion, machine
+  éteinte), tout le travail déjà fait était perdu : il fallait tout recommencer de zéro. Maintenant, avec
+  l'option `--resume`, Hades enregistre sa progression au fur et à mesure et, au lancement suivant, il
+  saute les modules déjà terminés et ne refait que ceux qui restaient. Pour un pentester qui scanne une
+  grosse cible, ça veut dire des heures de travail potentiellement sauvées.
+- **Enregistrement « module par module ».** Hades sauvegarde après **chaque module terminé**, pas en
+  plein milieu d'un module. C'est volontaire : un module est soit fini (ses résultats sont gardés), soit
+  pas fini (il sera simplement relancé en entier). On ne garde donc jamais un résultat « à moitié fait »,
+  qui serait faux ou dangereux.
+- **Les modules qui ont planté sont réessayés.** Si un module a échoué ou a été trop lent (abandonné),
+  il n'est **pas** marqué comme fait : à la reprise, Hades le relance. Seuls les modules réellement
+  réussis sont sautés.
+- **Sécurité anti-mélange.** Le fichier de reprise est « signé » avec le profil et la liste exacte des
+  modules. Si on relance un scan différent (autre profil, autres modules), Hades ignore l'ancienne
+  sauvegarde au lieu de mélanger les résultats de deux scans différents.
+- **Nettoyage automatique.** Quand un scan va jusqu'au bout normalement, le fichier de reprise est
+  effacé : le prochain scan repart donc proprement de zéro.
+- **12 nouveaux tests** pour vérifier tout ça : sauvegarde/relecture fidèle des résultats, la signature,
+  le fait qu'on ne relance que ce qui restait, et la tolérance à un fichier de sauvegarde abîmé. Total
+  de la suite de tests : 802 → 814, tout au vert.
+
+**Les mots nouveaux**
+
+- **Checkpoint (point de reprise)** : un fichier où Hades note ce qu'il a déjà fait, pour pouvoir
+  repartir de là plus tard au lieu de tout recommencer. Rangé dans `reports/checkpoints/`.
+- **Module** : une « brique » de Hades qui teste une seule chose (par exemple la détection d'injection
+  SQL, ou l'analyse des en-têtes de sécurité). Un scan complet enchaîne beaucoup de modules.
+- **Signature** : une petite empreinte calculée à partir du profil et de la liste des modules, qui sert
+  à vérifier que la sauvegarde correspond bien au même scan.
+
+**Pourquoi ça compte**
+
+Sur de vraies cibles, les scans longs sont fragiles : une coupure réseau ou un arrêt peut tout faire
+perdre. La reprise rend Hades plus robuste et plus crédible comme outil professionnel — on peut relancer
+sans gâcher le travail déjà effectué, exactement comme les outils sérieux du métier.
+
+**La suite**
+
+Commencer la piste 2 du ROADMAP (capacités actives derrière `--exploit`, jamais par défaut) : par
+exemple la confirmation « hors-bande » (OOB) des failles SSRF et XXE, qui transforme une suspicion en
+preuve réelle quand l'utilisateur l'autorise explicitement.
+
 ## 2026-12-01 — deux nouveaux modules (pollution de paramètres, audit du cache) + plus de secrets détectés
 
 **Ce que j'ai ajouté aujourd'hui**
