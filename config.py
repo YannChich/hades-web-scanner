@@ -125,6 +125,7 @@ _WEB_ACTIVE: list[str] = [
     "scanner.web.debug_endpoints",
     "scanner.web.openapi_discovery",
     "scanner.web.hpp_detect",
+    "scanner.web.proto_pollution",
 ]
 
 _VULNS: list[str] = [
@@ -261,6 +262,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "open_redirect":     {"cwe": "CWE-601", "owasp": "A01:2021 Broken Access Control",              "mitre": []},
     "crlf_detect":       {"cwe": "CWE-113", "owasp": "A03:2021 Injection",                          "mitre": ["T1190"]},
     "hpp_detect":        {"cwe": "CWE-235", "owasp": "A03:2021 Injection",                          "mitre": ["T1190"]},
+    "proto_pollution":   {"cwe": "CWE-1321", "owasp": "A03:2021 Injection",                         "mitre": ["T1190"]},
     "ssrf_detect":       {"cwe": "CWE-918", "owasp": "A10:2021 Server-Side Request Forgery",        "mitre": ["T1190"]},
     "xxe_detect":        {"cwe": "CWE-611", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "deser_detect":      {"cwe": "CWE-502", "owasp": "A08:2021 Software and Data Integrity Failures","mitre": ["T1059"]},
@@ -451,6 +453,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "open_redirect":     ["nuclei"],
     "crlf_detect":       ["nuclei"],
     "hpp_detect":        ["nuclei"],
+    "proto_pollution":   ["nuclei"],
     "ssrf_detect":       ["nuclei"],
     "xxe_detect":        ["nuclei"],
     "graphql_detect":    ["nuclei"],
