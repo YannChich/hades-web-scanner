@@ -4,6 +4,58 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-02 (suite) — prouver une faille « à l'aveugle » en la faisant rappeler Hades, et plus de pièges à SSRF
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Preuve « hors-bande » (OOB) pour les failles SSRF et XXE.** Certaines failles sont *aveugles* :
+  le serveur attaqué fait bien une action dangereuse, mais rien n'apparaît dans la page qu'il renvoie,
+  donc on ne peut pas être sûr à 100 %. La nouvelle option demande au serveur de **rappeler Hades** sur
+  une adresse unique : si Hades reçoit ce coup de fil, c'est une preuve irréfutable que la faille existe.
+  Le résultat passe alors de « probable » à « confirmé ».
+- **C'est strictement encadré et désactivé par défaut.** Ça ne se déclenche QUE si on met explicitement
+  deux options ensemble : `--exploit` (j'autorise les tests actifs) ET `--oob-host` (l'adresse où le
+  serveur peut rappeler). Sans ces deux feux verts, Hades ne fait rien de nouveau : il reste un simple
+  détecteur. Et jamais en « mode sûr ».
+- **Jamais de faux résultat.** La preuve, c'est un vrai appel reçu, relié à un jeton unique à usage
+  unique. S'il n'y a pas d'appel, Hades ne prétend rien.
+- **Plus de pièges à SSRF.** J'ai appris à Hades à reconnaître les « coffres à secrets » de quatre
+  nouveaux hébergeurs cloud (Azure, DigitalOcean, Oracle, Alibaba), en plus d'AWS et Google. Et surtout,
+  j'ai ajouté des **écritures déguisées** de l'adresse interne sensible `169.254.169.254` (en nombre
+  décimal, hexadécimal, octal, ou en IPv6) : beaucoup de protections ne bloquent que l'écriture
+  « normale » de cette adresse, donc Hades teste aussi ses déguisements pour les prendre en défaut.
+- **Nouveau détecteur : « prototype pollution ».** Un module qui repère une faille moderne des
+  applications JavaScript : quand on peut glisser une propriété cachée (`__proto__`) dans les données
+  envoyées, et que le serveur l'absorbe, un attaquant peut modifier le comportement de toute
+  l'application (contournement de connexion, blocage, parfois exécution de code). Hades le signale sans
+  jamais l'exploiter, et avec une garde anti-fausse-alerte (il ne se fie qu'à une vraie absorption de la
+  propriété, pas à un simple écho de l'URL).
+- **Tests.** 20 nouveaux tests au total, suite passée de 814 à 834, tout au vert.
+
+**Les mots nouveaux**
+
+- **Hors-bande / OOB (Out-Of-Band)** : au lieu de chercher la preuve dans la réponse du serveur, on la
+  cherche « sur un autre canal » — ici, un appel réseau que le serveur envoie à Hades.
+- **SSRF** : on fait faire au serveur une requête vers une adresse qu'on choisit (par ex. pour lire les
+  secrets internes du cloud). **XXE** : même idée mais via un fichier XML piégé.
+- **169.254.169.254** : l'adresse interne où les serveurs cloud rangent leurs identifiants secrets —
+  une cible classique des attaques SSRF.
+- **Prototype pollution** : en JavaScript, « polluer » le modèle de base dont tous les objets héritent,
+  pour injecter une propriété que toute l'application va subir.
+
+**Pourquoi ça compte**
+
+Un vrai pentester a besoin de **preuves**, pas de « peut-être ». La confirmation hors-bande transforme
+une suspicion en preuve solide à montrer au client, et les nouveaux pièges SSRF attrapent des failles
+que des outils moins fins laissent passer. Le tout en restant un outil de détection : l'actif reste
+derrière une autorisation explicite.
+
+**La suite**
+
+Continuer la piste 2 (capacités actives, autorisées et gatées) : la confirmation active d'IDOR — vérifier
+qu'on peut vraiment accéder à l'objet d'un autre utilisateur, preuve à l'appui — puis regrouper les
+failles confirmées en une courte « chaîne d'attaque » lisible.
+
 ## 2026-12-02 — reprendre un scan interrompu là où il s'était arrêté (`--resume`)
 
 **Ce que j'ai ajouté aujourd'hui**
