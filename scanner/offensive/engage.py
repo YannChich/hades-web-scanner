@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import re
+from dataclasses import dataclass
 from urllib.parse import unquote, urlparse
 
 from loguru import logger
@@ -225,6 +226,130 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     findings.sort(key=lambda f: severity_rank(f.severity.value))
     return findings
+
+
+# ---------------------------------------------------------------------------
+# Exploit-chain surfacing — group the engagement's findings into a short,
+# ordered kill-chain (recon → entry → impact). Pure reorganisation of data the
+# scan already produced: copy-paste commands only, no new offensive tooling.
+# ---------------------------------------------------------------------------
+
+# Three-phase, engagement-focused chain (attacker order). This is deliberately coarser than the
+# report-wide ATT&CK attack path (scanner/output/attack_path.py): it is the short "what we walked"
+# narrative a pentester pastes into an engagement summary.
+RECON, ENTRY, IMPACT = "Reconnaissance", "Initial Access / Entry", "Impact"
+_CHAIN_ORDER = (RECON, ENTRY, IMPACT)
+
+# engage exploitation categories that represent proven impact (the end of the chain).
+_IMPACT_CATEGORIES = {"rce", "file_read", "ssrf_read"}
+
+# Finding modules that represent a confirmed way IN (the entry vectors Hades can chain from).
+_ENTRY_MODULES = {
+    "command_injection", "lfi_detect", "ssrf_detect", "ssti_detect", "sqli_detect", "xss_detect",
+    "open_redirect", "nosqli_detect", "xxe_detect", "auth_bypass", "idor_detect", "default_creds",
+}
+
+
+@dataclass
+class ChainStep:
+    """One ordered step in the engagement kill-chain (reuses existing finding data)."""
+    phase: str
+    title: str
+    severity: str
+    command: str
+    loot: str = ""
+    verified: bool = False
+
+
+def _chain_command(f: Finding) -> str:
+    """The best copy-paste command already recorded on *f* — never a newly synthesised attack."""
+    raw = f.raw or {}
+    if raw.get("exploit_cmd"):
+        return str(raw["exploit_cmd"])
+    if getattr(f, "poc", ""):
+        return f.poc
+    url = raw.get("proof_url") or raw.get("url") or ""
+    return f'curl -sk "{url}"' if url else ""
+
+
+def _chain_phase(f: Finding) -> str | None:
+    """Classify a finding into a kill-chain phase, or None to leave it out of the chain."""
+    raw = f.raw or {}
+    cat = raw.get("engage_category")
+    if cat in ("info", "result"):               # engage's own status notes are not chain steps
+        return None
+    if cat in _IMPACT_CATEGORIES:
+        return IMPACT
+    sev = f.severity.value if isinstance(f.severity, Severity) else str(f.severity)
+    if f.module in _ENTRY_MODULES and sev != "info":
+        return ENTRY
+    return RECON                                 # everything else actionable is recon/discovery context
+
+
+def build_kill_chain(findings: list[Finding]) -> list[tuple[str, list[ChainStep]]]:
+    """Group *findings* into the ordered recon → entry → impact chain.
+
+    Returns a list of ``(phase, [ChainStep, …])`` in attacker order, with empty phases omitted and
+    duplicate commands within a phase collapsed. Pure function over existing finding data (nothing is
+    sent and no new command is invented), so it is safe to call on any scan's results.
+    """
+    buckets: dict[str, list[ChainStep]] = {phase: [] for phase in _CHAIN_ORDER}
+    seen: set[tuple[str, str]] = set()
+    for f in findings:
+        phase = _chain_phase(f)
+        if phase is None:
+            continue
+        command = _chain_command(f)
+        key = (phase, command or f.title)
+        if key in seen:
+            continue
+        seen.add(key)
+        sev = f.severity.value if isinstance(f.severity, Severity) else str(f.severity)
+        buckets[phase].append(ChainStep(
+            phase=phase, title=f.title, severity=sev, command=command,
+            loot=(f.raw or {}).get("evidence_file", "") or (f.raw or {}).get("loot", ""),
+            verified=bool(getattr(f, "verified", False)),
+        ))
+    for steps in buckets.values():
+        steps.sort(key=lambda s: severity_rank(s.severity))
+    return [(phase, buckets[phase]) for phase in _CHAIN_ORDER if buckets[phase]]
+
+
+def render_kill_chain(findings: list[Finding]) -> None:
+    """Render the engagement kill-chain panel. No-op unless the engage profile actually ran and the
+    chain has at least one entry/impact step (a pure-recon chain is left to the main report)."""
+    if not any(f.module == MODULE for f in findings):
+        return
+    chain = build_kill_chain(findings)
+    if not any(phase in (ENTRY, IMPACT) for phase, _ in chain):
+        return
+
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from rich import box
+
+    console = Console()
+    table = Table(box=box.SIMPLE_HEAD, show_header=True, header_style="bold bright_white",
+                  expand=True, padding=(0, 1))
+    table.add_column("Phase", width=22, no_wrap=True)
+    table.add_column("Step", ratio=1)
+    table.add_column("Copy-paste command", ratio=1)
+
+    arrows = {RECON: "①", ENTRY: "②", IMPACT: "③"}
+    for phase, steps in chain:
+        for i, step in enumerate(steps):
+            phase_cell = f"[bold]{arrows.get(phase, '•')} {phase}[/]" if i == 0 else ""
+            badge = " [green]✓[/]" if step.verified else ""
+            table.add_row(phase_cell,
+                          f"[{step.severity}] {step.title}{badge}",
+                          f"[dim]{step.command or '—'}[/dim]")
+
+    console.print()
+    console.print(Panel(
+        table, title="[bold red]💀 Exploit Chain — recon → entry → impact[/bold red]",
+        subtitle="[dim]ordered from existing findings · copy-paste only · authorised testing only[/dim]",
+        border_style="red", padding=(1, 2)))
 
 
 # ---------------------------------------------------------------------------

@@ -952,9 +952,11 @@ def run_scan(
     from scanner.ai.llm_recon import render_panel as render_ai_panel
     render_ai_panel(findings)
 
-    # Dedicated Active Engagement panel (no-op unless the engage profile ran).
+    # Dedicated Active Engagement panel + the short exploit-chain (no-op unless the engage profile ran).
     from scanner.offensive.engage import render_panel as render_engage_panel
+    from scanner.offensive.engage import render_kill_chain as render_engage_chain
     render_engage_panel(findings)
+    render_engage_chain(findings)
 
     # Dedicated CVE Vulnerability Intelligence panel (no-op unless cve_scan ran).
     from scanner.cve.report import render_panel as render_cve_panel
