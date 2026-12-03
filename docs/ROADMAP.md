@@ -89,7 +89,7 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [x] **Gated active IDOR confirmation**: with `--exploit`, re-request a neighbouring object id with
   and without the session and confirm cross-object access by response diffing; write proof to `loot/`.
   Default run stays detection-only (current behaviour).
-- [ ] **Exploit-chain surfacing in `engage`**: group confirmed findings into a short, ordered
+- [x] **Exploit-chain surfacing in `engage`**: group confirmed findings into a short, ordered
   kill-chain (recon → entry → impact) using existing data; copy-paste commands only, authorised-use
   banner, no new offensive tooling.
 
@@ -171,6 +171,17 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-03 (later) — **Track-2: exploit-chain surfacing in `engage`. Suite 838 → 841 green.** The
+  engagement now prints a short, ordered kill-chain — **reconnaissance → initial access/entry →
+  impact** — built purely by reorganising findings the scan already produced. `build_kill_chain()` is a
+  pure classifier (impact = proven engage footholds `rce`/`file_read`/`ssrf_read`; entry = confirmed
+  injection/access modules; recon = the rest), with empty phases omitted, duplicate commands collapsed
+  and each step carrying an **existing** copy-paste command (`exploit_cmd` → `poc` → a `curl` on the
+  proof URL) — no new offensive tooling, nothing sent. `render_kill_chain()` draws a DA-consistent
+  panel with an authorised-use banner, shown only when the engage profile ran and the chain reached
+  entry/impact (a pure-recon chain is left to the main report, and the report-wide ATT&CK attack path
+  in `scanner/output/attack_path.py` is untouched). 3 tests.
 
 - 2026-12-03 — **Track-2: gated active IDOR confirmation (`--exploit` + a session). Suite 834 → 838
   green.** A default run still stops at the heuristic "possible IDOR" indicator. When `--exploit` and

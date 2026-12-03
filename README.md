@@ -188,7 +188,10 @@ evidence**, and every piece of evidence comes with the next move.
   LLM-driven XSS, **PII/training-data extraction**, **MCP tool enumeration** (excessive agency), vector-DB
   dumps and free inference — with an AI Exposure Score, an ATLAS kill-chain and evidence in `loot/`.
 - `engage` — exploitation-first engagement that actively proves impact with benign payloads (RCE proof
-  via `id`, arbitrary file read, SSRF to cloud metadata) and writes evidence files.
+  via `id`, arbitrary file read, SSRF to cloud metadata) and writes evidence files. It then surfaces a
+  short, ordered **exploit chain** — *reconnaissance → initial access/entry → impact* — reorganised from
+  the findings already gathered, with a copy-paste command per step (authorised testing only, no new
+  offensive tooling).
 - `oob_scan` — out-of-band (OAST) detection of blind SSRF / RCE / stored XSS via a self-hosted callback
   listener, with an automatic public tunnel (cloudflared / ngrok) so it works behind NAT.
 - `cve_scan` (interactive **menu option 8**) — CVE Vulnerability Intelligence: fingerprints the target's

@@ -26,7 +26,14 @@
   rapport. Le résultat passe de « IDOR possible » à « **IDOR confirmé** » avec un badge « vérifié ».
 - **Jamais de faux résultat.** La confirmation repose sur une vraie différence observée entre la version
   connectée et la version anonyme ; s'il n'y a pas de différence, Hades n'affirme rien.
-- **Tests.** 4 nouveaux tests, suite passée de 834 à 838, tout au vert.
+- **Une « chaîne d'attaque » résumée dans le mode `engage`.** Quand Hades passe en mode engagement
+  (le mode qui prouve concrètement l'impact des failles), il affiche maintenant un petit tableau qui
+  raconte l'attaque dans l'ordre : **reconnaissance → point d'entrée → impact**. Chaque étape vient des
+  résultats déjà trouvés (rien de nouveau n'est envoyé) et affiche la commande exacte à copier-coller
+  pour la reproduire. C'est le genre de résumé qu'un pentester colle directement dans son rapport pour
+  montrer le chemin complet de l'attaque. Un bandeau rappelle que c'est réservé aux tests autorisés.
+- **Tests.** 7 nouveaux tests au total aujourd'hui (4 pour l'IDOR, 3 pour la chaîne d'attaque), suite
+  passée de 834 à 841, tout au vert.
 
 **Les mots nouveaux**
 
@@ -34,18 +41,22 @@
   en changeant un identifiant, vous accédez aux données d'un autre utilisateur.
 - **Session** : le fait d'être « connecté » à un compte ; techniquement, un cookie que le site reconnaît.
 - **`loot/`** : le dossier où Hades range ses preuves récoltées (ignoré par Git, donc jamais publié).
+- **Chaîne d'attaque (kill-chain)** : la suite ordonnée des étapes d'une attaque, de la découverte
+  initiale jusqu'à l'impact final — une façon claire de raconter « voici comment on est entré ».
 
 **Pourquoi ça compte**
 
 Un pentester doit pouvoir dire à son client « cette faille est réelle, voici la preuve », pas seulement
-« il y a peut-être un problème ». Cette confirmation automatique sépare les vraies failles d'accès des
-simples pages publiques, et fournit la preuve prête à joindre au rapport — tout en restant un outil de
-détection par défaut.
+« il y a peut-être un problème ». La confirmation automatique des IDOR sépare les vraies failles d'accès
+des simples pages publiques, et la chaîne d'attaque raconte l'histoire complète de bout en bout — les
+deux fournissent des éléments prêts à joindre au rapport, tout en restant un outil de détection par
+défaut.
 
 **La suite**
 
-Prochaine tâche du backlog (Track 2) : regrouper les failles confirmées en une courte « chaîne
-d'attaque » lisible (reconnaissance → entrée → impact) dans le module `engage`.
+Le haut de la liste « à faire » (Track 2) est désormais vide : prochaine étape, soit un nouveau détecteur
+de faille (Track 1), soit un durcissement d'un module existant (Track 3), pour garder l'équilibre entre
+les trois axes du projet.
 
 ## 2026-12-02 (suite) — prouver une faille « à l'aveugle » en la faisant rappeler Hades, et plus de pièges à SSRF
 
