@@ -1811,6 +1811,51 @@ class TestEngage:
         assert result.raw["footholds"] == 0
         assert result.severity is Severity.INFO
 
+    # ── exploit-chain surfacing (recon → entry → impact) ──────────────────
+    def test_kill_chain_orders_entry_then_impact(self):
+        from scanner.offensive.engage import build_kill_chain, RECON, ENTRY, IMPACT
+        findings = [
+            # recon context
+            Finding(module="sensitive_files", title="robots.txt exposed", description="",
+                    severity=Severity.INFO, raw={"url": "https://t/robots.txt"}),
+            # entry vector (confirmed injection)
+            Finding(module="sqli_detect", title="SQLi in 'q'", description="", severity=Severity.HIGH,
+                    raw={"parameter": "q", "proof_url": "https://t/?q=1'"}),
+            # proven impact (engage foothold)
+            Finding(module="engage", title="RCE Confirmed", description="", severity=Severity.CRITICAL,
+                    raw={"engage_category": "rce", "exploit_cmd": 'curl -sk "https://t/?cmd=id"'}),
+            # engage status note → must NOT be a chain step
+            Finding(module="engage", title="Engagement Result", description="", severity=Severity.INFO,
+                    raw={"engage_category": "result", "footholds": 1}),
+        ]
+        chain = build_kill_chain(findings)
+        phases = [p for p, _ in chain]
+        assert phases == [RECON, ENTRY, IMPACT]          # attacker order, empty phases omitted
+        impact_steps = dict(chain)[IMPACT]
+        assert len(impact_steps) == 1 and impact_steps[0].command == 'curl -sk "https://t/?cmd=id"'
+        # the engage "result" status note is never a chain step
+        assert all("Engagement Result" not in s.title for _, steps in chain for s in steps)
+
+    def test_kill_chain_dedupes_and_uses_existing_commands(self):
+        from scanner.offensive.engage import build_kill_chain, ENTRY
+        # two findings carrying the same command collapse to one step; command comes from existing data
+        f1 = Finding(module="idor_detect", title="Confirmed IDOR", description="", severity=Severity.HIGH,
+                     verified=True, raw={"proof_url": "https://t/doc?id=6"})
+        f2 = Finding(module="idor_detect", title="Confirmed IDOR (dup)", description="",
+                     severity=Severity.HIGH, raw={"proof_url": "https://t/doc?id=6"})
+        chain = dict(build_kill_chain([f1, f2]))
+        assert ENTRY in chain and len(chain[ENTRY]) == 1
+        step = chain[ENTRY][0]
+        assert step.command == 'curl -sk "https://t/doc?id=6"'   # auto-poc from proof_url
+        assert step.verified is True
+
+    def test_render_kill_chain_noop_without_engage(self, capsys):
+        from scanner.offensive.engage import render_kill_chain
+        # No engage-module finding → the chain panel must stay silent (other profiles own their output)
+        render_kill_chain([Finding(module="sqli_detect", title="SQLi", description="",
+                                   severity=Severity.HIGH, raw={"parameter": "q"})])
+        assert capsys.readouterr().out == ""
+
 
 # ---------------------------------------------------------------------------
 # Attack-path / kill-chain tests (Axe 3)
