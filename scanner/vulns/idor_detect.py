@@ -13,6 +13,16 @@ It is **JSON/API-aware** (compares object schemas + values, not just HTML text) 
 each page's own variability** (a self-baseline "noise floor") so dynamic pages don't cause false
 positives. Read-only GETs only, volume-capped, threaded, skipped in safe mode. Each finding carries a
 clickable proof URL and a copy-paste ``curl`` PoC. Detection-only — nothing is modified.
+
+**Gated active confirmation** (``--exploit`` + a session): a default run stops at the heuristic
+"possible IDOR" above. When — and only when — the operator sets ``--exploit`` *and* a session is
+established (``--login-url``), an enumeration hit is actively confirmed by re-requesting the very same
+neighbouring object id **without** the scan session: if the anonymous client is denied (login wall /
+401 / 403 / a different page) while our authenticated session reads it, the cross-object access is
+*scoped to the session* — a genuine IDOR, not a public resource. Only then is the finding upgraded to
+``verified`` (HIGH, confidence high) and the differential (both responses) written to ``loot/`` as
+proof. A public object that anonymous clients also read is left as the unverified indicator — never
+fabricated into a confirmation. This never modifies any object; it only re-reads them.
 """
 from __future__ import annotations
 
@@ -248,6 +258,87 @@ def _ctype(resp: "httpx.Response") -> str:
 
 
 # ---------------------------------------------------------------------------
+# Gated active confirmation (--exploit + a session)
+# ---------------------------------------------------------------------------
+
+def active_idor_confirmation_enabled(engine: ScanEngine) -> bool:
+    """True iff gated active IDOR confirmation is both authorised and possible.
+
+    Requires active mode (``--exploit``) AND an established session (``authenticated``), and never
+    fires in safe mode. Without a session there is no "with vs without session" differential to
+    confirm, so the gate stays closed and the default detection behaviour is unchanged.
+    """
+    if is_safe_mode(engine):
+        return False
+    if not getattr(engine, "exploit", False):
+        return False
+    return bool(getattr(engine, "authenticated", False))
+
+
+def _confirm_cross_object(engine: ScanEngine, ref: _Ref, nv: str,
+                          authed: "httpx.Response", soft404: str, loot) -> Optional[tuple[str, str]]:
+    """Re-fetch the neighbour object id WITHOUT the scan session and confirm a session-scoped read.
+
+    *authed* is the authenticated response for the neighbour id (already a different valid object).
+    If the anonymous client is denied or served something different, the cross-object access is proven
+    to be scoped to our session — a genuine IDOR. If the anonymous client reads the same object, the
+    resource is simply public and we do NOT claim a confirmation. Returns ``(note, loot_path)`` on a
+    real confirmation, else ``None``.
+    """
+    neighbour_url = ref.build(nv)
+    try:
+        anon = engine.request_anonymous("GET", neighbour_url)
+    except Exception:  # noqa: BLE001 — a failed anon fetch simply means "no confirmation"
+        return None
+
+    anon_ok = _meaningful(anon, soft404) and not _looks_like_login(anon.text)
+    if anon_ok and _same_object(anon, authed):
+        return None                      # resource is public → not a session-scoped cross-object read
+
+    if anon is None:
+        why = "no response"
+    elif _looks_like_login(anon.text):
+        why = "login page"
+    elif anon.status_code != 200:
+        why = f"HTTP {anon.status_code}"
+    elif not _meaningful(anon, soft404):
+        why = "catch-all / empty page"
+    else:
+        why = "a different page"
+
+    note = (f"actively confirmed: neighbour object {nv} is readable with the scan session but NOT "
+            f"anonymously ({why}) — a session-scoped cross-object read")
+
+    def _dump(tag: str, resp: "httpx.Response | None") -> str:
+        if resp is None:
+            return f"--- {tag} ---\nGET {neighbour_url}\nno response\n"
+        return (f"--- {tag} ---\nGET {neighbour_url}\n"
+                f"HTTP {resp.status_code}  [{_ctype(resp)}]  {len(resp.text)} bytes\n"
+                f"{(resp.text or '')[:2000]}\n")
+
+    proof = ("=== Hades — gated active IDOR confirmation ===\n"
+             f"locus            : {ref.label}\n"
+             f"your object      : {ref.value}\n"
+             f"neighbour object : {nv}\n"
+             f"neighbour URL    : {neighbour_url}\n\n"
+             + _dump("WITH scan session (authenticated)", authed) + "\n"
+             + _dump("WITHOUT session (anonymous)", anon)
+             + "\nConclusion: the authenticated session read another object that an anonymous client "
+               "cannot — object-level authorization is missing (IDOR / BOLA, CWE-639 / CWE-284).\n")
+
+    loot_path = ""
+    if loot is not None:
+        try:
+            from scanner.db.db_security import _save_evidence   # local import avoids an import cycle
+            host = urlparse(neighbour_url).hostname or "target"
+            loot_path = _save_evidence(loot, f"idor_{host}_{ref.value}_to_{nv}.txt", proof)
+        except Exception as exc:  # noqa: BLE001 — loot is best-effort, never fatal to the finding
+            logger.debug(f"idor_detect: could not write loot: {exc}")
+
+    return note, loot_path
+
+
+# ---------------------------------------------------------------------------
 # The two checks
 # ---------------------------------------------------------------------------
 
@@ -285,12 +376,18 @@ def _check_missing_authz(engine: ScanEngine, ref: _Ref, base: "httpx.Response", 
     )
 
 
-def _check_enumeration(engine: ScanEngine, ref: _Ref, base: "httpx.Response", soft404: str):
-    """Tampering an integer id returns a different but valid object (IDOR)."""
+def _check_enumeration(engine: ScanEngine, ref: _Ref, base: "httpx.Response", soft404: str, loot=None):
+    """Tampering an integer id returns a different but valid object (IDOR).
+
+    By default this is a heuristic "possible IDOR" indicator. With ``--exploit`` + a session it is
+    actively confirmed by re-reading the neighbour object anonymously (see ``_confirm_cross_object``);
+    a real session-scoped read upgrades the finding to ``verified`` and writes proof to ``loot/``.
+    """
     if not ref.is_int:
         return None
     base_login = _looks_like_login(base.text)
     noise = _self_noise(engine, ref, base)
+    gated = active_idor_confirmation_enabled(engine)
     for nv in _int_neighbours(ref.value):
         resp = get(engine, ref.build(nv))
         if not _meaningful(resp, soft404):
@@ -301,26 +398,55 @@ def _check_enumeration(engine: ScanEngine, ref: _Ref, base: "httpx.Response", so
             is_json = _json_body(resp) is not None
             how = ("a different JSON object (same schema, different values)" if is_json
                    else "a different object in the same page template")
+
+            # Gated active confirmation: only an authorised run with a session attempts it.
+            verified, verification, loot_path = False, "", ""
+            if gated:
+                confirmed = _confirm_cross_object(engine, ref, nv, resp, soft404, loot)
+                if confirmed:
+                    verified = True
+                    verification, loot_path = confirmed
+
+            title = (f"Confirmed IDOR — {ref.label} exposes other objects (id {ref.value} → {nv})"
+                     if verified
+                     else f"Possible IDOR — {ref.label} exposes other objects (id {ref.value} → {nv})")
+            description = (
+                f"Changing the id from {ref.value} to {nv} returns {how}; "
+                + ("the scan session read it while an anonymous client could not — object-level "
+                   "authorization is missing (confirmed cross-object read)."
+                   if verified
+                   else "the app may lack an ownership check. Verify the two objects belong to "
+                        "different users."))
+
+            evidence = [
+                f"id {ref.value} → {nv}: 200 OK [{_ctype(resp)}] — a distinct valid object",
+                ("JSON schema matches, values differ" if is_json
+                 else f"page self-variation (noise) baseline {noise:.2f}"),
+            ]
+            if verified:
+                evidence.append("anonymous re-request of the SAME neighbour object was denied/"
+                                "different — the cross-object read is scoped to the scan session")
+
+            raw = {"url": ref.build(nv), "proof_url": ref.build(nv), "param": ref.label,
+                   "confidence": "high" if verified else "medium",
+                   "evidence": evidence,
+                   "exploitation": [
+                       {"step": 1, "description": f"Confirm the cross-object read (you are {ref.value}, this is {nv}).",
+                        "command": f'curl -sk "{ref.build(nv)}"'},
+                       {"step": 2, "description": f"Harvest the full range by fuzzing the {ref.label} value.",
+                        "command": f'ffuf -w <(seq 1 1000) -u "{ref.build(nv)}"   # replace the id with FUZZ'}]}
+            if verified:
+                raw["verified"] = True
+                raw["verification"] = verification
+                raw["active_confirmed"] = True
+                if loot_path:
+                    raw["loot"] = loot_path
+
             return Finding(
-                module=MODULE,
-                title=f"Possible IDOR — {ref.label} exposes other objects (id {ref.value} → {nv})",
-                description=(f"Changing the id from {ref.value} to {nv} returns {how}; the app may "
-                            f"lack an ownership check. Verify the two objects belong to different users."),
-                severity=Severity.HIGH,
+                module=MODULE, title=title, description=description, severity=Severity.HIGH,
                 recommendation=_RECOMMENDATION,
                 poc=f'curl -sk "{ref.build(nv)}"   # object {nv} (you are {ref.value})',
-                raw={"url": ref.build(nv), "proof_url": ref.build(nv), "param": ref.label,
-                     "confidence": "medium",
-                     "evidence": [
-                         f"id {ref.value} → {nv}: 200 OK [{_ctype(resp)}] — a distinct valid object",
-                         ("JSON schema matches, values differ" if is_json
-                          else f"page self-variation (noise) baseline {noise:.2f}"),
-                     ],
-                     "exploitation": [
-                         {"step": 1, "description": f"Confirm the cross-object read (you are {ref.value}, this is {nv}).",
-                          "command": f'curl -sk "{ref.build(nv)}"'},
-                         {"step": 2, "description": f"Harvest the full range by fuzzing the {ref.label} value.",
-                          "command": f'ffuf -w <(seq 1 1000) -u "{ref.build(nv)}"   # replace the id with FUZZ'}]},
+                verified=verified, verification=verification, raw=raw,
             )
     return None
 
@@ -341,11 +467,12 @@ def _self_noise(engine: ScanEngine, ref: _Ref, base: "httpx.Response") -> float:
         return 1.0
 
 
-def _check_locus(engine: ScanEngine, ref: _Ref, soft404: str) -> Optional[Finding]:
+def _check_locus(engine: ScanEngine, ref: _Ref, soft404: str, loot=None) -> Optional[Finding]:
     base = get(engine, ref.base_url)
     if not _meaningful(base, soft404):
         return None
-    return _check_missing_authz(engine, ref, base, soft404) or _check_enumeration(engine, ref, base, soft404)
+    return (_check_missing_authz(engine, ref, base, soft404)
+            or _check_enumeration(engine, ref, base, soft404, loot))
 
 
 # ---------------------------------------------------------------------------
@@ -374,11 +501,21 @@ def run(engine: ScanEngine) -> list[Finding]:
         except Exception:  # noqa: BLE001
             pass
 
+    # Gated active confirmation writes proof to loot/<host>_<ts>/ — created once per run, only when
+    # authorised. A default (detection-only) run never creates it.
+    loot = None
+    if active_idor_confirmation_enabled(engine):
+        try:
+            from scanner.db.db_security import _loot_dir       # local import avoids an import cycle
+            loot = _loot_dir(engine)
+        except Exception as exc:  # noqa: BLE001 — loot is best-effort, never fatal
+            logger.debug(f"idor_detect: could not create loot dir: {exc}")
+
     findings: list[Finding] = []
     seen_titles: set[str] = set()
     workers = max(1, min(getattr(engine, "threads", 4) or 4, len(refs), _MAX_WORKERS))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(_check_locus, engine, ref, soft404) for ref in refs]
+        futures = [pool.submit(_check_locus, engine, ref, soft404, loot) for ref in refs]
         for fut in as_completed(futures):
             try:
                 finding = fut.result()
