@@ -1076,6 +1076,27 @@ class TestSSIDetect:
         assert f.raw["vector"] == "echo DATE_GMT"
         assert "nuclei" in f.redteam_tools
 
+    def test_date_local_only_server_detected(self, base_url):
+        """A server that leaves DATE_GMT empty but evaluates DATE_LOCAL must still be caught."""
+        from urllib.parse import unquote
+        from scanner.vulns.ssi_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                val = unquote(parse_qs(urlparse(str(req.url)).query).get("p", [""])[0])
+                if '<!--#echo var="DATE_LOCAL"' in val:
+                    out = "Thursday, 03-Dec-2026 09:30:00 EST"
+                elif '<!--#echo var="DATE_GMT"' in val:
+                    out = ""                                  # GMT not populated → empty, no token
+                else:
+                    out = val
+                return httpx.Response(200, text=f"<html>On: {out}</html>",
+                                      headers={"content-type": "text/html"})
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/p?p=1")
+        high = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert high and high[0].raw["vector"] == "echo DATE_LOCAL"
+
     def test_printenv_directive_evaluated(self, base_url):
         from scanner.vulns.ssi_detect import run
         eng = _inj_engine(base_url, self._server("env"), f"{base_url}/p?p=1")

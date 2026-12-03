@@ -62,9 +62,12 @@ def _env_proof(text: str) -> str | None:
 
 
 # (label, payload, verifier) — the verifier returns a proof string when the directive was evaluated.
+# Two date variables are tried because a server may populate only one of them (DATE_GMT vs the
+# locale-dependent DATE_LOCAL); both render the same distinctive DD-Mon-YYYY token, baseline-guarded.
 _PROBES = [
-    ("echo DATE_GMT", '<!--#echo var="DATE_GMT" -->', _date_proof),
-    ("printenv",      "<!--#printenv -->",             _env_proof),
+    ("echo DATE_GMT",   '<!--#echo var="DATE_GMT" -->',   _date_proof),
+    ("echo DATE_LOCAL", '<!--#echo var="DATE_LOCAL" -->', _date_proof),
+    ("printenv",        "<!--#printenv -->",              _env_proof),
 ]
 
 
