@@ -7177,6 +7177,112 @@ class TestIdorDetect:
         assert findings and "id=6" in findings[0].raw["proof_url"]
         eng.close()
 
+    # ── gated active cross-object confirmation (--exploit + a session) ────
+    def _auth_eng(self, responses, anon_responses, *, exploit=True, **kw):
+        kw.setdefault("rate_delay", 0)
+        eng = ScanEngine("https://example.com", **kw)
+        eng._client = httpx.Client(transport=MockTransport(responses), follow_redirects=True, verify=False)
+        eng._anon_client = httpx.Client(transport=MockTransport(anon_responses),
+                                        follow_redirects=True, verify=False)
+        eng.authenticated = True
+        eng.exploit = exploit
+        return eng
+
+    _LOGIN = ('<html><body>Please sign in'
+              '<form><input type="password" name="pw"></form></body></html>')
+
+    def test_active_confirmation_verifies_session_scoped_idor(self):
+        from scanner.vulns import idor_detect
+        # id 5 → 6 is a different object WITH the session; anonymously id 6 is denied (login wall)
+        # ⇒ the cross-object read is scoped to the session ⇒ confirmed, verified, looted.
+        eng = self._auth_eng(
+            responses={
+                "https://example.com/account?id=5": httpx.Response(200, html=self._record("Alice Anderson 5")),
+                "https://example.com/account?id=6": httpx.Response(200, html=self._record("Robert Brown 6")),
+            },
+            anon_responses={
+                "https://example.com/account?id=6": httpx.Response(403, html=self._LOGIN),
+            },
+        )
+        self._crawl(eng, ["https://example.com/account?id=5"])
+        findings = idor_detect.run(eng)
+        idor = [f for f in findings if "IDOR" in f.title]
+        assert idor, "expected an IDOR enumeration finding"
+        f = idor[0]
+        assert f.verified is True and f.raw["confidence"] == "high"
+        assert f.title.startswith("Confirmed IDOR")
+        assert "session" in f.verification.lower()
+        assert f.raw.get("active_confirmed") is True
+        # proof written to loot/ and carries both the authenticated and the anonymous response
+        loot_path = f.raw.get("loot")
+        assert loot_path and os.path.exists(loot_path)
+        proof = open(loot_path, encoding="utf-8").read()
+        assert "WITH scan session" in proof and "WITHOUT session" in proof and "Robert Brown" in proof
+        eng.close()
+
+    def test_active_confirmation_skips_public_resource(self):
+        from scanner.vulns import idor_detect
+        # Anonymous client ALSO reads id 6 (same object) ⇒ the resource is simply public, not a
+        # session-scoped cross-object read ⇒ left as the UNVERIFIED indicator, not a confirmation.
+        robert = self._record("Robert Brown 6")
+        eng = self._auth_eng(
+            responses={
+                "https://example.com/account?id=5": httpx.Response(200, html=self._record("Alice Anderson 5")),
+                "https://example.com/account?id=6": httpx.Response(200, html=robert),
+            },
+            anon_responses={
+                "https://example.com/account?id=6": httpx.Response(200, html=robert),
+            },
+        )
+        self._crawl(eng, ["https://example.com/account?id=5"])
+        findings = idor_detect.run(eng)
+        idor = [f for f in findings if "IDOR" in f.title]
+        assert idor, "the heuristic enumeration finding must still be reported"
+        f = idor[0]
+        assert f.verified is False and f.raw["confidence"] == "medium"
+        assert f.title.startswith("Possible IDOR")
+        assert "loot" not in f.raw
+        eng.close()
+
+    def test_active_confirmation_gated_off_without_exploit(self):
+        from scanner.vulns import idor_detect
+        # A session is established but --exploit is NOT set ⇒ no active confirmation, no loot.
+        eng = self._auth_eng(
+            responses={
+                "https://example.com/account?id=5": httpx.Response(200, html=self._record("Alice Anderson 5")),
+                "https://example.com/account?id=6": httpx.Response(200, html=self._record("Robert Brown 6")),
+            },
+            anon_responses={
+                "https://example.com/account?id=6": httpx.Response(403, html=self._LOGIN),
+            },
+            exploit=False,
+        )
+        self._crawl(eng, ["https://example.com/account?id=5"])
+        findings = idor_detect.run(eng)
+        idor = [f for f in findings if "IDOR" in f.title]
+        assert idor and idor[0].verified is False
+        assert idor[0].title.startswith("Possible IDOR") and "loot" not in idor[0].raw
+        eng.close()
+
+    def test_active_confirmation_gate(self):
+        import config
+        from scanner.vulns import idor_detect
+        eng = ScanEngine("https://example.com", rate_delay=0)
+        eng.authenticated = True
+        eng.exploit = True
+        assert idor_detect.active_idor_confirmation_enabled(eng) is True
+        eng.exploit = False
+        assert idor_detect.active_idor_confirmation_enabled(eng) is False     # needs --exploit
+        eng.exploit = True
+        eng.authenticated = False
+        assert idor_detect.active_idor_confirmation_enabled(eng) is False     # needs a session
+        eng.close()
+        safe = ScanEngine("https://example.com", rate_delay=config.SAFE_MODE_RATE_DELAY)
+        safe.authenticated = True
+        safe.exploit = True
+        assert idor_detect.active_idor_confirmation_enabled(safe) is False    # safe mode closes it
+        safe.close()
+
     def test_menu_option_11_maps_to_auth_idor(self):
         import main
         from unittest.mock import patch
