@@ -40,8 +40,8 @@
   regarde si le serveur l'a vraiment *exécutée* (la date apparaît, la commande brute a disparu). Il
   n'envoie jamais les commandes dangereuses. Avec une garde anti-fausse-alerte : si la page affichait
   déjà une date de toute façon, il ne crie pas au loup.
-- **Tests.** 13 nouveaux tests au total aujourd'hui (4 IDOR, 3 chaîne d'attaque, 6 injection SSI),
-  suite passée de 834 à 847, tout au vert.
+- **Tests.** 14 nouveaux tests au total aujourd'hui (4 IDOR, 3 chaîne d'attaque, 7 injection SSI),
+  suite passée de 834 à 848, tout au vert.
 
 **Les mots nouveaux**
 

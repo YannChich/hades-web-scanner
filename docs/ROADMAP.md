@@ -174,14 +174,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 - 2026-12-03 (later) — **Track-1: Server-Side Includes (SSI) injection detector
   (`scanner/vulns/ssi_detect.py`, CWE-97 / A03, WSTG-INPV-08) — force de proposition, an unlisted gap.
-  Suite 841 → 847 green.** Smuggles two *benign, read-only* SSI directives through each injectable
+  Suite 841 → 848 green.** Smuggles benign, read-only SSI directives through each injectable
   input — `<!--#echo var="DATE_GMT" -->` and `<!--#printenv -->` — and confirms **by evaluation**: a
   finding is raised only when (1) the directive's distinctive output appears (a `DD-Mon-YYYY` token /
   ≥2 CGI env-var assignments), (2) the literal directive is **consumed** (not echoed, so a reflecting
   page never false-positives) and (3) a benign-value baseline for the same input lacked the signature
   (so a page naturally showing a date / env info can't trigger it). Never injects the dangerous
   `#exec` / `#include` directives — detection-only, HIGH + verified. Wired into the full profile,
-  taxonomy and nuclei map. 6 tests.
+  taxonomy and nuclei map. Also probes `DATE_LOCAL` for servers that populate only the local date.
+  7 tests.
 
 - 2026-12-03 (later) — **Track-2: exploit-chain surfacing in `engage`. Suite 838 → 841 green.** The
   engagement now prints a short, ordered kill-chain — **reconnaissance → initial access/entry →
