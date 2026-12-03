@@ -163,6 +163,10 @@ evidence**, and every piece of evidence comes with the next move.
   CVE mapping via the NVD, and a default-credentials advisory.
 - **IDOR / BOLA** (broken access control): tampers object-reference ids in URL params and path segments
   to surface other users' objects, and — when scanning with a session — flags objects served without it.
+  With `--exploit` + a session it *actively confirms* a cross-object read: it re-requests the neighbour
+  object **without** the session, and when that is denied (login wall / 401 / 403 / a different page)
+  while the session reads it, the finding is upgraded to **verified** and the request/response
+  differential is written to `loot/` as proof. A publicly-readable object stays an unverified indicator.
 - **Authenticated scanning**: log in once (`--login-url` / `--login-data`, CSRF tokens auto-replayed) and
   the shared crawler *and every active module* test the logged-in surface, not just the anonymous one.
 
@@ -462,6 +466,12 @@ python hades.py --url https://example.com \
 
 # Through a proxy, with a session cookie
 python hades.py --url https://example.com --proxy http://127.0.0.1:8080 --cookies "session=abc123"
+
+# Authenticated + active IDOR confirmation (authorised targets only): proven cross-object reads are
+# upgraded to "verified" and the differential written to loot/
+python hades.py --url https://example.com \
+  --login-url https://example.com/login --login-data "username=admin&password=secret" \
+  --login-check "Logout" --exploit
 ```
 
 <details>

@@ -86,7 +86,7 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [x] **OOB confirmation for SSRF & XXE**: when `--exploit` + an OOB host are set, send a callback
   payload through the existing `scanner/oob/` listener and mark the finding `verified` only on a real
   interaction. Detection stays in-band by default; this just upgrades confidence to proof.
-- [ ] **Gated active IDOR confirmation**: with `--exploit`, re-request a neighbouring object id with
+- [x] **Gated active IDOR confirmation**: with `--exploit`, re-request a neighbouring object id with
   and without the session and confirm cross-object access by response diffing; write proof to `loot/`.
   Default run stays detection-only (current behaviour).
 - [ ] **Exploit-chain surfacing in `engage`**: group confirmed findings into a short, ordered
@@ -171,6 +171,20 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-03 — **Track-2: gated active IDOR confirmation (`--exploit` + a session). Suite 834 → 838
+  green.** A default run still stops at the heuristic "possible IDOR" indicator. When `--exploit` and
+  an established session are both present (and never in safe mode), an enumeration hit is actively
+  confirmed: `idor_detect` re-requests the very same neighbour object id **without** the scan session
+  (`request_anonymous`) and, when the anonymous client is denied or served something different (login
+  wall / 401 / 403 / catch-all) while the session reads it, upgrades the finding to **verified** (HIGH,
+  confidence high, `active_confirmed`) with a "Confirmed IDOR" title and writes the full request/
+  response differential to `loot/<host>_<ts>/idor_<host>_<a>_to_<b>.txt`. A publicly-readable object
+  (anonymous reads the same object) is deliberately left as the unverified indicator — never fabricated
+  into a confirmation. Detection-only by default; this re-reads objects, never modifies them. Reuses
+  the existing `loot/` + `_save_evidence` convention and the `request_anonymous` channel already used
+  by the BOLA check. 4 tests (confirmed/verified+loot, public-not-upgraded, gate-off-without-exploit,
+  gate matrix across exploit/session/safe-mode).
 
 - 2026-12-02 (later) — **Track-1: prototype-pollution indicator module** (`scanner/web/proto_pollution.py`,
   CWE-1321 / A03). Injects a benign nested key via `?__proto__[marker]=value` and the

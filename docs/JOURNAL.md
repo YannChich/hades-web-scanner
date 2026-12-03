@@ -4,6 +4,49 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-03 — prouver qu'une faille d'accès (IDOR) est réelle, pas juste une page publique
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Une confirmation « active » des failles d'accès IDOR, bien encadrée.** Hades sait déjà repérer un
+  soupçon d'IDOR : en changeant un numéro d'objet dans l'URL (par ex. `id=5` → `id=6`), il récupère
+  l'objet de quelqu'un d'autre. Mais un soupçon n'est pas une preuve : peut-être que cet objet est
+  simplement *public* et visible par tout le monde. La nouveauté tranche la question automatiquement.
+- **Comment Hades tranche.** Il redemande le même objet du voisin **une deuxième fois, mais sans être
+  connecté** (comme un visiteur anonyme). Deux cas : si l'anonyme est refusé (page de connexion, erreur
+  401/403…) alors que ma session connectée, elle, voit l'objet → c'est une **vraie faille confirmée** :
+  l'appli protège l'objet en général, mais laisse ma session lire celui d'un autre. Si au contraire
+  l'anonyme voit aussi l'objet → c'est juste une page publique, et Hades ne crie pas « confirmé ».
+- **Désactivé par défaut, et seulement avec un compte.** Ça ne se déclenche QUE si on met `--exploit`
+  (j'autorise les tests actifs) ET qu'on s'est connecté à un compte sur le site. Sans ces deux conditions
+  (et jamais en « mode sûr »), Hades se contente de signaler le soupçon, comme avant. Il ne fait que
+  *relire* des objets, il n'en modifie jamais aucun.
+- **Une preuve enregistrée.** Quand c'est confirmé, Hades écrit un fichier dans le dossier `loot/` avec
+  les deux réponses côte à côte (connecté vs anonyme), pour qu'on puisse montrer la preuve dans un
+  rapport. Le résultat passe de « IDOR possible » à « **IDOR confirmé** » avec un badge « vérifié ».
+- **Jamais de faux résultat.** La confirmation repose sur une vraie différence observée entre la version
+  connectée et la version anonyme ; s'il n'y a pas de différence, Hades n'affirme rien.
+- **Tests.** 4 nouveaux tests, suite passée de 834 à 838, tout au vert.
+
+**Les mots nouveaux**
+
+- **IDOR / BOLA** : une faille où l'appli ne vérifie pas que l'objet demandé vous appartient vraiment —
+  en changeant un identifiant, vous accédez aux données d'un autre utilisateur.
+- **Session** : le fait d'être « connecté » à un compte ; techniquement, un cookie que le site reconnaît.
+- **`loot/`** : le dossier où Hades range ses preuves récoltées (ignoré par Git, donc jamais publié).
+
+**Pourquoi ça compte**
+
+Un pentester doit pouvoir dire à son client « cette faille est réelle, voici la preuve », pas seulement
+« il y a peut-être un problème ». Cette confirmation automatique sépare les vraies failles d'accès des
+simples pages publiques, et fournit la preuve prête à joindre au rapport — tout en restant un outil de
+détection par défaut.
+
+**La suite**
+
+Prochaine tâche du backlog (Track 2) : regrouper les failles confirmées en une courte « chaîne
+d'attaque » lisible (reconnaissance → entrée → impact) dans le module `engage`.
+
 ## 2026-12-02 (suite) — prouver une faille « à l'aveugle » en la faisant rappeler Hades, et plus de pièges à SSRF
 
 **Ce que j'ai ajouté aujourd'hui**
