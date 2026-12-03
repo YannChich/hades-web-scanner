@@ -4,7 +4,7 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
-## 2026-12-03 — prouver qu'une faille d'accès (IDOR) est réelle, pas juste une page publique
+## 2026-12-03 — prouver qu'une faille d'accès est réelle, raconter l'attaque, et un nouveau détecteur (SSI)
 
 **Ce que j'ai ajouté aujourd'hui**
 
@@ -32,8 +32,16 @@
   résultats déjà trouvés (rien de nouveau n'est envoyé) et affiche la commande exacte à copier-coller
   pour la reproduire. C'est le genre de résumé qu'un pentester colle directement dans son rapport pour
   montrer le chemin complet de l'attaque. Un bandeau rappelle que c'est réservé aux tests autorisés.
-- **Tests.** 7 nouveaux tests au total aujourd'hui (4 pour l'IDOR, 3 pour la chaîne d'attaque), suite
-  passée de 834 à 841, tout au vert.
+- **Nouveau détecteur : « injection SSI » (Server-Side Includes).** Certains serveurs lisent des
+  commandes spéciales cachées dans les pages (`<!--#… -->`) avant de les envoyer. Si l'appli recopie ce
+  que tape l'utilisateur dans une telle page, un attaquant peut glisser sa propre commande — et dans le
+  pire des cas lire des fichiers du serveur ou exécuter du code. Hades teste ça **sans danger** : il
+  envoie une commande inoffensive (afficher la date du serveur, ou lister des variables techniques) et
+  regarde si le serveur l'a vraiment *exécutée* (la date apparaît, la commande brute a disparu). Il
+  n'envoie jamais les commandes dangereuses. Avec une garde anti-fausse-alerte : si la page affichait
+  déjà une date de toute façon, il ne crie pas au loup.
+- **Tests.** 13 nouveaux tests au total aujourd'hui (4 IDOR, 3 chaîne d'attaque, 6 injection SSI),
+  suite passée de 834 à 847, tout au vert.
 
 **Les mots nouveaux**
 
@@ -43,6 +51,8 @@
 - **`loot/`** : le dossier où Hades range ses preuves récoltées (ignoré par Git, donc jamais publié).
 - **Chaîne d'attaque (kill-chain)** : la suite ordonnée des étapes d'une attaque, de la découverte
   initiale jusqu'à l'impact final — une façon claire de raconter « voici comment on est entré ».
+- **SSI (Server-Side Includes)** : une vieille fonctionnalité des serveurs web qui exécute des petites
+  commandes cachées dans les pages ; détournée, elle peut servir à lire des fichiers ou lancer du code.
 
 **Pourquoi ça compte**
 

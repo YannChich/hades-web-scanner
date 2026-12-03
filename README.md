@@ -575,11 +575,12 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 </details>
 
 <details>
-<summary><b>Vulnerability Detection (19)</b></summary>
+<summary><b>Vulnerability Detection (20)</b></summary>
 
 `sqli_detect` &middot; `nosqli_detect` &middot; `xss_detect` &middot; `command_injection` &middot;
 `ssti_detect` &middot; `lfi_detect` &middot; `open_redirect` &middot;
-`crlf_detect` (CRLF injection / HTTP response-splitting) &middot; `ssrf_detect` &middot;
+`crlf_detect` (CRLF injection / HTTP response-splitting) &middot;
+`ssi_detect` (Server-Side Includes injection &mdash; CWE-97) &middot; `ssrf_detect` &middot;
 `xxe_detect` &middot; `deser_detect` (insecure-deserialization indicators) &middot; `jwt_attacks`
 &middot; `auth_bypass` &middot; `idor_detect` (IDOR / BOLA &mdash; access control) &middot;
 `bruteforce` (opt-in) &middot; `cve_mapping` &middot;
