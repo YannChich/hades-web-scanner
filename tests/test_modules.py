@@ -1040,6 +1040,77 @@ class TestSSRFAccuracy:
         assert res is not None and res.raw["engage_category"] == "ssrf_read"
 
 
+class TestSSIDetect:
+    """ssi_detect — Server-Side Includes injection (CWE-97), proof-by-evaluation."""
+
+    @staticmethod
+    def _server(mode="date", benign_date=False):
+        """A server that is SSI-vulnerable for one directive family (*mode*). `benign_date=True`
+        simulates a dynamic page that already shows a DD-Mon-YYYY date for ANY value."""
+        from urllib.parse import unquote
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                val = unquote(parse_qs(urlparse(str(req.url)).query).get("p", [""])[0])
+                body = "<html><body>Results for: "
+                if benign_date:
+                    body += "cached 01-Jan-2026 — "
+                if '<!--#echo var="DATE_GMT"' in val:
+                    body += "Thursday, 03-Dec-2026 14:30:00 GMT" if mode == "date" else val
+                elif "<!--#printenv" in val:
+                    body += ("SERVER_SOFTWARE=Apache/2.4.52\nDOCUMENT_ROOT=/var/www/html\n"
+                             "SERVER_PROTOCOL=HTTP/1.1" if mode == "env" else val)
+                else:
+                    body += val
+                return httpx.Response(200, text=body + "</body></html>",
+                                      headers={"content-type": "text/html"})
+        return _T()
+
+    def test_date_directive_evaluated_is_high_verified(self, base_url):
+        from scanner.vulns.ssi_detect import run
+        eng = _inj_engine(base_url, self._server("date"), f"{base_url}/p?p=1")
+        high = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert high, "an evaluated SSI date directive must be flagged HIGH"
+        f = high[0]
+        assert f.verified is True and f.cwe == "CWE-97"
+        assert f.raw["vector"] == "echo DATE_GMT"
+        assert "nuclei" in f.redteam_tools
+
+    def test_printenv_directive_evaluated(self, base_url):
+        from scanner.vulns.ssi_detect import run
+        eng = _inj_engine(base_url, self._server("env"), f"{base_url}/p?p=1")
+        high = [f for f in run(eng) if f.severity == Severity.HIGH]
+        assert high and high[0].raw["vector"] == "printenv"
+        assert "CGI environment" in high[0].raw["verification"]
+
+    def test_literal_reflection_not_flagged(self, base_url):
+        """A server that echoes the directive verbatim (never evaluates it) must NOT false-positive."""
+        from scanner.vulns.ssi_detect import run
+        eng = _inj_engine(base_url, self._server("none"), f"{base_url}/p?p=1")
+        findings = run(eng)
+        assert not [f for f in findings if f.severity == Severity.HIGH]
+        assert any("None Detected" in f.title for f in findings)
+
+    def test_baseline_date_suppresses_fp(self, base_url):
+        """A dynamic page already showing a date for any value must not be mistaken for SSI."""
+        from scanner.vulns.ssi_detect import run
+        eng = _inj_engine(base_url, self._server("date", benign_date=True), f"{base_url}/p?p=1")
+        assert not [f for f in run(eng) if f.severity == Severity.HIGH]
+
+    def test_safe_mode_skips(self, base_url):
+        import config
+        from scanner.vulns.ssi_detect import run
+        eng = _inj_engine(base_url, self._server("date"), f"{base_url}/p?p=1")
+        eng._rate_limiter._delay = config.SAFE_MODE_RATE_DELAY
+        findings = run(eng)
+        assert findings and findings[0].severity == Severity.INFO and "Safe Mode" in findings[0].title
+
+    def test_wired_into_profile_and_taxonomy(self):
+        import config
+        assert "scanner.vulns.ssi_detect" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["ssi_detect"]["cwe"] == "CWE-97"
+
+
 class TestSSRFOutOfBand:
     """ssrf_detect's gated (--exploit + --oob-host) out-of-band confirmation pass."""
 
