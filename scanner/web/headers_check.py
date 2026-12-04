@@ -63,6 +63,59 @@ def _parse_csp(value: str) -> dict[str, list[str]]:
     return directives
 
 
+# Hosts that are widely known to serve JSONP endpoints or a copy of AngularJS — allowlisting any of
+# them in script-src lets an attacker run arbitrary script *within* an otherwise strict-looking policy
+# (the classic Google "CSP Evaluator" bypass). The policy can forbid 'unsafe-inline' and still be
+# trivially defeated. Matched by host suffix so a subdomain (ajax.googleapis.com) and a wildcard
+# (*.googleapis.com) both trigger. Kept to a focused, well-established set to stay low false-positive.
+_CSP_BYPASSABLE_HOSTS: tuple[str, ...] = (
+    "ajax.googleapis.com", "www.google.com", "www.googleapis.com", "apis.google.com",
+    "accounts.google.com", "gstatic.com", "googletagmanager.com",      # JSONP / Angular on Google CDNs
+    "cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com",           # host every AngularJS version
+    "ajax.aspnetcdn.com", "ajax.microsoft.com",                        # Microsoft AJAX CDN (JSONP)
+    "maxcdn.bootstrapcdn.com", "stackpath.bootstrapcdn.com",
+    "yandex.st", "api.vk.com",                                         # known JSONP endpoints
+)
+
+
+def _csp_host_of(source: str) -> str | None:
+    """Normalise a CSP source expression to a bare host, or None if it is a keyword/scheme/non-host.
+
+    ``'self'`` / ``'nonce-…'`` / ``https:`` / ``data:`` / ``*`` all return None; a real host source
+    (``https://ajax.googleapis.com/x``, ``*.googleapis.com``, ``cdn.jsdelivr.net:443``) returns its
+    lowercased host with any scheme, path, port and leading wildcard label stripped.
+    """
+    s = source.strip().lower()
+    if not s or s.startswith("'") or s == "*":
+        return None
+    if "://" in s:                       # https://host/path → host/path
+        s = s.split("://", 1)[1]
+    elif s.startswith("//"):             # scheme-relative //host
+        s = s[2:]
+    elif s.endswith(":") and "/" not in s and "." not in s:
+        return None                      # bare scheme source such as https: / data: / blob:
+    s = s.split("/", 1)[0]               # drop any path
+    if s.startswith("*."):               # *.googleapis.com → compare on the parent domain
+        s = s[2:]
+    s = s.split(":", 1)[0]               # drop a :port
+    return s or None
+
+
+def _csp_bypassable_sources(script_src: list[str]) -> list[str]:
+    """Return the allowlisted host sources that are known-bypassable (JSONP / AngularJS hosts)."""
+    hits: list[str] = []
+    for src in script_src:
+        host = _csp_host_of(src)
+        if not host:
+            continue
+        # Match the exact host, a subdomain of a bypassable host, or a wildcard (*.googleapis.com →
+        # host 'googleapis.com') that *covers* a bypassable subdomain such as ajax.googleapis.com.
+        if any(host == b or host.endswith("." + b) or b.endswith("." + host)
+               for b in _CSP_BYPASSABLE_HOSTS):
+            hits.append(src)
+    return hits
+
+
 def _check_csp(value: str) -> list[Finding]:
     findings = [_present("Content-Security-Policy", "content-security-policy", value)]
     d = _parse_csp(value)
@@ -94,6 +147,18 @@ def _check_csp(value: str) -> list[Finding]:
     if "data:" in script_src:
         add(Severity.MEDIUM, "script-src allows data: URIs",
             "Remove data: from script-src — it enables trivial XSS payloads.")
+    # Allowlist-bypass: a policy can forbid 'unsafe-inline' and still be trivially defeated if it
+    # allowlists a host that serves JSONP or AngularJS. 'strict-dynamic' tells modern browsers to
+    # ignore the host allowlist entirely, so the bypass no longer applies — don't flag it then.
+    if "'strict-dynamic'" not in script_src:
+        bypassable = _csp_bypassable_sources(script_src)
+        if bypassable:
+            shown = ", ".join(bypassable[:4]) + ("…" if len(bypassable) > 4 else "")
+            add(Severity.MEDIUM, "script-src allowlists a JSONP/AngularJS-capable host",
+                f"The script-src allowlist includes bypassable source(s) ({shown}): these origins host "
+                "JSONP endpoints or a copy of AngularJS, so an attacker can execute arbitrary script "
+                "even though 'unsafe-inline' is absent. Drop them and switch to a nonce/hash with "
+                "'strict-dynamic', which ignores the host allowlist in modern browsers.")
     style_src = d.get("style-src", d.get("default-src", []))
     if "'unsafe-inline'" in style_src:
         add(Severity.LOW, "style-src allows 'unsafe-inline'",

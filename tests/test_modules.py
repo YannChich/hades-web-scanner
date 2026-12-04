@@ -2079,6 +2079,51 @@ class TestHeadersCheck:
         titles = " ".join(f.title.lower() for f in run(eng))
         assert "object-src" in titles and "base-uri" in titles and "frame-ancestors" in titles
 
+    def test_csp_jsonp_allowlist_is_bypassable(self):
+        """A strict-looking CSP that allowlists a JSONP/AngularJS host is flagged bypassable."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = ("default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+               "script-src 'self' https://ajax.googleapis.com/ajax/libs/angularjs/1.6.0/angular.min.js")
+        titles = " ".join(f.title.lower() for f in _check_csp(csp))
+        assert "jsonp" in titles or "angularjs-capable" in titles, (
+            "Expected a bypassable-allowlist finding for an AngularJS CDN in script-src")
+
+    def test_csp_wildcard_cdn_subdomain_is_bypassable(self):
+        """A *.googleapis.com wildcard covers the bypassable ajax.googleapis.com host → flagged."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = "default-src 'self'; script-src 'self' *.googleapis.com"
+        assert any("allowlists a jsonp" in f.title.lower() for f in _check_csp(csp))
+
+    def test_csp_strict_dynamic_suppresses_allowlist_bypass(self):
+        """'strict-dynamic' makes browsers ignore the host allowlist → no bypass finding."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = ("script-src 'nonce-abc' 'strict-dynamic' https://cdnjs.cloudflare.com; "
+               "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        assert not any("jsonp" in f.title.lower() for f in _check_csp(csp))
+
+    def test_csp_trusted_cdn_not_bypassable(self):
+        """A self-hosted allowlist with no JSONP/Angular host must not raise the bypass finding."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = ("default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+               "script-src 'self' https://assets.example.com")
+        assert not any("jsonp" in f.title.lower() for f in _check_csp(csp))
+
+    def test_csp_host_of_normalisation(self):
+        """_csp_host_of strips scheme/path/port/wildcard and rejects keywords/scheme sources."""
+        from scanner.web.headers_check import _csp_host_of
+
+        assert _csp_host_of("https://ajax.googleapis.com/x/y") == "ajax.googleapis.com"
+        assert _csp_host_of("*.googleapis.com") == "googleapis.com"
+        assert _csp_host_of("cdn.jsdelivr.net:443") == "cdn.jsdelivr.net"
+        assert _csp_host_of("'self'") is None
+        assert _csp_host_of("https:") is None
+        assert _csp_host_of("data:") is None
+        assert _csp_host_of("*") is None
+
     def test_hsts_missing_includesubdomains_and_preload(self, engine_factory, base_url):
         from scanner.web.headers_check import run
 
