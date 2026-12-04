@@ -4,6 +4,8 @@ dns_check — queries DNS records relevant to email security and domain hygiene.
 Checks MX, SPF (TXT), DMARC (_dmarc.<domain> TXT), DKIM
 (default._domainkey.<domain> TXT), CAA (certificate-issuance restriction) and DNSSEC
 (zone-signing via DNSKEY). Missing SPF/DMARC is Medium; missing CAA/DNSSEC is a Low hygiene gap.
+Also attempts a zone transfer (AXFR) against each authoritative nameserver — a successful transfer
+dumps the whole zone and is a High-severity information disclosure.
 """
 from __future__ import annotations
 
@@ -12,6 +14,8 @@ from urllib.parse import urlparse
 
 import dns.resolver
 import dns.exception
+import dns.query
+import dns.zone
 from loguru import logger
 
 from scanner.engine import Finding, Severity, ScanEngine
@@ -262,6 +266,88 @@ def _check_dnssec(domain: str) -> Finding:
     )
 
 
+_AXFR_MAX_SAMPLE = 10
+
+
+def _nameservers(domain: str) -> list[str]:
+    """Authoritative nameserver hostnames for *domain* (empty on any failure)."""
+    try:
+        answer = dns.resolver.resolve(domain, "NS", lifetime=10)
+        return [r.target.to_text(omit_final_dot=True) if hasattr(r, "target")
+                else str(r).rstrip(".") for r in answer]
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
+        return []
+    except dns.exception.DNSException as exc:
+        logger.debug(f"dns_check: NS lookup failed for {domain}: {exc}")
+        return []
+
+
+def _attempt_axfr(ns: str, domain: str) -> list[str] | None:
+    """Try a full zone transfer of *domain* from nameserver *ns*.
+
+    Returns the transferred record names on success, None if the server refused / errored. The NS
+    hostname is resolved to an IP first (dns.query.xfr needs an address). Read-only.
+    """
+    try:
+        ns_ips = [str(a) for a in dns.resolver.resolve(ns, "A", lifetime=10)]
+    except dns.exception.DNSException:
+        ns_ips = [ns]
+    for ip in ns_ips:
+        try:
+            xfr = dns.query.xfr(ip, domain, lifetime=10)
+            zone = dns.zone.from_xfr(xfr)
+            return sorted(name.to_text() for name in zone.nodes.keys())
+        except Exception as exc:  # noqa: BLE001 — refusal/timeout/format error → this NS is not open
+            logger.debug(f"dns_check: AXFR {domain} @ {ip} refused/failed: {exc}")
+            continue
+    return None
+
+
+def _check_zone_transfer(domain: str) -> Finding:
+    """A DNS zone transfer (AXFR) that any client can request dumps the ENTIRE zone — every host,
+    sub-domain and internal record — in one query. It is a high-impact information disclosure that
+    hands an attacker the full internal attack surface (CWE-200). This check asks each authoritative
+    nameserver for the zone and reports success. Read-only recon against the target's own domain.
+    """
+    nameservers = _nameservers(domain)
+    if not nameservers:
+        return _finding(
+            "Zone Transfer (AXFR) — Not Tested",
+            f"No NS records resolved for {domain}, so a zone-transfer attempt was not made.",
+            Severity.INFO,
+            raw={"axfr": None, "nameservers": []},
+        )
+
+    for ns in nameservers:
+        names = _attempt_axfr(ns, domain)
+        if names is not None:
+            sample = names[:_AXFR_MAX_SAMPLE]
+            more = len(names) - len(sample)
+            return _finding(
+                "DNS Zone Transfer Allowed (AXFR)",
+                f"Nameserver {ns} served a full AXFR zone transfer for {domain}, exposing all "
+                f"{len(names)} record name(s) in the zone (internal hosts, sub-domains, staging/admin "
+                f"endpoints). Sample: {', '.join(sample)}" + (f" … (+{more} more)" if more > 0 else "")
+                + ". This is a serious information disclosure (CWE-200) — the whole attack surface "
+                "is revealed in one query.",
+                Severity.HIGH,
+                recommendation=(
+                    "Restrict AXFR on every authoritative nameserver to the specific IPs of your "
+                    "secondary/slave servers (e.g. BIND 'allow-transfer { <secondaries>; };'). Public "
+                    "zone transfer should be disabled entirely."),
+                raw={"axfr": ns, "record_count": len(names), "sample": sample,
+                     "nameservers": nameservers},
+            )
+
+    return _finding(
+        "Zone Transfer (AXFR) — Refused",
+        f"All {len(nameservers)} authoritative nameserver(s) for {domain} refused a zone transfer "
+        "(the expected, secure behaviour).",
+        Severity.INFO,
+        raw={"axfr": False, "nameservers": nameservers},
+    )
+
+
 def _base_domain(hostname: str) -> str:
     """Strip a leading 'www.' label (string prefix, not characters) to get the mail domain."""
     return hostname[4:] if hostname.startswith("www.") else hostname
@@ -282,4 +368,5 @@ def run(engine: ScanEngine) -> list[Finding]:
         _check_dkim(domain),
         _check_caa(domain),
         _check_dnssec(domain),
+        _check_zone_transfer(domain),
     ]

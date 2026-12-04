@@ -4078,6 +4078,41 @@ class TestDnsCheck:
         # A lookup error must not raise; it is treated as unsigned (LOW).
         assert dns_check._check_dnssec("example.com").severity == Severity.LOW
 
+    def test_zone_transfer_allowed_is_high(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        class _Name:
+            def __init__(self, t): self._t = t
+            def to_text(self): return self._t
+
+        class _Zone:
+            nodes = {_Name("@"): 1, _Name("www"): 1, _Name("internal-admin"): 1}
+
+        monkeypatch.setattr(dns_check, "_nameservers", lambda d: ["ns1.example.com"])
+        monkeypatch.setattr(dns_check.dns.resolver, "resolve", lambda *a, **k: ["10.0.0.1"])
+        monkeypatch.setattr(dns_check.dns.query, "xfr", lambda *a, **k: iter([]))
+        monkeypatch.setattr(dns_check.dns.zone, "from_xfr", lambda xfr: _Zone())
+        f = dns_check._check_zone_transfer("example.com")
+        assert f.severity == Severity.HIGH and f.raw["record_count"] == 3
+        assert f.raw["axfr"] == "ns1.example.com"
+
+    def test_zone_transfer_refused_is_info(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        def _boom(*a, **k):
+            raise Exception("REFUSED")
+        monkeypatch.setattr(dns_check, "_nameservers", lambda d: ["ns1.example.com"])
+        monkeypatch.setattr(dns_check.dns.resolver, "resolve", lambda *a, **k: ["10.0.0.1"])
+        monkeypatch.setattr(dns_check.dns.query, "xfr", _boom)
+        f = dns_check._check_zone_transfer("example.com")
+        assert f.severity == Severity.INFO and f.raw["axfr"] is False
+
+    def test_zone_transfer_no_nameservers_not_tested(self, monkeypatch):
+        from scanner.recon import dns_check
+        monkeypatch.setattr(dns_check, "_nameservers", lambda d: [])
+        f = dns_check._check_zone_transfer("example.com")
+        assert f.severity == Severity.INFO and f.raw["axfr"] is None
+
 
 class TestRedirectChain:
     def _eng(self, start, transport):
