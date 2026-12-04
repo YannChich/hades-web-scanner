@@ -4,6 +4,58 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-04 — un CSP qui a l'air solide mais ne l'est pas, trois contrôles DNS, et plus de tests
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades repère maintenant un CSP « en trompe-l'œil ».** Le CSP est une liste de règles qu'un site
+  envoie au navigateur pour dire « n'exécute du code que s'il vient de ces sources de confiance » — une
+  protection majeure contre le piratage de page (XSS). Problème : un site peut écrire des règles qui
+  *paraissent* strictes tout en autorisant un hébergeur (une « CDN ») qui, lui, distribue des scripts
+  détournables. Dans ce cas la protection saute complètement. Hades inspecte désormais la liste des
+  sources autorisées et prévient quand elle contient un de ces hébergeurs connus pour être contournables.
+- **Il évite une fausse alerte sur ce point.** Si le site utilise la technique moderne `strict-dynamic`
+  (qui dit au navigateur d'ignorer la liste d'hébergeurs et de ne faire confiance qu'à des scripts
+  signés), alors le contournement n'est plus possible — et Hades le sait, donc il ne crie pas au loup.
+- **Trois nouveaux contrôles sur les noms de domaine (DNS).** Le DNS, c'est l'annuaire d'Internet qui
+  traduit un nom de site en adresse. Hades vérifie maintenant trois réglages d'hygiène importants : les
+  enregistrements **CAA**, la signature **DNSSEC**, et surtout le **transfert de zone (AXFR)**.
+- **Le transfert de zone (AXFR), c'est le plus important des trois.** Un serveur DNS mal configuré peut,
+  si on le lui demande, recracher **tout son annuaire interne d'un coup** : tous les sous-domaines,
+  serveurs cachés, environnements de test ou d'admin. Pour un attaquant, c'est la carte complète de la
+  cible offerte en une requête. Hades le teste sur le domaine autorisé : s'il obtient l'annuaire, il
+  lève une alerte **élevée** ; si le serveur refuse (le comportement normal), il le note comme sain.
+- **Plus de tests automatiques sur le module XSS-navigateur.** J'ai écrit un faux navigateur « de
+  laboratoire » pour tester toute la mécanique de détection XSS dans un vrai navigateur sans avoir à en
+  lancer un : la couverture de tests de ce module est passée d'environ 4 lignes sur 10 à près de 8 sur
+  10. Concrètement : moins de risque qu'une future modification casse cette détection sans qu'on le voie.
+- **Suite de tests : 848 → 863, tout au vert.** Rien de cassé sur la branche principale.
+
+**Les mots nouveaux**
+
+- **CSP (Content-Security-Policy)** : une liste de règles qu'un site donne au navigateur pour limiter
+  d'où le code a le droit de venir — une barrière anti-XSS.
+- **JSONP / AngularJS** : d'anciennes technologies web qui, hébergées sur une source autorisée par le
+  CSP, permettent de glisser du code malveillant « par la porte de service ». D'où le contournement.
+- **CAA** : un réglage DNS qui dit « seules ces autorités ont le droit de fabriquer un certificat HTTPS
+  pour mon site ». Sans lui, n'importe quelle autorité peut en fabriquer un — plus risqué.
+- **DNSSEC** : une signature cryptographique des réponses DNS, pour qu'on ne puisse pas les falsifier
+  (rediriger le trafic en douce). Absent = réponses DNS non authentifiées.
+- **Transfert de zone / AXFR** : la commande qui demande à un serveur DNS l'intégralité de son annuaire.
+  Doit être réservé aux serveurs de secours ; ouvert à tous, c'est une fuite d'informations grave.
+
+**Pourquoi ça compte**
+
+Ces ajouts bouchent des trous bien connus des pentesters : un CSP peut sembler parfait et être inutile,
+et une mauvaise config DNS peut livrer toute la cartographie d'un réseau. Les détecter rend les rapports
+de Hades plus crédibles. Et renforcer les tests garde l'outil fiable pendant qu'il grandit.
+
+**La suite**
+
+J'ai ajouté au carnet de route (ROADMAP) plusieurs idées fraîches pour les prochaines sessions ; la
+prochaine sera sans doute l'analyse de la qualité des « jetons de session » (vérifier qu'un site ne
+génère pas des identifiants de connexion trop prévisibles).
+
 ## 2026-12-03 — prouver qu'une faille d'accès est réelle, raconter l'attaque, et un nouveau détecteur (SSI)
 
 **Ce que j'ai ajouté aujourd'hui**

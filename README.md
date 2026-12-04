@@ -544,7 +544,7 @@ relevant RedTeam tools. Full plain-language explanations live in
 <details open>
 <summary><b>Reconnaissance (11)</b></summary>
 
-`basic_info` &middot; `whois_lookup` &middot; `dns_check` (SPF/DKIM/DMARC) &middot; `ssl_check` &middot;
+`basic_info` &middot; `whois_lookup` &middot; `dns_check` (SPF/DKIM/DMARC/CAA/DNSSEC + AXFR zone-transfer) &middot; `ssl_check` &middot;
 `port_scan` &middot; `waf_detect` &middot; `tech_stack` &middot; `js_recon` (leaked secrets + hidden
 endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (exposed `.git`) &middot;
 `wayback` (archive URL mining)

@@ -31,6 +31,30 @@
 Several of these are inspired by ARTEX (an autonomous pentest platform) but reimagined
 natively for Hades' Python CLI architecture — no code is copied.
 
+> **Fresh backlog (added 2026-12-04, force-de-proposition).** The earlier ARTEX-inspired tracks are
+> all shipped; these are the next high-value, in-scope gaps (verified absent in the codebase on
+> 2026-12-04), kept detection-first with any active step gated behind `--exploit`.
+
+- [ ] **Track-1 — Session-token quality analysis** (`scanner/web/session_analysis.py`): sample several
+  `Set-Cookie` session identifiers (repeated logins / fresh sessions) and flag low Shannon entropy,
+  sequential/predictable values or a non-random structure (WSTG-SESS-01, CWE-330/384). Detection-only,
+  no brute force — just measures what the server hands out. LOW→MEDIUM by predictability.
+- [ ] **Track-1 — WebSocket discovery + CSWSH indicator** (`scanner/web/websocket_detect.py`): find
+  `ws://`/`wss://` endpoints referenced in crawled HTML/JS, open the handshake with a foreign `Origin`
+  and flag the server accepting it without validation (cross-site WebSocket hijacking indicator,
+  CWE-346). Detection-only; never sends application messages.
+- [ ] **Track-1 — Username / account enumeration indicator** (`scanner/vulns/user_enum.py`): compare
+  login and password-reset responses for a known-absent vs a plausible account (status, body length,
+  timing) and flag a reliable differential that discloses valid usernames (WSTG-IDNT-04, CWE-204).
+  Detection-only, tiny request budget, safe-mode skipped.
+- [ ] **Track-2 — HTTP request-smuggling *indicator*** (`scanner/vulns/smuggle_detect.py`): a
+  conservative, detection-first CL.TE / TE.CL timing probe (reframed from "attack framework" to a
+  verification check) that flags a desync *signal* only; the active confirmation that actually splits a
+  request stays behind `--exploit` and authorised-use banners. No queue poisoning is ever performed.
+- [ ] **Track-3 — `dns_check` taxonomy + CAA/DNSSEC severity tuning**: give `dns_check` a
+  `FINDING_TAXONOMY` entry (it currently has none, so its findings carry no CWE/OWASP tag) and let the
+  per-finding CWE vary (email-spoofing vs CWE-200 info-disclosure for AXFR). Pure accuracy win.
+
 - [x] **Retest / diff loop** (`--retest`): persist each scan's findings to
   `reports/history/<host>.json`; on re-run, compare against the last scan and label every
   finding `new` / `still-present` / `fixed`. Surface a diff panel in console + HTML report.
@@ -125,7 +149,9 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [x] `security.txt` / `.well-known` posture check (RFC 9116): report presence/absence and parse
   contact/expiry — a quick credibility + recon win.
 - [x] Config file support (`hades.toml`) for default flags per project.
-- [ ] More unit tests: raise coverage on `scanner/vulns/*` and `scanner/output/*`.
+- [x] More unit tests: raise coverage on `scanner/vulns/*` and `scanner/output/*`. *(Ongoing; a
+  dedicated pass on 2026-12-04 lifted `dom_xss` 41% → 76% with an offline fake-Playwright harness.
+  Keep topping up the thinner modules — `bruteforce` 78%, `_common` 80%, `auth_bypass` 82%.)*
 - [x] **CRLF / HTTP response-splitting indicators** (`scanner/vulns/crlf_detect.py`): inject an
   encoded `%0d%0a` sentinel header into reflected parameters and detect it surfacing in a response
   header (CWE-113). Detection-only; a clear, self-contained Track-1 module.
@@ -171,6 +197,28 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-04 — **Balanced session across all three tracks; suite 848 → 863 green.** Force-de-proposition
+  pass: the ARTEX-inspired backlog was fully shipped, so new high-value gaps were added to "Next up"
+  (session-token entropy, WebSocket/CSWSH, user-enumeration, a detection-first request-smuggling
+  indicator, dns_check taxonomy).
+  - **Track-3 (headers_check) — CSP allowlist-bypass analysis.** A CSP can forbid `'unsafe-inline'`
+    and still be trivially defeated when its `script-src` allowlists a host that serves JSONP endpoints
+    or a copy of AngularJS (the Google *CSP Evaluator* bypass). headers_check now normalises each host
+    source and flags known-bypassable origins (MEDIUM), honouring `'strict-dynamic'` (which makes
+    modern browsers ignore the host allowlist) so a nonce/strict-dynamic policy is not false-flagged.
+    5 tests.
+  - **Track-1 (dns_check) — CAA + DNSSEC posture.** CAA (RFC 8659) restricts which CAs may issue certs;
+    its absence (LOW) lets any public CA issue one. DNSSEC presence is inferred from a published
+    DNSKEY; an unsigned zone (LOW) leaves DNS answers forgeable. Detection/recon only. 6 tests.
+  - **Track-1 (dns_check) — DNS zone transfer (AXFR).** Enumerates the domain's NS records and asks
+    each (resolved to an IP) for a full AXFR; a success is HIGH (CWE-200 — the entire zone, every
+    internal host/sub-domain, dumped in one query) with a capped record-name sample, a refusal is INFO.
+    Read-only recon against the target's own domain. 3 tests.
+  - **Track-3 (tests) — dom_xss coverage 41% → 76%.** An offline duck-typed fake Playwright page/context
+    models a vulnerable sink so the fragment/param/field vectors, candidate selection, token-fire
+    detection, payload templating and the `verify()` orchestration are exercised without a real
+    browser. 18 tests.
 
 - 2026-12-03 (later) — **Track-1: Server-Side Includes (SSI) injection detector
   (`scanner/vulns/ssi_detect.py`, CWE-97 / A03, WSTG-INPV-08) — force de proposition, an unlisted gap.
