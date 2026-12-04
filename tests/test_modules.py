@@ -4031,6 +4031,53 @@ class TestDnsCheck:
         f = dns_check._check_dmarc("example.com")
         assert f.severity == Severity.INFO and f.raw["policy"] == "reject"
 
+    def _patch_resolve(self, monkeypatch, answers):
+        """Patch dns.resolver.resolve so each (rdtype → iterable|exception) is served."""
+        from scanner.recon import dns_check
+
+        def fake_resolve(name, rdtype, lifetime=10):
+            val = answers.get(rdtype)
+            if isinstance(val, Exception):
+                raise val
+            if val is None:
+                raise dns_check.dns.resolver.NoAnswer()
+            return val
+        monkeypatch.setattr(dns_check.dns.resolver, "resolve", fake_resolve)
+
+    def test_caa_present_lists_issuers_info(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        class _CAA:
+            def __init__(self, flags, tag, value):
+                self.flags, self.tag, self.value = flags, tag.encode(), value.encode()
+        self._patch_resolve(monkeypatch, {"CAA": [_CAA(0, "issue", "letsencrypt.org")]})
+        f = dns_check._check_caa("example.com")
+        assert f.severity == Severity.INFO and f.raw["issuers"] == ["letsencrypt.org"]
+
+    def test_caa_missing_is_low(self, monkeypatch):
+        from scanner.recon import dns_check
+        self._patch_resolve(monkeypatch, {"CAA": None})
+        f = dns_check._check_caa("example.com")
+        assert f.severity == Severity.LOW and f.raw["caa"] is None
+
+    def test_dnssec_signed_is_info(self, monkeypatch):
+        from scanner.recon import dns_check
+        self._patch_resolve(monkeypatch, {"DNSKEY": [object(), object()]})
+        f = dns_check._check_dnssec("example.com")
+        assert f.severity == Severity.INFO and f.raw["dnssec"] is True and f.raw["dnskey_count"] == 2
+
+    def test_dnssec_unsigned_is_low(self, monkeypatch):
+        from scanner.recon import dns_check
+        self._patch_resolve(monkeypatch, {"DNSKEY": None})
+        f = dns_check._check_dnssec("example.com")
+        assert f.severity == Severity.LOW and f.raw["dnssec"] is False
+
+    def test_dnssec_nxdomain_tolerated(self, monkeypatch):
+        from scanner.recon import dns_check
+        self._patch_resolve(monkeypatch, {"DNSKEY": dns_check.dns.resolver.NXDOMAIN()})
+        # A lookup error must not raise; it is treated as unsigned (LOW).
+        assert dns_check._check_dnssec("example.com").severity == Severity.LOW
+
 
 class TestRedirectChain:
     def _eng(self, start, transport):

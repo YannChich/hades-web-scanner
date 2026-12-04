@@ -1,8 +1,9 @@
 """
 dns_check — queries DNS records relevant to email security and domain hygiene.
 
-Checks MX, SPF (TXT), DMARC (_dmarc.<domain> TXT), and DKIM
-(default._domainkey.<domain> TXT). Missing SPF is Medium; missing DMARC is Medium.
+Checks MX, SPF (TXT), DMARC (_dmarc.<domain> TXT), DKIM
+(default._domainkey.<domain> TXT), CAA (certificate-issuance restriction) and DNSSEC
+(zone-signing via DNSKEY). Missing SPF/DMARC is Medium; missing CAA/DNSSEC is a Low hygiene gap.
 """
 from __future__ import annotations
 
@@ -178,6 +179,89 @@ def _check_dkim(domain: str) -> Finding:
     )
 
 
+def _check_caa(domain: str) -> Finding:
+    """CAA (RFC 8659) restricts which Certificate Authorities may issue certs for the domain.
+
+    Without a CAA record ANY public CA will issue a certificate for the domain, so a single
+    mis-issuance (or a compromised/duped CA) yields a valid cert an attacker can use for a
+    machine-in-the-middle. A CAA record pins issuance to named CAs. Absence is a LOW hygiene gap.
+    """
+    try:
+        answer = dns.resolver.resolve(domain, "CAA", lifetime=10)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
+        answer = []
+    except dns.exception.DNSException as exc:
+        logger.debug(f"dns_check: CAA lookup failed for {domain}: {exc}")
+        answer = []
+
+    records: list[str] = []
+    issuers: set[str] = set()
+    for rdata in answer:
+        tag = rdata.tag.decode() if isinstance(getattr(rdata, "tag", b""), bytes) else str(getattr(rdata, "tag", ""))
+        val = rdata.value.decode() if isinstance(getattr(rdata, "value", b""), bytes) else str(getattr(rdata, "value", ""))
+        records.append(f"{getattr(rdata, 'flags', 0)} {tag} \"{val}\"")
+        if tag in ("issue", "issuewild"):
+            ca = val.split(";")[0].strip()
+            if ca and ca != ";":
+                issuers.add(ca)
+
+    if records:
+        ca_list = ", ".join(sorted(issuers)) if issuers else "issuance disallowed for all CAs"
+        return _finding(
+            "CAA Record",
+            f"CAA policy present for {domain} (authorised CAs: {ca_list}): {'; '.join(records)}. "
+            "Certificate issuance is restricted to the named authorities.",
+            Severity.INFO,
+            raw={"caa": records, "issuers": sorted(issuers)},
+        )
+    return _finding(
+        "CAA Record — Missing",
+        f"No CAA record found for {domain}. Any public Certificate Authority can issue a TLS "
+        "certificate for this domain, widening the blast radius of a CA mis-issuance or compromise.",
+        Severity.LOW,
+        recommendation=(
+            "Publish a CAA record pinning issuance to your CA(s), e.g. "
+            f"{domain}. IN CAA 0 issue \"letsencrypt.org\" (add 'issuewild' and an 'iodef' contact)."),
+        raw={"caa": None},
+    )
+
+
+def _check_dnssec(domain: str) -> Finding:
+    """DNSSEC signs DNS answers so a resolver can detect forged/poisoned records.
+
+    A practical passive signal is whether the zone publishes a DNSKEY. If it does, the zone is
+    signed; if not, responses for the domain are unauthenticated and can be spoofed (cache
+    poisoning, on-path answer forgery). Absence is a LOW defence-in-depth gap (DNSSEC is optional
+    but recommended for high-value domains).
+    """
+    try:
+        answer = dns.resolver.resolve(domain, "DNSKEY", lifetime=10)
+        keys = list(answer)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
+        keys = []
+    except dns.exception.DNSException as exc:
+        logger.debug(f"dns_check: DNSKEY lookup failed for {domain}: {exc}")
+        keys = []
+
+    if keys:
+        return _finding(
+            "DNSSEC — Signed",
+            f"{domain} publishes {len(keys)} DNSKEY record(s): the zone is DNSSEC-signed, so "
+            "resolvers can detect forged or tampered DNS answers.",
+            Severity.INFO,
+            raw={"dnssec": True, "dnskey_count": len(keys)},
+        )
+    return _finding(
+        "DNSSEC — Not Enabled",
+        f"{domain} publishes no DNSKEY record (zone not DNSSEC-signed). DNS answers for the domain "
+        "are unauthenticated, so an on-path or cache-poisoning attacker can forge records "
+        "(e.g. redirect mail or web traffic) without detection.",
+        Severity.LOW,
+        recommendation="Enable DNSSEC at your DNS provider and publish a DS record at the registrar.",
+        raw={"dnssec": False},
+    )
+
+
 def _base_domain(hostname: str) -> str:
     """Strip a leading 'www.' label (string prefix, not characters) to get the mail domain."""
     return hostname[4:] if hostname.startswith("www.") else hostname
@@ -196,4 +280,6 @@ def run(engine: ScanEngine) -> list[Finding]:
         _check_spf(domain),
         _check_dmarc(domain),
         _check_dkim(domain),
+        _check_caa(domain),
+        _check_dnssec(domain),
     ]
