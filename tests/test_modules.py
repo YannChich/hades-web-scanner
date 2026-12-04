@@ -10908,3 +10908,190 @@ class TestProtoPollution:
         eng.is_safe_mode = lambda: True
         findings = run(eng)
         assert findings and "Safe Mode" in findings[0].title
+
+
+# ---------------------------------------------------------------------------
+# dom_xss tests — browser-verified DOM/stored/reflected XSS pass.
+# The real pass drives Playwright; here a duck-typed fake page/context models a
+# vulnerable sink (it "executes" any 12-hex token embedded in a navigated URL or
+# a filled field value) so the orchestration helpers can be exercised offline.
+# ---------------------------------------------------------------------------
+import re as _re_domxss
+
+
+class _FakeField:
+    def __init__(self, page, name="comment"):
+        self._page, self._name = page, name
+
+    def get_attribute(self, attr):
+        return self._name if attr in ("name", "id") else None
+
+    def fill(self, value):
+        if self._page.vulnerable:
+            self._page._capture(value)          # the sink runs the payload
+
+    def evaluate(self, script):                 # _submit() form-submit helper
+        return True
+
+    def press(self, key):
+        pass
+
+
+class _FakePage:
+    def __init__(self, vulnerable=True, num_fields=1, prefix=""):
+        self.vulnerable = vulnerable
+        self.num_fields = num_fields
+        self.prefix = prefix                    # how a captured token is recorded ("" or "ALERT:")
+        self._hits: list[str] = []
+        self.last_url = ""
+
+    def _capture(self, text):
+        from urllib.parse import unquote
+        # The real browser URL-decodes before the sink runs; decode so a token isn't fused with a
+        # neighbouring %27/%22 hex digit.
+        for tok in _re_domxss.findall(r"(?<![0-9a-f])[0-9a-f]{12}(?![0-9a-f])", unquote(text or "")):
+            self._hits.append(self.prefix + tok)
+
+    def goto(self, url, timeout=None, wait_until=None):
+        self.last_url = url
+        if self.vulnerable:
+            self._capture(url)
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def evaluate(self, expr):
+        return list(self._hits) if "__hadesxss_hits" in expr else None
+
+    def query_selector_all(self, selector):
+        return [_FakeField(self) for _ in range(self.num_fields)]
+
+    def close(self):
+        pass
+
+
+class _FakeContext:
+    def __init__(self, page_factory):
+        self._pf = page_factory
+
+    def new_page(self):
+        return self._pf()
+
+    def add_init_script(self, script):
+        pass
+
+
+class TestDomXss:
+    def test_is_textish(self):
+        from scanner.vulns import dom_xss
+        assert dom_xss._is_textish("comment") and dom_xss._is_textish("userMessage")
+        assert not dom_xss._is_textish("csrf_token")
+
+    def test_set_param_sets_and_replaces(self):
+        from scanner.vulns.dom_xss import _set_param
+        assert "q=payload" in _set_param("http://x/s?q=old&p=1", "q", "payload")
+        assert "p=1" in _set_param("http://x/s?q=old&p=1", "q", "payload")   # other params kept
+        assert "id=9" in _set_param("http://x/s", "id", "9")                 # added when absent
+
+    def test_det_and_poc_payload(self):
+        from scanner.vulns import dom_xss
+        det = dom_xss._det_payload('"><img src=x onerror="{cb}">', "'", "abc123def456")
+        assert "window.__hadesxss('abc123def456')" in det
+        assert dom_xss._POC in dom_xss._poc_payload('<img src=x onerror="{cb}">')
+
+    def test_fired_token_distinguishes_hook_and_alert(self):
+        from scanner.vulns.dom_xss import _fired_token
+        hook = _FakePage(); hook._hits = ["deadbeef0001"]
+        alert = _FakePage(); alert._hits = ["ALERT:deadbeef0002"]
+        assert _fired_token(hook, "deadbeef0001") == "dom-hook"
+        assert _fired_token(alert, "deadbeef0002") == "alert"
+        assert _fired_token(hook, "notpresent01") == ""
+
+    def test_candidates_prioritises_textish_forms(self, engine_factory, base_url, monkeypatch):
+        monkeypatch.undo()                              # restore the real candidates() (autouse stub)
+        from scanner.crawler import CrawlResult, Form
+        from scanner.vulns.dom_xss import candidates
+        eng = engine_factory({base_url: httpx.Response(200)})
+        eng.get_crawl = MagicMock(return_value=CrawlResult(forms=[
+            Form(action="/login", method="post", fields={"pin": "1", "code": "x"},
+                 source_url="http://testserver/login"),
+            Form(action="/post", method="post", fields={"comment": "hi"},
+                 source_url="http://testserver/post"),
+        ]))
+        got = candidates(eng)
+        # The textish (comment) form page ranks ahead of the login form page.
+        assert got[0] == "http://testserver/post"
+        assert eng.url in got                               # target always included
+
+    def test_verify_fragment_detects_execution(self):
+        from scanner.vulns.dom_xss import _verify_fragment
+        ctx = _FakeContext(lambda: _FakePage(vulnerable=True))
+        hit = _verify_fragment(ctx, "http://x/page")
+        assert hit and hit.vector == "fragment" and hit.trigger == "dom-hook"
+        assert hit.token in hit.payload and hit.poc.startswith("http://x/page#")
+
+    def test_verify_fragment_safe_returns_none(self):
+        from scanner.vulns.dom_xss import _verify_fragment
+        ctx = _FakeContext(lambda: _FakePage(vulnerable=False))
+        assert _verify_fragment(ctx, "http://x/page") is None
+
+    def test_verify_param_detects_execution(self):
+        from scanner.vulns.dom_xss import _verify_param
+        ctx = _FakeContext(lambda: _FakePage(vulnerable=True))
+        hit = _verify_param(ctx, "http://x/s?id=1", "id")
+        assert hit and hit.vector == "param" and "id" in hit.field
+        assert "id=" in hit.poc
+
+    def test_verify_field_detects_stored(self):
+        from scanner.vulns.dom_xss import _verify_field
+        ctx = _FakeContext(lambda: _FakePage(vulnerable=True, num_fields=2))
+        hit = _verify_field(ctx, "http://x/post", 0)
+        assert hit and hit.vector == "form" and hit.field == "comment"
+
+    def test_verify_field_index_out_of_range(self):
+        from scanner.vulns.dom_xss import _verify_field
+        ctx = _FakeContext(lambda: _FakePage(vulnerable=True, num_fields=1))
+        assert _verify_field(ctx, "http://x/post", 5) is None
+
+    def test_field_count(self):
+        from scanner.vulns.dom_xss import _field_count
+        ctx = _FakeContext(lambda: _FakePage(num_fields=3))
+        assert _field_count(ctx, "http://x/post") == 3
+
+    def test_verify_end_to_end_with_fake_playwright(self, engine_factory, base_url, monkeypatch):
+        """verify() wires the fragment/param/field vectors together over a fake browser."""
+        monkeypatch.undo()                              # restore the real verify() (autouse stub)
+        import playwright.sync_api as psa
+        from scanner.vulns import dom_xss
+
+        class _FakeSP:
+            def __enter__(self): return object()
+            def __exit__(self, *a): return False
+
+        class _FakeBrowser:
+            def close(self): pass
+
+        monkeypatch.setattr(psa, "sync_playwright", lambda: _FakeSP())
+        monkeypatch.setattr(dom_xss.br, "launch_context",
+                            lambda p, engine: (_FakeBrowser(),
+                                               _FakeContext(lambda: _FakePage(vulnerable=True))))
+        eng = engine_factory({base_url: httpx.Response(200)})
+        hits = dom_xss.verify(eng, pages=["http://x/page"], params=[("http://x/s?id=1", "id")])
+        assert hits                                   # at least the param + fragment vectors fire
+        assert any(h.vector == "param" for h in hits)
+        assert any(h.vector == "fragment" for h in hits)
+
+    def test_verify_returns_empty_without_playwright(self, engine_factory, base_url, monkeypatch):
+        monkeypatch.undo()                              # restore the real verify() (autouse stub)
+        import builtins
+        from scanner.vulns import dom_xss
+        real_import = builtins.__import__
+
+        def _no_playwright(name, *a, **k):
+            if name.startswith("playwright"):
+                raise ImportError("playwright not installed")
+            return real_import(name, *a, **k)
+
+        monkeypatch.setattr(builtins, "__import__", _no_playwright)
+        eng = engine_factory({base_url: httpx.Response(200)})
+        assert dom_xss.verify(eng, pages=["http://x/page"]) == []
