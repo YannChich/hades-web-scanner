@@ -11527,3 +11527,126 @@ class TestCommonInjectionPlumbing:
         # A transport error during the submit is swallowed → None.
         eng.request = MagicMock(side_effect=httpx.ConnectError("down"))
         assert inj.inject("term") is None
+
+
+class TestBruteforceEdgeCases:
+    """Cover the guards and error paths of the bruteforce spray that the happy-path tests skip."""
+
+    def test_form_success_none_and_server_error(self):
+        from scanner.vulns.bruteforce import _form_success
+        ok = httpx.Response(200, text="welcome dashboard")
+        assert _form_success(None, ok) is False
+        assert _form_success(ok, None) is False
+        assert _form_success(ok, httpx.Response(500, text="boom")) is False
+
+    def test_form_success_similar_body_is_failure(self):
+        from scanner.vulns.bruteforce import _form_success
+        base = httpx.Response(200, text="invalid credentials, welcome back visitor")
+        attempt = httpx.Response(200, text="invalid credentials, welcome back visitor!")
+        assert _form_success(base, attempt) is False
+
+    def test_form_success_fail_keyword_disappears(self):
+        from scanner.vulns.bruteforce import _form_success
+        base = httpx.Response(200, text="login failed: invalid username or password here")
+        attempt = httpx.Response(200, text="redirecting you to the members home area now")
+        assert _form_success(base, attempt) is True
+
+    def test_form_success_auth_keyword_appears(self):
+        from scanner.vulns.bruteforce import _form_success
+        base = httpx.Response(200, text="username and password required")
+        attempt = httpx.Response(200, text="sign out link — you are now logged in as the admin user, "
+                                           "here is your full account dashboard and settings page below")
+        assert _form_success(base, attempt) is True
+
+    def test_form_success_plain_difference_without_signal(self):
+        from scanner.vulns.bruteforce import _form_success
+        base = httpx.Response(200, text="aaaaaaaaaa")
+        attempt = httpx.Response(200, text="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        assert _form_success(base, attempt) is False
+
+    def _engine(self, forms=None, transport=None):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine("http://bf.test", rate_delay=0, bruteforce=True)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(forms=forms or []))
+        eng._client = httpx.Client(transport=transport or httpx.MockTransport(lambda r: httpx.Response(404)),
+                                   follow_redirects=False, verify=False)
+        return eng
+
+    def test_spray_forms_returns_empty_when_crawl_raises(self):
+        from scanner.vulns import bruteforce
+        eng = self._engine()
+        eng.get_crawl = MagicMock(side_effect=RuntimeError("no crawl"))
+        assert bruteforce._spray_forms(eng) == []
+
+    def test_spray_forms_skips_form_without_password_field(self):
+        from scanner.vulns import bruteforce
+        from scanner.crawler import Form
+        form = Form(action="http://bf.test/x", method="post",
+                    fields={"username": "x", "email": "y"}, source_url="http://bf.test/x")
+        assert bruteforce._spray_forms(self._engine(forms=[form])) == []
+
+    def test_spray_forms_skips_form_with_only_password_field(self):
+        from scanner.vulns import bruteforce
+        from scanner.crawler import Form
+        form = Form(action="http://bf.test/x", method="post",
+                    fields={"password": "y"}, source_url="http://bf.test/x")
+        assert bruteforce._spray_forms(self._engine(forms=[form])) == []
+
+    def test_spray_forms_skips_unstable_baseline(self):
+        from scanner.vulns import bruteforce
+        from scanner.crawler import Form
+
+        class _Jitter(httpx.BaseTransport):
+            def __init__(self): self.n = 0
+            def handle_request(self, req):
+                self.n += 1
+                return httpx.Response(200, text="token=" + "x" * self.n * 50)
+
+        form = Form(action="http://bf.test/login", method="post",
+                    fields={"username": "x", "password": "y"}, source_url="http://bf.test/login")
+        assert bruteforce._spray_forms(self._engine(forms=[form], transport=_Jitter())) == []
+
+    def test_spray_forms_swallows_baseline_http_error(self):
+        from scanner.vulns import bruteforce
+        from scanner.crawler import Form
+        form = Form(action="http://bf.test/login", method="post",
+                    fields={"username": "x", "password": "y"}, source_url="http://bf.test/login")
+        eng = self._engine(forms=[form])
+        eng.request = MagicMock(side_effect=httpx.ConnectError("down"))
+        assert bruteforce._spray_forms(eng) == []
+
+    def test_spray_forms_swallows_attempt_http_error(self):
+        from scanner.vulns import bruteforce
+        from scanner.crawler import Form
+        form = Form(action="http://bf.test/login", method="post",
+                    fields={"username": "x", "password": "y"}, source_url="http://bf.test/login")
+        eng = self._engine(forms=[form])
+        base = httpx.Response(200, text="invalid credentials")
+        # First two calls (baseline) succeed and match; every credential attempt raises.
+        eng.request = MagicMock(side_effect=[base, httpx.Response(200, text="invalid credentials")]
+                                + [httpx.ConnectError("x")] * 40)
+        assert bruteforce._spray_forms(eng) == []
+
+    def test_spray_basic_swallows_probe_error(self):
+        from scanner.vulns import bruteforce
+        eng = self._engine()
+        eng.request = MagicMock(side_effect=httpx.ConnectError("down"))
+        assert bruteforce._spray_basic(eng) == []
+
+    def test_spray_basic_swallows_auth_attempt_error(self):
+        from scanner.vulns import bruteforce
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.headers.get("authorization"):
+                    raise httpx.ReadTimeout("slow")
+                return httpx.Response(401, headers={"www-authenticate": 'Basic realm="x"'})
+
+        assert bruteforce._spray_basic(self._engine(transport=_T())) == []
+
+    def test_run_logs_and_continues_on_spray_exception(self, monkeypatch):
+        from scanner.vulns import bruteforce
+        eng = self._engine()
+        monkeypatch.setattr(bruteforce, "_spray_forms", lambda e: (_ for _ in ()).throw(RuntimeError("x")))
+        monkeypatch.setattr(bruteforce, "_spray_basic", lambda e: [])
+        assert bruteforce.run(eng) == []  # exception swallowed, run still returns
