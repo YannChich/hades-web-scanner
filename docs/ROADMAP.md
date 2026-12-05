@@ -51,9 +51,12 @@ natively for Hades' Python CLI architecture — no code is copied.
   conservative, detection-first CL.TE / TE.CL timing probe (reframed from "attack framework" to a
   verification check) that flags a desync *signal* only; the active confirmation that actually splits a
   request stays behind `--exploit` and authorised-use banners. No queue poisoning is ever performed.
-- [ ] **Track-3 — `dns_check` taxonomy + CAA/DNSSEC severity tuning**: give `dns_check` a
+- [x] **Track-3 — `dns_check` taxonomy + CAA/DNSSEC severity tuning**: give `dns_check` a
   `FINDING_TAXONOMY` entry (it currently has none, so its findings carry no CWE/OWASP tag) and let the
   per-finding CWE vary (email-spoofing vs CWE-200 info-disclosure for AXFR). Pure accuracy win.
+  *(Shipped 2026-12-05: module default CWE-290/A05/T1590 for the email-spoofing findings; `_finding`
+  now takes `cwe`/`owasp`/`mitre` overrides and the AXFR finding sets CWE-200 / T1590.002. The
+  optional CAA/DNSSEC per-severity re-tuning is a small follow-up left for a later pass.)*
 
 - [x] **Retest / diff loop** (`--retest`): persist each scan's findings to
   `reports/history/<host>.json`; on re-run, compare against the last scan and label every
@@ -151,7 +154,9 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [x] Config file support (`hades.toml`) for default flags per project.
 - [x] More unit tests: raise coverage on `scanner/vulns/*` and `scanner/output/*`. *(Ongoing; a
   dedicated pass on 2026-12-04 lifted `dom_xss` 41% → 76% with an offline fake-Playwright harness.
-  Keep topping up the thinner modules — `bruteforce` 78%, `_common` 80%, `auth_bypass` 82%.)*
+  A further pass on 2026-12-05 took `logger` 57% → 100%, `console` 59% → 97%, `_common` 80% → 100%,
+  `bruteforce` 78% → 100%, plus `email_exposure` 0% → 100% and `cms_detect` 35% → 94%.
+  Keep topping up the thinner modules — `auth_bypass` 82%, `dom_xss` browser-gated helpers.)*
 - [x] **CRLF / HTTP response-splitting indicators** (`scanner/vulns/crlf_detect.py`): inject an
   encoded `%0d%0a` sentinel header into reflected parameters and detect it surfacing in a response
   header (CWE-113). Detection-only; a clear, self-contained Track-1 module.
@@ -198,6 +203,16 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-05 — **Coverage-hardening + one new detector; suite 848 → 948 green.** Balanced session across
+  Track-1 (new module) and Track-3 (accuracy + coverage): (1) **Track-1** — new `crossdomain_policy`
+  module (CWE-942): parses `/crossdomain.xml` and `/clientaccesspolicy.xml` and flags overly-permissive
+  Flash/Silverlight rules (`allow-access-from domain="*"`, `permitted-cross-domain-policies="all"`,
+  wildcard request-headers, Silverlight `<domain uri="*"/>`) with a safe regex parser (no XML entity
+  resolution → no XXE against the scanner). Restrictive policies are INFO context. Wired into the
+  passive profile + taxonomy + nuclei map (82 modules). 11 tests. (2) **Track-3** — `dns_check` now
+  carries a framework taxonomy (CWE-290 email-spoofing default, CWE-200 override for AXFR). (3) Big
+  unit-test pass: `logger` 57→100%, `console` 59→97%, `_common` 80→100%, `bruteforce` 78→100%,
+  `email_exposure` 0→100%, `cms_detect` 35→94%.
 - 2026-12-04 — **Balanced session across all three tracks; suite 848 → 863 green.** Force-de-proposition
   pass: the ARTEX-inspired backlog was fully shipped, so new high-value gaps were added to "Next up"
   (session-token entropy, WebSocket/CSWSH, user-enumeration, a detection-first request-smuggling
