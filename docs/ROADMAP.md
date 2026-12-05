@@ -28,6 +28,61 @@
 > illegal. If an idea drifts toward an "attack framework" rather than a detection/verification
 > scanner, reframe it as detection/verification and note it in the end-of-session summary.
 
+> **Engineering-hardening sprint (added 2026-12-05, from a full repo audit — priority, do these
+> first).** The feature surface is broad and mature; the real gaps are project **plumbing** and
+> **repo hygiene**, not scan coverage. This is a fourth, temporary track to clear BEFORE resuming the
+> three-track feature rotation above. Each item is one atomic commit, keeps `main` green
+> (`check_imports` + `pytest` must still pass), and changes **no** scan behaviour or the detection-first
+> philosophy. Order below is the recommended priority.
+
+- [ ] **Packaging — `pyproject.toml` + console entry point.** Add project metadata (name, version,
+  description, authors, license, Python `>=3.10`, dependencies mirroring `requirements.txt`) and a
+  `[project.scripts]` `hades = "main:cli"` entry point so the tool installs with `pip install .` and
+  runs as a `hades` command. Single-source the version (e.g. `__version__` in the root package) and
+  have `main.py`/`--version` read it. No behaviour change — just makes Hades installable rather than
+  clone-only.
+- [ ] **Reproducible dependencies — lockfile.** Keep `requirements.txt` as the loose spec but add a
+  pinned `requirements.lock` (exact versions, generated with `pip freeze`/`pip-compile`) and make CI
+  install from the lock. Protects the daily autonomous session from a silent break when an upstream
+  dependency releases a new version.
+- [ ] **Coverage measurement + CI gate.** Add `pytest-cov`, emit a coverage report in CI, and enforce
+  a minimum threshold (`--cov-fail-under`) set to roughly the current level, to ratchet upward over
+  time. Stops a regenerated/edited module from silently losing its tested paths.
+- [ ] **Lint + format + type-check in CI (`ruff` + `mypy`).** Add `ruff` (lint + format) and `mypy`
+  with config in `pyproject.toml`, run both in the CI job, and fix the initial violations in the same
+  pass. Verifies the ~92% of functions that already carry return-type annotations. Introduce as
+  non-blocking first if the initial violation count is large, then flip to blocking.
+- [ ] **Self-scanning security CI (supply-chain + SAST + secrets).** A vulnerability scanner should
+  scan itself: add `pip-audit` (dependency CVEs), `bandit` (SAST on Hades' own code, with a tuned
+  config — it is a security tool, so `subprocess`/`requests` findings need allowlisting not blanket
+  suppression), `gitleaks` (secret scanning) and a `.github/dependabot.yml`. Consider a CodeQL
+  workflow. High-signal, high-credibility, low effort.
+- [ ] **Split the monolithic test file.** `tests/test_modules.py` is ~12k lines / 900+ tests in one
+  file. Break it into a package mirroring the source layout (`tests/vulns/`, `tests/web/`,
+  `tests/recon/`, `tests/output/`, `tests/cve/`, …), moving tests verbatim. Pure reorg — the whole
+  suite stays green, no assertions change. Do it in one commit (or a small series) so history stays
+  clean.
+- [ ] **CI OS matrix — verify the cross-platform claim.** The README promises Windows/macOS/Linux but
+  CI only runs `ubuntu-latest`. Add `windows-latest` and `macos-latest` to the test matrix (can be a
+  reduced Python-version set to save minutes) so the claim is actually tested.
+- [ ] **Exercise the optional extras in CI.** `playwright` and `sslyze` code paths are never run in CI
+  (the suite mocks HTTP). Add a dedicated job that installs the extras (`playwright install chromium`
+  + `sslyze`), runs `check_imports` and the tests that touch those paths, so DOM-XSS/screenshot and
+  TLS-audit modules can't rot unnoticed.
+- [ ] **Build + smoke-test the Docker image in CI.** `docker/Dockerfile` is never built in CI. Add a
+  job that runs `docker build` and a `hades --help` (or `--version`) smoke run on each PR so the
+  container stays valid.
+- [ ] **`SECURITY.md` — responsible-disclosure policy.** For an offensive/red-team tool this is
+  expected: how to report a vulnerability in Hades itself, supported versions, contact. Short file.
+- [ ] **Slim the README.** 765 lines / ~48 KB is too long to land a first-time reader. Trim to a tight
+  overview (what it is, install, quick start, one screenshot, safety/authorised-use note) and move the
+  deep per-flag/per-module content into `docs/`. Content moves, nothing is deleted.
+- [ ] **Release process — tags + GitHub Releases.** Once packaging lands, cut SemVer git tags and
+  GitHub Releases from the `CHANGELOG.md` entries, so there are versioned, citable releases rather than
+  a moving `main`.
+- [ ] **Community health files.** Add `CONTRIBUTING.md` (how to run tests / the quality gate),
+  issue + PR templates under `.github/`, and `CODE_OF_CONDUCT.md`. Low effort, rounds out the repo.
+
 Several of these are inspired by ARTEX (an autonomous pentest platform) but reimagined
 natively for Hades' Python CLI architecture — no code is copied.
 
