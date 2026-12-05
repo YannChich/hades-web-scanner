@@ -11825,3 +11825,154 @@ class TestEmailExposure:
         from scanner.web.email_exposure import run
         findings = run(self._eng("https://example.com", emails=["notanemail"]))
         assert findings[0].raw["domain"] == "" and findings[0].raw["on_domain"] is False
+
+
+# ---------------------------------------------------------------------------
+# cms_detect tests (fingerprint each supported platform)
+# ---------------------------------------------------------------------------
+
+class TestCmsDetect:
+    def _eng(self, home_html="", home_headers=None, paths=None):
+        """home_html/home_headers answer engine.get(); paths maps extra path -> (status, text)."""
+        home_headers = home_headers or {}
+        paths = paths or {}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                p = req.url.path
+                if p in ("", "/"):
+                    return httpx.Response(200, text=home_html, headers=home_headers)
+                if p in paths:
+                    status, text = paths[p]
+                    return httpx.Response(status, text=text)
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("https://example.com", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        return eng
+
+    def test_no_cms_returns_empty(self):
+        from scanner.web.cms_detect import run
+        assert run(self._eng(home_html="<html><body>plain site</body></html>")) == []
+
+    def test_request_failure_returns_empty(self):
+        from scanner.web.cms_detect import run
+
+        class _Boom(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("down")
+
+        eng = ScanEngine("https://example.com", rate_delay=0)
+        eng._client = httpx.Client(transport=_Boom(), follow_redirects=True, verify=False)
+        assert run(eng) == []
+
+    def test_wordpress_with_version_and_readme(self, monkeypatch):
+        from scanner.web import cms_detect
+        from scanner.vulns import cve_mapping
+        calls = {}
+        monkeypatch.setattr(cve_mapping, "lookup",
+                            lambda name, ver, eng: calls.setdefault("args", (name, ver)) or [])
+        html = ('<html><head><meta name="generator" content="WordPress 6.4.2">'
+                '</head><body>/wp-content/themes/x</body></html>')
+        eng = self._eng(home_html=html, paths={"/wp-login.php": (200, "login"),
+                                               "/readme.html": (200, "Version 6.4.2")})
+        findings = cms_detect.run(eng)
+        assert findings[0].raw["cms"] == "WordPress" and findings[0].raw["version"] == "6.4.2"
+        assert "html:wp-paths" in findings[0].raw["signals"]
+        assert calls["args"] == ("WordPress", "6.4.2")
+
+    def test_wordpress_version_from_readme_when_generator_absent(self):
+        from scanner.web.cms_detect import run
+        html = '<html><body>powered by /wp-includes/js</body></html>'
+        eng = self._eng(home_html=html, paths={"/readme.html": (200, "Version 5.9")})
+        f = run(eng)[0]
+        assert f.raw["cms"] == "WordPress" and f.raw["version"] == "5.9"
+        assert "path:readme.html" in f.raw["signals"]
+
+    def test_joomla_detected_with_manifest_version(self):
+        from scanner.web.cms_detect import run
+        html = '<html><head><meta name="generator" content="Joomla! - Open Source"></head></html>'
+        manifest = "<extension><version>4.3.1</version></extension>"
+        eng = self._eng(home_html=html, paths={"/administrator/": (200, "admin"),
+                                               "/administrator/manifests/files/joomla.xml": (200, manifest)})
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Joomla" and f.raw["version"] == "4.3.1"
+
+    def test_drupal_detected_via_header_and_changelog(self):
+        from scanner.web.cms_detect import run
+        eng = self._eng(home_html='<html><body>Drupal.settings = {}</body></html>',
+                        home_headers={"x-generator": "Drupal 9 (https://drupal.org)",
+                                      "x-drupal-cache": "HIT"})
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Drupal" and f.raw["version"] == "9"
+        assert "header:x-drupal-cache" in f.raw["signals"]
+
+    def test_drupal_version_from_changelog(self):
+        from scanner.web.cms_detect import run
+        eng = self._eng(home_html='<html><body>/sites/default/files</body></html>',
+                        paths={"/CHANGELOG.txt": (200, "Drupal 7.95, 2023-06-07")})
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Drupal" and f.raw["version"] == "7.95"
+
+    def test_magento_detected_with_version(self):
+        from scanner.web.cms_detect import run
+        eng = self._eng(home_html='<html><body>Mage.Cookies()</body></html>',
+                        paths={"/magento_version": (200, "2.4.6")})
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Magento" and f.raw["version"] == "2.4.6"
+
+    def test_shopify_hosted_platform(self):
+        from scanner.web.cms_detect import run
+        eng = self._eng(home_html='<html><body>cdn.shopify.com/s/files</body></html>',
+                        home_headers={"x-shopify-stage": "production"})
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Shopify" and "hosted platform" in f.recommendation
+
+    def test_wix_hosted_platform(self):
+        from scanner.web.cms_detect import run
+        eng = self._eng(home_html='<html><body>static.wixstatic.com/x</body></html>',
+                        home_headers={"x-wix-request-id": "abc"})
+        assert run(eng)[0].raw["cms"] == "Wix"
+
+    def test_squarespace_via_generator(self):
+        from scanner.web.cms_detect import run
+        html = '<html><head><meta name="generator" content="Squarespace"></head></html>'
+        assert run(self._eng(home_html=html))[0].raw["cms"] == "Squarespace"
+
+    def test_ghost_with_version(self):
+        from scanner.web.cms_detect import run
+        html = ('<html><head><meta name="generator" content="Ghost 5.75"></head>'
+                '<body>/ghost/api/content</body></html>')
+        f = run(self._eng(home_html=html))[0]
+        assert f.raw["cms"] == "Ghost" and f.raw["version"] == "5.75"
+
+    def test_typo3_with_version(self):
+        from scanner.web.cms_detect import run
+        html = ('<html><head><meta name="generator" content="TYPO3 11.5 CMS"></head>'
+                '<body>/typo3temp/assets</body></html>')
+        f = run(self._eng(home_html=html))[0]
+        assert f.raw["cms"] == "TYPO3" and f.raw["version"] == "11.5"
+
+    def test_prestashop_via_powered_by(self):
+        from scanner.web.cms_detect import run
+        eng = self._eng(home_html='<html><body>/modules/ps_banner</body></html>',
+                        home_headers={"x-powered-by": "PrestaShop 1.7.8"})
+        f = run(eng)[0]
+        assert f.raw["cms"] == "PrestaShop" and f.raw["version"] == "1.7.8"
+
+    def test_detector_exception_is_skipped(self, monkeypatch):
+        from scanner.web import cms_detect
+        # Force the WordPress detector to raise; run() must swallow it and continue.
+        monkeypatch.setitem(cms_detect._DETECTORS, "WordPress",
+                            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+        eng = self._eng(home_html='<html><head><meta name="generator" content="Ghost"></head></html>')
+        assert cms_detect.run(eng)[0].raw["cms"] == "Ghost"
+
+    def test_cve_lookup_failure_is_swallowed(self, monkeypatch):
+        from scanner.web import cms_detect
+        from scanner.vulns import cve_mapping
+        monkeypatch.setattr(cve_mapping, "lookup",
+                            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("cve down")))
+        html = '<html><head><meta name="generator" content="Ghost 5.1"></head></html>'
+        f = cms_detect.run(self._eng(home_html=html))
+        assert f and f[0].raw["cms"] == "Ghost"  # finding still returned despite CVE failure
