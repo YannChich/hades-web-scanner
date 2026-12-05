@@ -4,6 +4,50 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-05 — une vieille porte dérobée des sites en Flash, et beaucoup de filet de sécurité
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades détecte maintenant les « politiques inter-domaines » trop permissives.** Certains vieux sites
+  gardent, sans le savoir, un petit fichier (`crossdomain.xml` pour Flash, `clientaccesspolicy.xml` pour
+  Silverlight) qui dit : « un programme venant de tel autre site a le droit de lire mes données ». Quand
+  ce fichier autorise **n'importe quel site** (une étoile `*`), c'est une porte ouverte : un site pirate
+  peut lire les données de la victime en profitant de sa session. Hades lit ces fichiers et prévient
+  quand ils contiennent cette étoile — et reste silencieux (simple info) quand le fichier est bien
+  restreint.
+- **Ce nouveau contrôle est écrit prudemment.** Pour lire ces fichiers (qui sont du XML, un format
+  qu'un serveur hostile pourrait piéger), Hades utilise une analyse « à la main » qui n'interprète
+  jamais le contenu — impossible donc de retourner le scanner contre lui-même avec un fichier piégé.
+- **Les contrôles DNS portent désormais une étiquette de risque claire.** Chaque problème trouvé par
+  Hades affiche un code standard (CWE) qui dit de quelle famille de faille il s'agit. Les contrôles
+  DNS n'en avaient aucun ; maintenant les soucis de courrier (usurpation d'expéditeur) portent le bon
+  code, et le transfert de zone (AXFR) porte le code « fuite d'informations », qui lui correspond mieux.
+- **J'ai beaucoup renforcé le filet de sécurité automatique (les tests).** Les tests sont de petits
+  programmes qui vérifient tout seuls que Hades fait bien ce qu'il doit, à chaque modification. J'ai
+  couvert six modules qui étaient peu ou pas testés — dont un module qui listait les adresses e-mail
+  exposées et un autre qui reconnaît le type de site (WordPress, Shopify…), tous deux passés à une
+  couverture quasi totale. La suite de tests est passée d'environ 848 à 948 vérifications, toutes au vert.
+
+**Les mots nouveaux**
+
+- **Politique inter-domaines (cross-domain policy) :** une règle qu'un site publie pour dire quels
+  autres sites ont le droit de lire ses données. Trop permissive (`*`), elle laisse fuiter les données.
+- **CWE :** un numéro standard de « catalogue des failles » (ex. CWE-942 = politique inter-domaines trop
+  permissive). Ça permet de ranger et comparer les problèmes avec le reste de l'industrie.
+- **Couverture de tests :** la part du code qui est surveillée par des tests automatiques. Plus elle est
+  haute, moins une future modification risque de casser quelque chose sans qu'on s'en aperçoive.
+
+**Pourquoi ça compte**
+
+Le nouveau module ferme un angle mort réel (ZAP et Burp, deux outils de référence, le vérifient aussi).
+Et toute la partie tests rend Hades plus solide : on peut continuer à ajouter des fonctions sans peur de
+casser ce qui marche déjà.
+
+**La suite**
+
+Attaquer la prochaine case du backlog : l'analyse de la qualité des jetons de session (vérifier que les
+identifiants de connexion distribués par le serveur sont bien imprévisibles).
+
 ## 2026-12-04 — un CSP qui a l'air solide mais ne l'est pas, trois contrôles DNS, et plus de tests
 
 **Ce que j'ai ajouté aujourd'hui**
