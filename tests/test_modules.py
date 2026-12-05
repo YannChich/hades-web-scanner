@@ -11223,3 +11223,180 @@ class TestLogger:
         finally:
             from loguru import logger
             logger.remove(sink_id)
+
+
+# ---------------------------------------------------------------------------
+# Console renderers (scanner/output/console.py)
+# ---------------------------------------------------------------------------
+
+class TestConsoleRenderers:
+    """Exercise the Rich renderers offline by swapping the module-level console for a
+    recording Console and asserting the rendered text. These are pure output functions:
+    the goal is that every branch renders without raising and surfaces the right content."""
+
+    import io as _io
+
+    def _recorder(self, monkeypatch):
+        """Install a recording Console on the console module; return it for .export_text()."""
+        from rich.console import Console as _Console
+        import scanner.output.console as con
+        rec = _Console(file=self._io.StringIO(), record=True, width=200, force_terminal=False)
+        monkeypatch.setattr(con, "console", rec)
+        return rec
+
+    def _finding(self, sev, module="headers_check", title="T", desc="D", **raw):
+        f = _make_finding(sev, module=module, **raw)
+        f.title = title
+        f.description = desc
+        return f
+
+    def test_print_banner(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        con.print_banner()
+        out = rec.export_text()
+        assert "H A D E S" in out and "authorised testing only" in out.lower()
+
+    def test_print_finding_line(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        con.print_finding(self._finding(Severity.HIGH, module="sqli_detect", title="SQLi"))
+        out = rec.export_text()
+        assert "HIGH" in out and "sqli_detect" in out and "SQLi" in out
+
+    def test_print_findings_empty_shows_all_clear(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        con.print_findings([], "https://ex.test")
+        out = rec.export_text()
+        assert "No vulnerabilities found" in out
+
+    def test_print_findings_full_row_enrichment(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        f = self._finding(Severity.CRITICAL, module="sqli_detect", title="SQLi",
+                          desc="boolean blind", url="https://ex.test/p?id=1",
+                          evidence=["len-diff 512"], verified=True, confidence="high",
+                          retest="new",
+                          exploitation=[{"step": 1, "description": "dump", "command": "sqlmap -u x"}],
+                          status_code=200)
+        f.verified = True
+        f.verification = "response divergence confirmed"
+        f.cwe = "CWE-89"
+        f.skill_refs = [{"name": "exploiting-sql-injection"}]
+        f.remediation_refs = [{"name": "parameterise-queries"}]
+        f.redteam_tools = ["sqlmap"]
+        info = self._finding(Severity.INFO, module="wellknown", title="security.txt present",
+                             desc="contact present")
+        con.print_findings([f, info], "https://ex.test")
+        out = rec.export_text()
+        assert "SQLi" in out and "verified" in out
+        assert "NEW" in out
+        assert "Information & Recon" in out and "security.txt present" in out
+
+    def test_print_verification_links(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        f = self._finding(Severity.HIGH, module="sensitive_files", title="exposed .env",
+                          url="https://ex.test/.env", status_code=200)
+        con.print_verification_links([f], "https://ex.test")
+        out = rec.export_text()
+        assert "Verification Links" in out and "https://ex.test/.env" in out
+
+    def test_print_verification_links_noop_when_none(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        con.print_verification_links([self._finding(Severity.LOW, module="cookie_analysis")],
+                                     "https://ex.test")
+        assert rec.export_text().strip() == ""
+
+    def test_print_playbooks(self, monkeypatch):
+        import scanner.output.console as con
+        import scanner.intel.skills_kb as kb
+        monkeypatch.setattr(kb, "distinct_skills", lambda findings: [
+            {"name": "exploiting-xss", "mitre": ["T1059", "T1189"], "description": "XSS playbook"}])
+        rec = self._recorder(monkeypatch)
+        con.print_playbooks([self._finding(Severity.MEDIUM, module="xss_detect")])
+        out = rec.export_text()
+        assert "Recommended Playbooks" in out and "exploiting-xss" in out
+
+    def test_print_playbooks_noop_when_none(self, monkeypatch):
+        import scanner.output.console as con
+        import scanner.intel.skills_kb as kb
+        monkeypatch.setattr(kb, "distinct_skills", lambda findings: [])
+        rec = self._recorder(monkeypatch)
+        con.print_playbooks([self._finding(Severity.LOW)])
+        assert rec.export_text().strip() == ""
+
+    def test_print_retest_diff_baseline(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        con.print_retest_diff({"baseline": True}, 90, "A")
+        assert "baseline" in rec.export_text().lower()
+
+    def test_print_retest_diff_changes(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        new = [self._finding(Severity.HIGH, module="sqli_detect", title="new sqli")]
+        still = [self._finding(Severity.MEDIUM, module="cors_check", title="old cors",
+                               days_open=12, first_seen="2026-11-20T00:00:00")]
+        fixed = [{"severity": "low", "module": "headers_check", "title": "fixed hdr", "id": "HDR-1"}]
+        diff = {"new": new, "still_present": still, "fixed": fixed,
+                "previous_score": 70, "previous_date": "2026-12-01T08:00:00"}
+        con.print_retest_diff(diff, 85, "B")
+        out = rec.export_text()
+        assert "1 new" in out and "NEW" in out and "FIXED" in out
+        assert "Longest-standing" in out and "open 12d" in out
+
+    def test_print_retest_diff_no_change(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        still = [self._finding(Severity.LOW, module="cookie_analysis", title="x")]
+        con.print_retest_diff({"new": [], "still_present": still, "fixed": []}, 80, "B")
+        assert "No change" in rec.export_text()
+
+    def test_print_coverage(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        cov = {"counts": {"ran": 40, "skipped": 2, "errored": 1, "timed_out": 0, "not_run": 3},
+               "surface": {"crawled": True, "pages": 10, "parametrised_urls": 4, "forms": 2,
+                           "params": 7, "probed_by": ["sqli_detect", "xss_detect"]},
+               "module_rows": [{"name": "ssrf_detect", "status": "errored"},
+                               {"name": "xxe_detect", "status": "timed_out"}]}
+        con.print_coverage(cov)
+        out = rec.export_text()
+        assert "Coverage" in out and "40 ran" in out and "ssrf_detect" in out and "errored" in out
+
+    def test_print_coverage_noop(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        con.print_coverage(None)
+        assert rec.export_text().strip() == ""
+
+    def test_print_summary(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        crit = self._finding(Severity.CRITICAL, module="sqli_detect", title="SQLi")
+        crit.recommendation = "Use parameterised queries"
+        info = self._finding(Severity.INFO, module="wellknown", title="info")
+        con.print_summary([crit, info], 42)
+        out = rec.export_text()
+        assert "Scan Summary" in out and "42/100" in out
+        assert "Top Critical Findings" in out and "Priority Recommendations" in out
+        assert "parameterised queries" in out
+
+    def test_print_report_paths(self, monkeypatch, tmp_path):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        con.print_report_paths(str(tmp_path / "r.html"), str(tmp_path / "r.json"),
+                               log_path=str(tmp_path / "run.log"),
+                               sarif_path=str(tmp_path / "r.sarif"),
+                               md_path=str(tmp_path / "r.md"), csv_path=str(tmp_path / "r.csv"))
+        out = rec.export_text()
+        assert "Reports saved" in out and "r.html" in out and "r.sarif" in out and "r.csv" in out
+
+    def test_print_report_paths_noop(self, monkeypatch):
+        import scanner.output.console as con
+        rec = self._recorder(monkeypatch)
+        con.print_report_paths(None, None)
+        assert rec.export_text().strip() == ""
