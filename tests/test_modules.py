@@ -11976,3 +11976,48 @@ class TestCmsDetect:
         html = '<html><head><meta name="generator" content="Ghost 5.1"></head></html>'
         f = cms_detect.run(self._eng(home_html=html))
         assert f and f[0].raw["cms"] == "Ghost"  # finding still returned despite CVE failure
+
+
+# ---------------------------------------------------------------------------
+# dns_check framework-taxonomy tagging (per-finding CWE)
+# ---------------------------------------------------------------------------
+
+class TestDnsCheckTaxonomy:
+    """dns_check findings used to carry no CWE/OWASP tag. The module now has a taxonomy default
+    (email spoofing, CWE-290) with per-finding overrides for differently-natured findings (AXFR =
+    information disclosure, CWE-200)."""
+
+    def test_email_spoofing_finding_gets_default_cwe(self, monkeypatch):
+        from scanner.recon import dns_check
+        # Missing SPF → an email-spoofing weakness → the module default CWE-290/A05.
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: [])
+        f = dns_check._check_spf("example.com")
+        assert f.cwe == "CWE-290"
+        assert f.owasp == "A05:2021 Security Misconfiguration"
+        assert f.mitre == ["T1590"]
+
+    def test_dmarc_finding_also_tagged(self, monkeypatch):
+        from scanner.recon import dns_check
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: ["v=DMARC1; p=none"])
+        f = dns_check._check_dmarc("example.com")
+        assert f.cwe == "CWE-290" and f.owasp == "A05:2021 Security Misconfiguration"
+
+    def test_axfr_finding_overrides_to_info_disclosure(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        class _Name:
+            def __init__(self, t): self._t = t
+            def to_text(self): return self._t
+
+        class _Zone:
+            nodes = {_Name("@"): 1, _Name("internal-admin"): 1}
+
+        monkeypatch.setattr(dns_check, "_nameservers", lambda d: ["ns1.example.com"])
+        monkeypatch.setattr(dns_check.dns.resolver, "resolve", lambda *a, **k: ["10.0.0.1"])
+        monkeypatch.setattr(dns_check.dns.query, "xfr", lambda *a, **k: iter([]))
+        monkeypatch.setattr(dns_check.dns.zone, "from_xfr", lambda xfr: _Zone())
+        f = dns_check._check_zone_transfer("example.com")
+        # AXFR is information disclosure, NOT a spoofing weakness → CWE-200 override.
+        assert f.cwe == "CWE-200"
+        assert f.mitre == ["T1590.002"]
+        assert f.owasp == "A05:2021 Security Misconfiguration"  # module default (not overridden)

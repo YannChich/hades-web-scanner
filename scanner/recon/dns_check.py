@@ -31,7 +31,14 @@ def _finding(
     severity: Severity,
     recommendation: str = "",
     raw: dict | None = None,
+    *,
+    cwe: str = "",
+    owasp: str = "",
+    mitre: list[str] | None = None,
 ) -> Finding:
+    """Build a dns_check Finding. ``cwe``/``owasp``/``mitre`` override the module-level taxonomy
+    default (email-spoofing posture) for findings whose nature differs — e.g. an AXFR zone transfer
+    is an information-disclosure (CWE-200), not a spoofing weakness."""
     return Finding(
         module=MODULE,
         title=title,
@@ -39,6 +46,9 @@ def _finding(
         severity=severity,
         recommendation=recommendation,
         raw=raw or {},
+        cwe=cwe,
+        owasp=owasp,
+        mitre=mitre or [],
     )
 
 
@@ -337,6 +347,10 @@ def _check_zone_transfer(domain: str) -> Finding:
                     "zone transfer should be disabled entirely."),
                 raw={"axfr": ns, "record_count": len(names), "sample": sample,
                      "nameservers": nameservers},
+                # AXFR is information disclosure, not an email-spoofing weakness: override the
+                # module default so the finding carries the correct CWE/ATT&CK.
+                cwe="CWE-200",
+                mitre=["T1590.002"],
             )
 
     return _finding(

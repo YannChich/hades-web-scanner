@@ -295,6 +295,9 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     # security.txt posture has no single CWE (it is a disclosure-process maturity signal, not a
     # concrete weakness); tag only OWASP misconfiguration so no misleading CWE is attached.
     "security_txt":      {"owasp": "A05:2021 Security Misconfiguration",                            "mitre": []},
+    # dns_check default targets its dominant finding type — missing SPF/DMARC/DKIM enabling sender
+    # spoofing (CWE-290). Findings of a different nature override it: AXFR zone transfer sets CWE-200.
+    "dns_check":         {"cwe": "CWE-290", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1590"]},
     # .well-known posture (change-password / mta-sts / openid-configuration): misconfiguration /
     # recon. No module-wide CWE (most findings are posture signals); the OIDC alg:none finding sets
     # CWE-347 (improper signature verification) on itself.
