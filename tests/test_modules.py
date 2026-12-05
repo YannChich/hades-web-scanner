@@ -11400,3 +11400,130 @@ class TestConsoleRenderers:
         rec = self._recorder(monkeypatch)
         con.print_report_paths(None, None)
         assert rec.export_text().strip() == ""
+
+
+# ---------------------------------------------------------------------------
+# Shared injection plumbing (scanner/vulns/_common.py)
+# ---------------------------------------------------------------------------
+
+class TestCommonInjectionPlumbing:
+    def _engine(self, base_url, transport, parametrised=None, forms=None):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(
+            parametrised_urls=parametrised or [], forms=forms or []))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_inject_param_replaces_value_and_preserves_others(self):
+        from scanner.vulns._common import inject_param
+        out = inject_param("http://t/s?id=1&cat=2", "id", "' OR 1=1")
+        q = parse_qs(urlparse(out).query)
+        assert q["id"] == ["' OR 1=1"] and q["cat"] == ["2"]
+
+    def test_inject_param_adds_missing_param(self):
+        from scanner.vulns._common import inject_param
+        out = inject_param("http://t/s?a=1", "b", "x")
+        q = parse_qs(urlparse(out).query)
+        assert q["a"] == ["1"] and q["b"] == ["x"]
+
+    def test_similar_true_within_tolerance_false_outside(self):
+        from scanner.vulns._common import similar
+        assert similar("a" * 100, "a" * 102) is True
+        assert similar("a" * 100, "a" * 200) is False
+        assert similar("", "") is True  # guards the max(...,1) zero-division path
+
+    def test_is_safe_mode_tolerant_of_mock_engine(self):
+        from scanner.vulns._common import is_safe_mode
+        class _NoAttr:  # no is_safe_mode()
+            pass
+        assert is_safe_mode(_NoAttr()) is False
+
+    def test_get_returns_none_on_httperror(self):
+        from scanner.vulns import _common
+        eng = self._engine("http://t", httpx.MockTransport(lambda r: httpx.Response(200)))
+        eng.request = MagicMock(side_effect=httpx.ConnectError("down"))
+        assert _common.get(eng, "http://t/x") is None
+
+    def test_timed_get_returns_seconds_then_none_on_error(self):
+        from scanner.vulns import _common
+        eng = self._engine("http://t", httpx.MockTransport(lambda r: httpx.Response(200)))
+        eng.request = MagicMock(return_value=httpx.Response(200))
+        elapsed = _common.timed_get(eng, "http://t/x")
+        assert isinstance(elapsed, float) and elapsed >= 0
+        eng.request = MagicMock(side_effect=httpx.ReadTimeout("slow"))
+        assert _common.timed_get(eng, "http://t/x") is None
+
+    def test_evidence_with_response(self):
+        from scanner.vulns._common import evidence, Injector
+        inj = Injector(label="URL parameter 'id'", param="id", inject=lambda p: None, proof=None)
+        lines = evidence(inj, "payload", httpx.Response(200, text="hello"), indicator="hit")
+        assert any("injected into URL parameter 'id'" in ln for ln in lines)
+        assert len(lines) > 1  # response evidence appended
+
+    def test_evidence_without_response_uses_indicator(self):
+        from scanner.vulns._common import evidence, Injector
+        inj = Injector(label="form field 'q'", param="q", inject=lambda p: None, proof=None)
+        lines = evidence(inj, "payload", None, indicator="timing delay 5s")
+        assert any("matched" in ln and "timing delay 5s" in ln for ln in lines)
+
+    def test_iter_injectors_dedupes_params_and_fields(self, base_url):
+        from scanner.crawler import Form
+        from scanner.vulns._common import iter_injectors
+        form = Form(action=f"{base_url}/submit", method="post",
+                    fields={"id": "1", "comment": "x"}, source_url=base_url)
+        eng = self._engine(base_url, httpx.MockTransport(lambda r: httpx.Response(200)),
+                           parametrised=[f"{base_url}/a?id=1&id=1", f"{base_url}/b?id=9"],
+                           forms=[form])
+        injectors = iter_injectors(eng)
+        names = [i.param for i in injectors]
+        # 'id' appears in several URLs + the form but is enumerated once; 'comment' once.
+        assert names.count("id") == 1 and names.count("comment") == 1
+
+    def test_iter_injectors_includes_target_url_query(self):
+        from scanner.vulns._common import iter_injectors
+        eng = self._engine("http://t/search?q=hi",
+                           httpx.MockTransport(lambda r: httpx.Response(200)))
+        assert any(i.param == "q" for i in iter_injectors(eng))
+
+    def test_url_injector_sends_payload_and_builds_proof(self, base_url):
+        from scanner.vulns._common import iter_injectors
+        eng = self._engine(base_url, httpx.MockTransport(lambda r: httpx.Response(200, text="ok")),
+                           parametrised=[f"{base_url}/p?id=1"])
+        inj = next(i for i in iter_injectors(eng) if i.param == "id")
+        resp = inj.inject("PAYLOAD")
+        assert resp is not None and resp.status_code == 200
+        assert "PAYLOAD" in inj.proof("PAYLOAD")
+        assert inj.url is not None
+
+    def test_form_injector_posts_payload(self, base_url):
+        from scanner.crawler import Form
+        from scanner.vulns._common import iter_injectors
+        seen = {}
+
+        def _handler(req):
+            seen["method"] = req.method
+            seen["url"] = str(req.url)
+            return httpx.Response(200, text="done")
+
+        form = Form(action=f"{base_url}/submit", method="post",
+                    fields={"comment": "x"}, source_url=f"{base_url}/form")
+        eng = self._engine(base_url, httpx.MockTransport(_handler), forms=[form])
+        inj = next(i for i in iter_injectors(eng) if i.param == "comment")
+        resp = inj.inject("<script>")
+        assert resp is not None and resp.status_code == 200
+        assert seen["method"] == "POST" and inj.proof is None
+
+    def test_form_injector_get_method_and_error_path(self, base_url):
+        from scanner.crawler import Form
+        from scanner.vulns._common import iter_injectors
+        # GET-method form → exercises the GET branch of _form_inject.
+        form = Form(action=f"{base_url}/find", method="get",
+                    fields={"q": "x"}, source_url=f"{base_url}/find")
+        eng = self._engine(base_url, httpx.MockTransport(lambda r: httpx.Response(200, text="ok")),
+                           forms=[form])
+        inj = next(i for i in iter_injectors(eng) if i.param == "q")
+        assert inj.inject("term").status_code == 200
+        # A transport error during the submit is swallowed → None.
+        eng.request = MagicMock(side_effect=httpx.ConnectError("down"))
+        assert inj.inject("term") is None
