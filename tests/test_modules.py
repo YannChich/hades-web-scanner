@@ -11130,3 +11130,96 @@ class TestDomXss:
         monkeypatch.setattr(builtins, "__import__", _no_playwright)
         eng = engine_factory({base_url: httpx.Response(200)})
         assert dom_xss.verify(eng, pages=["http://x/page"]) == []
+
+
+# ---------------------------------------------------------------------------
+# Logger configuration + structured helpers (scanner/output/logger.py)
+# ---------------------------------------------------------------------------
+
+class TestLogger:
+    """Offline coverage for the loguru setup and the structured log helpers.
+
+    All sinks are captured into an in-memory list so nothing touches the real
+    ``logs/`` directory except the explicit file-sink test, which is redirected
+    to a tmp path via monkeypatch.
+    """
+
+    def _capture(self):
+        """Attach a sink that appends every record's message to a list; return (sink_id, messages)."""
+        from loguru import logger
+        messages: list[str] = []
+        sink_id = logger.add(messages.append, level="DEBUG", format="{level}|{name}|{message}")
+        return sink_id, messages
+
+    def test_get_log_path_default_is_str(self):
+        from scanner.output import logger as lg
+        # Before any setup in a fresh import it is a string (possibly empty or a prior run's path).
+        assert isinstance(lg.get_log_path(), str)
+
+    def test_setup_logging_creates_file_and_returns_path(self, tmp_path, monkeypatch):
+        from scanner.output import logger as lg
+        from loguru import logger
+        monkeypatch.setattr(lg, "_LOG_DIR", str(tmp_path / "logs"))
+        try:
+            path = lg.setup_logging(level="DEBUG", console_level="ERROR")
+            assert path == lg.get_log_path()
+            assert os.path.isfile(path)
+            assert path.startswith(str(tmp_path))
+            logger.complete()  # flush the enqueue=True file sink
+            with open(path, encoding="utf-8") as fh:
+                assert "Logging initialised" in fh.read()
+        finally:
+            logger.remove()  # tear down the sinks setup_logging added
+
+    def test_log_finding_emits_severity_and_title(self):
+        from scanner.output.logger import log_finding
+        sink_id, messages = self._capture()
+        try:
+            f = _make_finding(Severity.HIGH, module="sqli", )
+            f.title = "SQL injection"
+            f.description = "boolean-based blind"
+            log_finding(f)
+            assert any("HIGH" in m and "SQL injection" in m for m in messages)
+        finally:
+            from loguru import logger
+            logger.remove(sink_id)
+
+    def test_log_finding_truncates_long_description(self):
+        from scanner.output.logger import log_finding
+        sink_id, messages = self._capture()
+        try:
+            f = _make_finding(Severity.LOW, module="x")
+            f.description = "A" * 500
+            log_finding(f)
+            joined = "".join(messages)
+            assert "A" * 200 in joined
+            assert "A" * 201 not in joined
+        finally:
+            from loguru import logger
+            logger.remove(sink_id)
+
+    def test_log_request_formats_method_and_latency(self):
+        from scanner.output.logger import log_request
+        sink_id, messages = self._capture()
+        try:
+            log_request("get", "https://example.test/a", 200, 0.1234)
+            msg = "".join(messages)
+            assert "GET" in msg and "https://example.test/a" in msg
+            assert "200" in msg and "123ms" in msg
+        finally:
+            from loguru import logger
+            logger.remove(sink_id)
+
+    def test_log_error_records_module_and_exception(self):
+        from scanner.output.logger import log_error
+        sink_id, messages = self._capture()
+        try:
+            try:
+                raise ValueError("boom")
+            except ValueError as exc:
+                log_error("mymod", exc)
+            msg = "".join(messages)
+            assert "mymod" in msg and "boom" in msg
+        finally:
+            from loguru import logger
+            logger.remove(sink_id)
