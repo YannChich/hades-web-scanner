@@ -11650,3 +11650,126 @@ class TestBruteforceEdgeCases:
         monkeypatch.setattr(bruteforce, "_spray_forms", lambda e: (_ for _ in ()).throw(RuntimeError("x")))
         monkeypatch.setattr(bruteforce, "_spray_basic", lambda e: [])
         assert bruteforce.run(eng) == []  # exception swallowed, run still returns
+
+
+# ---------------------------------------------------------------------------
+# crossdomain_policy tests (CWE-942 — Flash/Silverlight cross-domain policy)
+# ---------------------------------------------------------------------------
+
+class TestCrossdomainPolicy:
+    def _eng(self, base_url, transport):
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def _serve(self, crossdomain=None, clientaccess=None):
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                p = req.url.path
+                if p == "/crossdomain.xml" and crossdomain is not None:
+                    return httpx.Response(200, text=crossdomain,
+                                          headers={"content-type": "text/xml"})
+                if p == "/clientaccesspolicy.xml" and clientaccess is not None:
+                    return httpx.Response(200, text=clientaccess,
+                                          headers={"content-type": "text/xml"})
+                return httpx.Response(404, text="not found")
+        return _T()
+
+    def test_absent_returns_nothing(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        assert run(self._eng(base_url, self._serve())) == []
+
+    def test_html_error_page_is_not_a_policy(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        # A 200 that returns an HTML landing page (no policy root element) must not be parsed.
+        xml = "<!doctype html><html><body>Page not found</body></html>"
+        assert run(self._eng(base_url, self._serve(crossdomain=xml))) == []
+
+    def test_wildcard_flash_policy_is_medium_verified(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        xml = ('<?xml version="1.0"?><cross-domain-policy>'
+               '<allow-access-from domain="*"/></cross-domain-policy>')
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        hit = [f for f in findings if f.severity == Severity.MEDIUM]
+        assert hit, "wildcard allow-access-from must be flagged"
+        assert hit[0].raw["verified"] is True
+        assert hit[0].cwe == "CWE-942"
+        assert hit[0].raw["wildcard_domains"] == ["*"]
+        assert hit[0].raw["proof_url"].endswith("/crossdomain.xml")
+
+    def test_scoped_flash_policy_is_info_only(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        xml = ('<cross-domain-policy>'
+               '<allow-access-from domain="assets.example.com"/>'
+               '<allow-access-from domain="*.trusted.com"/></cross-domain-policy>')
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert "assets.example.com" in findings[0].raw["scoped_domains"]
+        # "*.trusted.com" is a scoped wildcard subdomain, NOT the dangerous bare "*".
+        assert "*" not in findings[0].raw["scoped_domains"]
+
+    def test_site_control_all_is_flagged(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        xml = ('<cross-domain-policy>'
+               '<site-control permitted-cross-domain-policies="all"/>'
+               '<allow-access-from domain="only.example.com"/></cross-domain-policy>')
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        assert any(f.raw.get("site_control") == "all" and f.severity == Severity.MEDIUM
+                   for f in findings)
+
+    def test_master_only_site_control_not_flagged(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        xml = ('<cross-domain-policy>'
+               '<site-control permitted-cross-domain-policies="master-only"/>'
+               '<allow-access-from domain="only.example.com"/></cross-domain-policy>')
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        assert all(f.raw.get("site_control") != "all" for f in findings)
+        assert findings and findings[0].severity == Severity.INFO
+
+    def test_wildcard_request_headers_flagged(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        xml = ('<cross-domain-policy>'
+               '<allow-access-from domain="only.example.com"/>'
+               '<allow-http-request-headers-from domain="*" headers="*"/>'
+               '</cross-domain-policy>')
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        assert any(f.raw.get("wildcard_headers") and f.severity == Severity.MEDIUM
+                   for f in findings)
+
+    def test_wildcard_silverlight_policy_flagged(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        xml = ('<?xml version="1.0"?><access-policy><cross-domain-access><policy>'
+               '<allow-from><domain uri="*"/></allow-from>'
+               '<grant-to><resource path="/" include-subpaths="true"/></grant-to>'
+               '</policy></cross-domain-access></access-policy>')
+        findings = run(self._eng(base_url, self._serve(clientaccess=xml)))
+        hit = [f for f in findings if f.severity == Severity.MEDIUM]
+        assert hit and hit[0].raw["policy"] == "clientaccesspolicy.xml"
+        assert hit[0].raw["verified"] is True and hit[0].cwe == "CWE-942"
+
+    def test_scoped_silverlight_policy_is_info(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        xml = ('<access-policy><cross-domain-access><policy><allow-from>'
+               '<domain uri="https://trusted.example.com"/></allow-from>'
+               '<grant-to><resource path="/"/></grant-to></policy>'
+               '</cross-domain-access></access-policy>')
+        findings = run(self._eng(base_url, self._serve(clientaccess=xml)))
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+
+    def test_both_files_wildcard_yields_two_findings(self, base_url):
+        from scanner.web.crossdomain_policy import run
+        cd = '<cross-domain-policy><allow-access-from domain="*"/></cross-domain-policy>'
+        ca = ('<access-policy><cross-domain-access><policy><allow-from>'
+              '<domain uri="*"/></allow-from></policy></cross-domain-access></access-policy>')
+        findings = run(self._eng(base_url, self._serve(crossdomain=cd, clientaccess=ca)))
+        policies = {f.raw.get("policy") for f in findings if f.severity == Severity.MEDIUM}
+        assert policies == {"crossdomain.xml", "clientaccesspolicy.xml"}
+
+    def test_network_error_is_swallowed(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        class _Boom(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("down")
+
+        assert run(self._eng(base_url, _Boom())) == []
