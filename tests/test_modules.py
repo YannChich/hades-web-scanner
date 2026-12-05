@@ -11773,3 +11773,55 @@ class TestCrossdomainPolicy:
                 raise httpx.ConnectError("down")
 
         assert run(self._eng(base_url, _Boom())) == []
+
+
+# ---------------------------------------------------------------------------
+# email_exposure tests (harvested address surface)
+# ---------------------------------------------------------------------------
+
+class TestEmailExposure:
+    def _eng(self, url, emails=None, pages=None):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(
+            emails=set(emails or []), pages=pages or {}))
+        return eng
+
+    def test_no_emails_returns_single_info(self):
+        from scanner.web.email_exposure import run
+        findings = run(self._eng("https://example.com", emails=[],
+                                 pages={"https://example.com/": "<html></html>"}))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "None Found" in findings[0].title and findings[0].raw["pages_crawled"] == 1
+
+    def test_on_domain_email_is_low(self):
+        from scanner.web.email_exposure import run
+        findings = run(self._eng("https://example.com", emails=["ceo@example.com"]))
+        f = findings[0]
+        assert f.severity == Severity.LOW and f.raw["on_domain"] is True
+        assert "on-domain" in f.title and f.raw["domain"] == "example.com"
+
+    def test_subdomain_email_counts_as_on_domain(self):
+        from scanner.web.email_exposure import run
+        findings = run(self._eng("https://www.example.com", emails=["it@mail.example.com"]))
+        assert findings[0].raw["on_domain"] is True and findings[0].severity == Severity.LOW
+
+    def test_third_party_email_is_info(self):
+        from scanner.web.email_exposure import run
+        findings = run(self._eng("https://example.com", emails=["someone@gmail.com"]))
+        f = findings[0]
+        assert f.severity == Severity.INFO and f.raw["on_domain"] is False
+        assert "on-domain" not in f.title
+
+    def test_sorted_and_mixed(self):
+        from scanner.web.email_exposure import run
+        findings = run(self._eng("https://example.com",
+                                 emails=["zed@gmail.com", "admin@example.com"]))
+        # emails are sorted, so admin@example.com comes first
+        assert findings[0].raw["email"] == "admin@example.com"
+        assert {f.raw["on_domain"] for f in findings} == {True, False}
+
+    def test_malformed_address_without_at(self):
+        from scanner.web.email_exposure import run
+        findings = run(self._eng("https://example.com", emails=["notanemail"]))
+        assert findings[0].raw["domain"] == "" and findings[0].raw["on_domain"] is False
