@@ -35,7 +35,7 @@
 > (`check_imports` + `pytest` must still pass), and changes **no** scan behaviour or the detection-first
 > philosophy. Order below is the recommended priority.
 
-- [ ] **Packaging — `pyproject.toml` + console entry point.** Add project metadata (name, version,
+- [x] **Packaging — `pyproject.toml` + console entry point.** Add project metadata (name, version,
   description, authors, license, Python `>=3.10`, dependencies mirroring `requirements.txt`) and a
   `[project.scripts]` `hades = "main:cli"` entry point so the tool installs with `pip install .` and
   runs as a `hades` command. Single-source the version (e.g. `__version__` in the root package) and
@@ -258,6 +258,14 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-06 — **Engineering-hardening sprint, item 1: packaging. Suite 948 → 954 green.** Hades is now
+  installable rather than clone-only: a `pyproject.toml` (setuptools, flat layout) declares the project
+  metadata, mirrors the core `requirements.txt` deps, exposes optional extras (`browser`/`tls`/`full`/
+  `dev`) and a `[project.scripts]` `hades = "main:cli"` console entry point, so `pip install .` puts a
+  `hades` command on the PATH (verified in a clean venv). The version is single-sourced in a new
+  top-level `_version.py`, re-exported by the root package, derived dynamically by pyproject, and read
+  by `main.py` (banner tagline + setup user-agent) and a new `--version`/`-V` flag. No scan behaviour
+  change. 6 tests.
 - 2026-12-05 — **Coverage-hardening + one new detector; suite 848 → 948 green.** Balanced session across
   Track-1 (new module) and Track-3 (accuracy + coverage): (1) **Track-1** — new `crossdomain_policy`
   module (CWE-942): parses `/crossdomain.xml` and `/clientaccesspolicy.xml` and flags overly-permissive
