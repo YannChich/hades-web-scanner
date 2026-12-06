@@ -1,0 +1,56 @@
+# Hades — pinned, reproducible dependency lock.
+#
+# This is the EXACT, fully-resolved version set for Hades' core runtime plus the
+# test runner — the dependency tree needed to run the quality gate
+# (`tools/check_imports.py` + `pytest`). It is generated from a clean virtual
+# environment resolving `requirements.txt`'s "Core (required)" block + pytest,
+# then `pip freeze`. Install with:
+#
+#     pip install -r requirements.lock
+#
+# `requirements.txt` stays the loose, human-facing spec (minimum versions,
+# comments, optional extras). This lock is the machine-facing pin that protects
+# the daily autonomous session and CI from a silent break when an upstream
+# dependency publishes a new, incompatible release. Regenerate it in a clean
+# venv whenever `requirements.txt`'s core set changes.
+#
+# The optional extras (playwright, sslyze) are intentionally NOT locked here:
+# they are heavy, gracefully-skipped add-ons that the test suite never needs.
+#
+# Generated on Python 3.13.
+
+# ── Direct core dependencies ────────────────────────────────────────────────
+beautifulsoup4==4.15.0
+cryptography==51.0.1
+dnspython==2.9.2
+httpx==0.29.0
+loguru==0.8.0
+lxml==6.2.1
+Markdown==3.11.4
+mmh3==5.3.2
+python-whois==0.9.6
+rich==15.0.0
+
+# ── Dev / test runner ───────────────────────────────────────────────────────
+pytest==9.2.0
+
+# ── Transitive dependencies (pinned for a fully reproducible tree) ───────────
+anyio==4.16.0
+certifi==2026.11.20
+cffi==2.1.1
+h11==0.16.0
+httpcore==1.0.9
+idna==3.21
+iniconfig==2.3.1
+markdown-it-py==4.3.0
+mdurl==0.1.2
+packaging==26.4
+pluggy==1.7.0
+pycparser==3.12
+Pygments==2.21.0
+python-dateutil==4.0.0
+soupsieve==4.1.4
+typing_extensions==4.16.0
+tzdata==2026.6
+# tomli is only needed on Python < 3.11 (stdlib tomllib on 3.11+).
+tomli==2.2.1 ; python_version < "3.11"
