@@ -20,7 +20,7 @@ try:
 except ImportError:                      # tiny optional dep — degrade gracefully if it's missing
     mmh3 = None  # type: ignore[assignment]
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "favicon_hash"
 

@@ -24,8 +24,7 @@ import uuid
 import httpx
 from loguru import logger
 
-from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "http_methods"
 
@@ -74,7 +73,7 @@ def _verify_put(engine: ScanEngine) -> tuple[str, str]:
     return "rejected", f"PUT returned {put.status_code}"
 
 
-def _method_rejected_on_probe(engine: ScanEngine, method: str) -> "bool | None":
+def _method_rejected_on_probe(engine: ScanEngine, method: str) -> bool | None:
     """Probe *method* against a NEW random, non-existent path and report whether the server rejects it.
 
     This is non-destructive: the path does not exist, so a DELETE/PATCH cannot remove or alter any real

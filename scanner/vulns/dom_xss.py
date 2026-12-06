@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from loguru import logger
 
 from scanner import browser as br
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 # Findings are attributed to xss_detect (module 33) — this is a verification pass, not a new module.
 MODULE = "xss_detect"

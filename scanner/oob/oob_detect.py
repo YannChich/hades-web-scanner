@@ -17,7 +17,7 @@ import time
 
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.oob.listener import OOBListener
 from scanner.oob.tunnel import Tunnel
 from scanner.severity import sort_by_severity

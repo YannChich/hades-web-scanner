@@ -18,11 +18,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from scanner.engine import Finding, Severity            # noqa: E402
+from scanner.engine import Finding, Severity  # noqa: E402
+from scanner.output.report_html import generate_html  # noqa: E402
 from scanner.vulns import command_injection, sqli_detect, xss_detect  # noqa: E402
-from scanner.vulns._common import Injector              # noqa: E402
-from scanner.web import headers_check                   # noqa: E402
-from scanner.output.report_html import generate_html    # noqa: E402
+from scanner.vulns._common import Injector  # noqa: E402
+from scanner.web import headers_check  # noqa: E402
 
 TARGET = "http://testaspnet.vulnweb.com/"
 

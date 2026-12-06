@@ -6,10 +6,10 @@ Run with:  pytest tests/test_modules.py -v
 """
 from __future__ import annotations
 
-import sys
-import os
 import json
-from datetime import datetime, timezone, timedelta
+import os
+import sys
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlparse
 
@@ -19,9 +19,8 @@ import pytest
 # Ensure `import scanner.*` and `import config` resolve from webscan/
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.output.scorer import calculate_score
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -144,6 +143,7 @@ class TestFindingTaxonomy:
         """A typo in a CWE / OWASP / MITRE tag silently ships a wrong framework label on every finding
         of that module. Lock the shapes so a bad entry fails CI instead."""
         import re as _re
+
         import config
         cwe_re = _re.compile(r"^CWE-\d+$")
         owasp_re = _re.compile(r"^(?:A\d{2}:2021|LLM\d{2}:2025) .+")
@@ -220,8 +220,9 @@ class TestVerificationStatus:
         assert f.raw["verification"] == "payload reflected unencoded"
 
     def test_json_report_exposes_verification(self, tmp_path):
-        from scanner.output.report_json import generate_json
         import json
+
+        from scanner.output.report_json import generate_json
         f = Finding(module="sqli_detect", title="SQLi", description="", severity=Severity.CRITICAL,
                     raw={"verified": True, "verification": "true/false pages differ"})
         path = generate_json([f], "http://t", 10, output_path=str(tmp_path))
@@ -243,7 +244,9 @@ class TestVerificationStatus:
 
     def test_console_shows_verified_marker(self):
         import io
+
         from rich.console import Console
+
         from scanner.output import console as con
         saved = con.console
         con.console = Console(file=io.StringIO(), width=160, force_terminal=False)
@@ -259,7 +262,7 @@ class TestVerificationStatus:
 
     def test_ssti_finding_is_verified(self):
         from scanner.vulns._common import Injector
-        from scanner.vulns.ssti_detect import _test, _PRODUCT, _PRODUCT2, _PROBES
+        from scanner.vulns.ssti_detect import _PROBES, _PRODUCT, _PRODUCT2, _test
         payload = _PROBES[0][0]
         confirm = payload.replace("9787*7919", "8209*7883")
 
@@ -278,7 +281,7 @@ class TestVerificationStatus:
 
     def test_command_injection_output_based_is_verified(self):
         from scanner.vulns._common import Injector
-        from scanner.vulns.command_injection import _test, _OUTPUT_PAYLOADS
+        from scanner.vulns.command_injection import _OUTPUT_PAYLOADS, _test
         payload = _OUTPUT_PAYLOADS[0]
         inj = Injector(label="URL parameter 'cmd'", param="cmd",
                        inject=lambda p: _resp("uid=0(root) gid=0(root)" if p == payload else "x"),
@@ -289,7 +292,7 @@ class TestVerificationStatus:
 
     def test_ssrf_inband_finding_is_verified(self):
         from scanner.vulns._common import Injector
-        from scanner.vulns.ssrf_detect import _test, _PAYLOADS
+        from scanner.vulns.ssrf_detect import _PAYLOADS, _test
         aws_payload = _PAYLOADS[0][0]
         inj = Injector(label="URL parameter 'url'", param="url",
                        inject=lambda p: _resp(_REAL_AWS_META if p == aws_payload else "", 200),
@@ -383,6 +386,7 @@ class TestSarifExport:
 
     def test_generate_writes_valid_json(self, tmp_path):
         import json
+
         from scanner.output.report_sarif import generate_sarif
         path = generate_sarif(self._findings(), "http://t", output_path=str(tmp_path))
         assert path and path.endswith(".sarif")
@@ -391,8 +395,8 @@ class TestSarifExport:
 
 class TestNoiseGovernor:
     def test_backoff_grows_and_caps(self):
-        from scanner.engine import RateLimiter
         from config import BACKOFF_FACTOR, MAX_BACKOFF_PENALTY
+        from scanner.engine import RateLimiter
         rl = RateLimiter(0.5, 5, jitter=0.0)
         assert rl.penalty == 1.0
         assert rl.back_off() == pytest.approx(BACKOFF_FACTOR)
@@ -413,6 +417,7 @@ class TestNoiseGovernor:
 
     def test_retry_after_pauses_acquire(self):
         import time
+
         from scanner.engine import RateLimiter
         rl = RateLimiter(0.01, 5, jitter=0.0)
         rl.back_off(retry_after=0.25)
@@ -423,6 +428,7 @@ class TestNoiseGovernor:
     def test_parse_retry_after_forms(self):
         import email.utils
         from datetime import datetime, timedelta, timezone
+
         from scanner.engine import _parse_retry_after
         assert _parse_retry_after("7") == 7.0
         assert _parse_retry_after(None) is None
@@ -508,8 +514,8 @@ class TestCoverageLedger:
         assert cov["modules"]["ran"] == ["sqli_detect"]
 
     def test_not_run_lists_untested_catalog_modules(self):
-        from scanner.output.coverage import build_coverage
         from config import ALL_MODULES
+        from scanner.output.coverage import build_coverage
         cov = build_coverage(self._stats(), self._paths(), [], profile="full")
         attempted = {"headers_check", "sqli_detect", "xss_detect", "dir_scan"}
         catalog = {m.split(".")[-1] for m in ALL_MODULES}
@@ -556,7 +562,9 @@ class TestCoverageLedger:
 
     def test_console_coverage_line(self):
         import io
+
         from rich.console import Console
+
         from scanner.output import console as con
         from scanner.output.coverage import build_coverage
         saved = con.console
@@ -592,6 +600,7 @@ class TestCoverageLedger:
 def fake_skills_repo(tmp_path, monkeypatch):
     """Build a minimal skills library on disk and point skills_kb at it."""
     import json as _json
+
     from scanner.intel import skills_kb
 
     repo = tmp_path / "skills-lib"
@@ -821,6 +830,7 @@ class TestLLMRecon:
     def test_active_injection_leak_jailbreak_output(self):
         """Under --exploit, the full offensive suite confirms injection, leak, jailbreak and XSS output."""
         import json as _json
+
         from scanner.ai import llm_recon
 
         class _T(httpx.BaseTransport):
@@ -861,6 +871,7 @@ class TestLLMRecon:
 
     def test_run_emits_exposure_score_and_panel(self):
         from unittest.mock import MagicMock
+
         from scanner.ai import llm_recon
         from scanner.crawler import CrawlResult
 
@@ -979,7 +990,7 @@ class TestSSRFAccuracy:
 
     def test_ssrf_detect_flags_real_metadata(self):
         from scanner.vulns._common import Injector
-        from scanner.vulns.ssrf_detect import _test, _PAYLOADS
+        from scanner.vulns.ssrf_detect import _PAYLOADS, _test
         aws_payload = _PAYLOADS[0][0]
         inj = Injector(label="URL parameter 'url'", param="url",
                        inject=lambda p: _resp(_REAL_AWS_META if p == aws_payload else "", 200),
@@ -1023,16 +1034,16 @@ class TestSSRFAccuracy:
         assert f is not None and f.raw["signal"] == signal
 
     def test_engage_ssrf_ignores_reflected_page(self):
-        from scanner.vulns._common import Injector
         from scanner.offensive.engage import _exploit_ssrf
+        from scanner.vulns._common import Injector
         inj = Injector(label="URL parameter 'RetURL'", param="RetURL",
                        inject=lambda p: _resp(_REFLECTED_PAGE),
                        proof=lambda p: "https://t/?RetURL=" + p, url="https://t/?RetURL=1")
         assert _exploit_ssrf(inj, None) is None
 
     def test_engage_ssrf_proves_on_real_metadata(self):
-        from scanner.vulns._common import Injector
         from scanner.offensive.engage import _exploit_ssrf
+        from scanner.vulns._common import Injector
         inj = Injector(label="URL parameter 'url'", param="url",
                        inject=lambda p: _resp("ami-id\ninstance-id\nlocal-ipv4\niam/security-credentials/role"),
                        proof=lambda p: "https://t/?url=" + p, url="https://t/?url=1")
@@ -1079,6 +1090,7 @@ class TestSSIDetect:
     def test_date_local_only_server_detected(self, base_url):
         """A server that leaves DATE_GMT empty but evaluates DATE_LOCAL must still be caught."""
         from urllib.parse import unquote
+
         from scanner.vulns.ssi_detect import run
 
         class _T(httpx.BaseTransport):
@@ -1278,6 +1290,7 @@ class TestXxeDetect:
     def test_entity_expansion_canary_is_verified_medium(self, base_url):
         """A parser that expands our benign internal entity proves entity processing (MEDIUM, verified)."""
         import re as _re
+
         from scanner.vulns.xxe_detect import run
 
         class _T(httpx.BaseTransport):
@@ -1349,8 +1362,8 @@ class TestXxeDetect:
         assert "none detected" in findings[0].title.lower()
 
     def test_safe_mode_skips_scan(self):
-        from scanner.vulns.xxe_detect import run
         from config import SAFE_MODE_RATE_DELAY
+        from scanner.vulns.xxe_detect import run
 
         eng = ScanEngine("https://example.com", rate_delay=SAFE_MODE_RATE_DELAY)
         findings = run(eng)
@@ -1358,8 +1371,8 @@ class TestXxeDetect:
         assert "safe mode" in findings[0].title.lower()
 
     def test_candidates_prefer_xml_looking_paths(self, base_url):
-        from scanner.vulns.xxe_detect import _candidates
         from scanner.crawler import CrawlResult
+        from scanner.vulns.xxe_detect import _candidates
 
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(
@@ -1469,7 +1482,7 @@ class TestCVE:
         assert ambiguous == []
 
     def test_version_compare_and_range(self):
-        from scanner.cve.version_matcher import version_compare, in_affected_range, version_known
+        from scanner.cve.version_matcher import in_affected_range, version_compare, version_known
         assert version_compare("1.18.0", "1.21.0") < 0
         assert version_compare("1.0.0", "1.0.0-rc1") > 0          # release > pre-release
         assert version_compare("2.0", "2.0.0") == 0
@@ -1510,8 +1523,8 @@ class TestCVE:
         assert any(c.kev for c in kept)                          # the KEV one survives the cut
 
     def test_report_to_finding(self):
-        from scanner.cve.report import to_finding
         from scanner.cve.models import CveFinding
+        from scanner.cve.report import to_finding
         from scanner.engine import Severity
         cf = CveFinding(cve_id="CVE-2021-23017", vendor="nginx", product="nginx",
                         detected_version="1.18.0", affected_range="< 1.21.0", cvss_score=9.8,
@@ -1526,7 +1539,8 @@ class TestCVE:
         assert f.raw["confidence"] == "high"                     # mapped for the scorer
 
     def test_update_if_missing_and_stale(self, tmp_path, monkeypatch):
-        from scanner.cve import db as cvedb, feed_downloader as fd
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
         monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "v.sqlite")
         built = {"n": 0}
         monkeypatch.setattr(fd, "build_database", lambda: (built.__setitem__("n", built["n"] + 1) or True))
@@ -1536,10 +1550,12 @@ class TestCVE:
         assert fd.update_vulndb_if_stale(7) is True and built["n"] == 2      # stale -> build again
 
     def test_detector_end_to_end(self, tmp_path, monkeypatch):
-        from scanner.cve import db as cvedb, feed_downloader as fd, detector
+        from scanner.cve import db as cvedb
+        from scanner.cve import detector
+        from scanner.cve import feed_downloader as fd
         from scanner.cve.db import get_conn
-        from scanner.cve.kev_parser import ingest as kev_ingest
         from scanner.cve.epss_parser import ingest as epss_ingest
+        from scanner.cve.kev_parser import ingest as kev_ingest
         from scanner.cve.nvd_parser import ingest as nvd_ingest
         from scanner.engine import ScanEngine
 
@@ -1574,6 +1590,7 @@ class TestCVE:
 
     def test_nvd_date_windows(self):
         from datetime import datetime, timezone
+
         from scanner.cve.feed_downloader import _date_windows, _nvd_date
         d = datetime(2024, 1, 1, tzinfo=timezone.utc)
         assert _nvd_date(d) == "2024-01-01T00:00:00.000+00:00"
@@ -1598,7 +1615,9 @@ class TestCVE:
 
     def test_full_corpus_pagination_then_offline_match(self, tmp_path, monkeypatch):
         """Bulk-load paginates the whole corpus locally, then the detector matches with no network."""
-        from scanner.cve import db as cvedb, feed_downloader as fd, detector
+        from scanner.cve import db as cvedb
+        from scanner.cve import detector
+        from scanner.cve import feed_downloader as fd
         from scanner.cve.models import DetectedTech
         from scanner.engine import ScanEngine
 
@@ -1644,10 +1663,12 @@ class TestCVE:
                 "versionEndExcluding": "1.21.0"}]}]}]}}
 
     def test_cve_year_filter_excludes_pre_2020(self, tmp_path, monkeypatch):
-        from scanner.cve import db as cvedb, detector, feed_downloader as fd
+        from scanner.cve import db as cvedb
+        from scanner.cve import detector
+        from scanner.cve import feed_downloader as fd
         from scanner.cve.db import get_conn, set_sync_state
-        from scanner.cve.nvd_parser import ingest as nvd_ingest
         from scanner.cve.models import DetectedTech
+        from scanner.cve.nvd_parser import ingest as nvd_ingest
         from scanner.engine import ScanEngine
 
         assert detector._cve_year("CVE-2019-1111") == 2019 and detector._cve_year("CVE-7C51") == 0
@@ -1707,6 +1728,7 @@ class TestOOB:
 
     def test_listener_records_callback(self):
         import time
+
         from scanner.oob.listener import OOBListener
         lis = OOBListener(public_host="127.0.0.1", bind="127.0.0.1")
         lis.start()
@@ -1728,6 +1750,7 @@ class TestOOB:
     def test_detects_blind_ssrf_via_callback(self):
         """A target that fetches the injected URL (blind SSRF) triggers an OAST callback."""
         from urllib.parse import parse_qs, urlparse
+
         from scanner.engine import ScanEngine
         from scanner.oob import oob_detect
 
@@ -1793,6 +1816,7 @@ class TestOOBConfirm:
 
     def test_enabled_confirmer_records_real_callback(self):
         import time
+
         from scanner.oob.oob_confirm import OOBConfirmer
         eng = self._Eng(exploit=True, oob_host="127.0.0.1")
         eng.oob_wait = 0.4
@@ -1825,8 +1849,8 @@ class TestEngage:
         assert f.raw["engage_category"] == "rce"
 
     def test_exploit_cmd_captures_rce(self):
-        from scanner.vulns._common import Injector
         from scanner.offensive.engage import _exploit_cmd
+        from scanner.vulns._common import Injector
 
         class _Resp:
             text = "result: uid=0(root) gid=0(root) groups=0(root)"
@@ -1905,7 +1929,7 @@ class TestEngage:
 
     # ── exploit-chain surfacing (recon → entry → impact) ──────────────────
     def test_kill_chain_orders_entry_then_impact(self):
-        from scanner.offensive.engage import build_kill_chain, RECON, ENTRY, IMPACT
+        from scanner.offensive.engage import ENTRY, IMPACT, RECON, build_kill_chain
         findings = [
             # recon context
             Finding(module="sensitive_files", title="robots.txt exposed", description="",
@@ -1929,7 +1953,7 @@ class TestEngage:
         assert all("Engagement Result" not in s.title for _, steps in chain for s in steps)
 
     def test_kill_chain_dedupes_and_uses_existing_commands(self):
-        from scanner.offensive.engage import build_kill_chain, ENTRY
+        from scanner.offensive.engage import ENTRY, build_kill_chain
         # two findings carrying the same command collapse to one step; command comes from existing data
         f1 = Finding(module="idor_detect", title="Confirmed IDOR", description="", severity=Severity.HIGH,
                      verified=True, raw={"proof_url": "https://t/doc?id=6"})
@@ -2276,7 +2300,8 @@ class TestSslCheck:
 
     @staticmethod
     def _self_signed(key, sig_hash):
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta, timezone
+
         from cryptography import x509
         from cryptography.x509.oid import NameOID
         now = datetime.now(timezone.utc)
@@ -2303,8 +2328,9 @@ class TestSslCheck:
         assert _check_signature_algorithm(cert) is None
 
     def test_weak_1024_bit_rsa_key_flagged(self):
-        from cryptography.hazmat.primitives.asymmetric import rsa
         from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
         from scanner.recon.ssl_check import _check_key_strength
         cert = self._self_signed(rsa.generate_private_key(public_exponent=65537, key_size=1024),
                                  hashes.SHA256())
@@ -2312,8 +2338,9 @@ class TestSslCheck:
         assert f and f.severity == Severity.HIGH and f.raw["key_size"] == 1024
 
     def test_strong_2048_bit_rsa_key_not_flagged(self):
-        from cryptography.hazmat.primitives.asymmetric import rsa
         from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
         from scanner.recon.ssl_check import _check_key_strength
         cert = self._self_signed(rsa.generate_private_key(public_exponent=65537, key_size=2048),
                                  hashes.SHA256())
@@ -2327,8 +2354,8 @@ class TestSslCheck:
 class TestSqliDetect:
     def test_sql_error_in_response_is_critical(self, base_url):
         """Injected parameter returning a MySQL error must produce a Critical finding."""
-        from scanner.vulns.sqli_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.sqli_detect import run
 
         sql_error_html = (
             '<html><body>'
@@ -2359,8 +2386,8 @@ class TestSqliDetect:
 
     def test_preexisting_sql_error_text_is_not_false_positive(self, base_url):
         """A page that always prints SQL-error-like text (clean baseline included) is not SQLi."""
-        from scanner.vulns.sqli_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.sqli_detect import run
 
         err = "<html>You have an error in your SQL syntax near the manual</html>"
 
@@ -2376,8 +2403,8 @@ class TestSqliDetect:
 
     def test_no_params_returns_info(self, base_url):
         """No parametrised URLs from the crawl must return an Info finding, not Critical."""
-        from scanner.vulns.sqli_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.sqli_detect import run
 
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult())
@@ -2388,8 +2415,8 @@ class TestSqliDetect:
 
     def test_safe_mode_skips_scan(self):
         """Safe mode (rate_delay >= SAFE_MODE_RATE_DELAY) must skip injection."""
-        from scanner.vulns.sqli_detect import run
         from config import SAFE_MODE_RATE_DELAY
+        from scanner.vulns.sqli_detect import run
 
         eng = ScanEngine("https://example.com", rate_delay=SAFE_MODE_RATE_DELAY)
         eng.get = MagicMock(return_value=httpx.Response(200, text=""))
@@ -2402,8 +2429,8 @@ class TestSqliDetect:
 
     def test_boolean_based_blind_detected(self, base_url):
         """TRUE≈baseline and FALSE≠baseline must be detected as boolean-based blind SQLi."""
-        from scanner.vulns.sqli_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.sqli_detect import run
 
         long_page = "<html>" + "A" * 600 + "record found</html>"
         short_page = "<html>no record</html>"
@@ -2426,8 +2453,8 @@ class TestSqliDetect:
 
     def test_waf_block_on_false_payload_is_not_boolean_sqli(self, base_url):
         """A WAF 403 block on the FALSE payload (not the TRUE one) must not fake a boolean split."""
-        from scanner.vulns.sqli_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.sqli_detect import run
 
         baseline = "<html>" + "A" * 600 + " record found</html>"
 
@@ -2448,8 +2475,8 @@ class TestSqliDetect:
     def test_generic_error_page_is_not_error_based_sqli(self, base_url):
         """An endpoint that returns a DB-error-looking page for ANY odd input (not just a SQL
         metacharacter) must not be flagged error-based — the benign control value triggers it too."""
-        from scanner.vulns.sqli_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.sqli_detect import run
 
         err = "<html>Database error: you have an error in your SQL syntax</html>"
 
@@ -2469,8 +2496,8 @@ class TestSqliDetect:
 
     def test_time_based_requires_reproduced_delay(self, base_url, monkeypatch):
         """A one-off slow response (network spike) that does not reproduce must not be time-based SQLi."""
-        from scanner.vulns import sqli_detect
         from scanner.crawler import CrawlResult
+        from scanner.vulns import sqli_detect
 
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/p?id=1"]))
@@ -2494,9 +2521,10 @@ class TestSqliDetect:
     def test_dynamic_page_does_not_fake_boolean_sqli(self, base_url):
         """A page whose body changes every request (CSRF token / timestamp) must not be read as a
         boolean-blind split: the stability probe sees two clean responses already differ and skips it."""
-        from scanner.vulns.sqli_detect import run
-        from scanner.crawler import CrawlResult
         import itertools
+
+        from scanner.crawler import CrawlResult
+        from scanner.vulns.sqli_detect import run
 
         counter = itertools.count()
 
@@ -2518,8 +2546,8 @@ class TestSqliDetect:
         assert not any(f.raw.get("technique") == "boolean-based blind" for f in findings)
 
     def test_finding_includes_sqlmap_and_proof_link(self, base_url):
-        from scanner.vulns.sqli_detect import _finding
         from scanner.output.console import _verify_url
+        from scanner.vulns.sqli_detect import _finding
 
         f = _finding(f"{base_url}/c?id=1", "id", "boolean-based blind", "1 AND 1=1", "")
         assert f.raw["sqlmap"].startswith('sqlmap -u "') and "--technique=B" in f.raw["sqlmap"]
@@ -2529,8 +2557,8 @@ class TestSqliDetect:
 
     def test_time_based_blind_detected(self, base_url, monkeypatch):
         """A sleep payload whose delay scales with the requested time is time-based blind SQLi."""
-        from scanner.vulns import sqli_detect
         from scanner.crawler import CrawlResult
+        from scanner.vulns import sqli_detect
 
         # Benign responses so error/boolean stages do not fire.
         eng = ScanEngine(base_url, rate_delay=0)
@@ -2672,8 +2700,9 @@ class TestNosqliDetect:
 
     def test_error_signature_detected(self, base_url):
         """A Mongo driver error introduced by a quote payload is error-based NoSQLi."""
-        from scanner.vulns.nosqli_detect import run
         from urllib.parse import unquote_plus
+
+        from scanner.vulns.nosqli_detect import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -2724,8 +2753,9 @@ class TestNosqliDetect:
     def test_dynamic_page_does_not_fake_operator_split(self, base_url):
         """A page whose body varies every request must not be read as a $ne/$eq operator split:
         the stability probe sees two clean fetches already differ and skips the split stage."""
-        from scanner.vulns.nosqli_detect import run
         import itertools
+
+        from scanner.vulns.nosqli_detect import run
 
         counter = itertools.count()
 
@@ -2744,8 +2774,8 @@ class TestNosqliDetect:
         assert not any(f.raw.get("technique") == "operator split" for f in findings)
 
     def test_no_params_returns_info(self, base_url):
-        from scanner.vulns.nosqli_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.nosqli_detect import run
 
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult())
@@ -2753,8 +2783,8 @@ class TestNosqliDetect:
         assert all(f.severity == Severity.INFO for f in findings)
 
     def test_safe_mode_skips_scan(self):
-        from scanner.vulns.nosqli_detect import run
         from config import SAFE_MODE_RATE_DELAY
+        from scanner.vulns.nosqli_detect import run
 
         eng = ScanEngine("https://example.com", rate_delay=SAFE_MODE_RATE_DELAY)
         findings = run(eng)
@@ -2843,8 +2873,9 @@ class TestXssDetect:
     def test_encoded_reflection_is_informational_not_an_alert(self, base_url):
         """A properly-encoded reflection is not a vulnerability: it is reported INFO (a reflection
         point), never a LOW/HIGH alert — this is the main XSS false-positive source removed."""
-        from scanner.vulns.xss_detect import run
         import html as htmllib
+
+        from scanner.vulns.xss_detect import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -2942,9 +2973,9 @@ class TestXssDetect:
 
     def test_stored_xss_via_form_is_high(self, base_url, monkeypatch):
         """Value not echoed in the POST response but rendered unescaped on a display page → Stored XSS."""
-        from scanner.vulns.xss_detect import run
-        from scanner.vulns import dom_xss
         from scanner.crawler import CrawlResult, Form
+        from scanner.vulns import dom_xss
+        from scanner.vulns.xss_detect import run
         monkeypatch.setattr(dom_xss, "candidates", lambda e: [])   # this test covers the httpx pass only
 
         class _T(httpx.BaseTransport):
@@ -2975,10 +3006,11 @@ class TestXssDetect:
     def test_stored_encoded_value_is_informational(self, base_url, monkeypatch):
         """A stored value echoed *escaped* on the display page is INFO (reflection point), never a
         HIGH stored XSS and no longer a LOW alert."""
-        from scanner.vulns.xss_detect import run
-        from scanner.vulns import dom_xss
-        from scanner.crawler import CrawlResult, Form
         import html as htmllib
+
+        from scanner.crawler import CrawlResult, Form
+        from scanner.vulns import dom_xss
+        from scanner.vulns.xss_detect import run
         monkeypatch.setattr(dom_xss, "candidates", lambda e: [])   # this test covers the httpx pass only
 
         class _T(httpx.BaseTransport):
@@ -3032,8 +3064,8 @@ class TestDomXss:
         assert dom_xss._fired_token(_FakePage([]), "tok4") == ""
 
     def test_candidates_prioritise_textish_form_pages(self, monkeypatch):
-        from scanner.vulns import dom_xss
         from scanner.crawler import CrawlResult, Form
+        from scanner.vulns import dom_xss
         monkeypatch.undo()                                  # exercise the real candidates()
         f_text = Form(action="http://app.test/post", method="post",
                       fields={"message": "x"}, source_url="http://app.test/board")
@@ -3107,10 +3139,10 @@ class TestDomXss:
 
     def test_run_emits_info_hint_when_browser_unavailable(self, base_url, monkeypatch):
         """With forms present but no browser, xss_detect surfaces a single INFO install hint."""
-        from scanner.vulns.xss_detect import run
-        from scanner.vulns import dom_xss
         from scanner import browser
         from scanner.crawler import CrawlResult, Form
+        from scanner.vulns import dom_xss
+        from scanner.vulns.xss_detect import run
         monkeypatch.setattr(browser, "ensure_chromium", lambda: False)
         monkeypatch.setattr(dom_xss, "candidates", lambda e: ["http://hint.test/board"])
 
@@ -3171,8 +3203,8 @@ class TestCommandInjection:
         assert not [f for f in run(eng) if f.raw.get("technique") == "output-based"]
 
     def test_time_based_is_critical(self, base_url, monkeypatch):
-        from scanner.vulns import command_injection
         from scanner.crawler import CrawlResult
+        from scanner.vulns import command_injection
 
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/c?q=1"]))
@@ -3193,8 +3225,8 @@ class TestCommandInjection:
 
     def test_time_based_requires_reproduced_delay(self, base_url, monkeypatch):
         """A one-off slow response that does not reproduce must not be reported as time-based RCE."""
-        from scanner.vulns import command_injection
         from scanner.crawler import CrawlResult
+        from scanner.vulns import command_injection
 
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/c?q=1"]))
@@ -3216,8 +3248,8 @@ class TestCommandInjection:
         assert not [f for f in command_injection.run(eng) if f.raw.get("technique") == "time-based"]
 
     def test_safe_mode_skips(self):
-        from scanner.vulns.command_injection import run
         from config import SAFE_MODE_RATE_DELAY
+        from scanner.vulns.command_injection import run
         eng = ScanEngine("https://example.com", rate_delay=SAFE_MODE_RATE_DELAY)
         findings = run(eng)
         assert len(findings) == 1 and "safe mode" in findings[0].title.lower()
@@ -3225,8 +3257,9 @@ class TestCommandInjection:
 
 class TestSSTI:
     def test_evaluated_expression_is_critical(self, base_url):
-        from scanner.vulns.ssti_detect import run
         import re as _re
+
+        from scanner.vulns.ssti_detect import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -3245,7 +3278,7 @@ class TestSSTI:
     def test_echo_of_product_without_evaluation_is_not_flagged(self, base_url):
         """A page that returns the FIRST magic product for any input but does not actually evaluate
         arithmetic (the confirmation expression's product never appears) must not be flagged."""
-        from scanner.vulns.ssti_detect import run, _PRODUCT
+        from scanner.vulns.ssti_detect import _PRODUCT, run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -3273,7 +3306,7 @@ class TestSSTI:
 
     def test_preexisting_product_not_false_positive(self, base_url):
         """A page that always contains the product number (e.g. a real order id) is not SSTI."""
-        from scanner.vulns.ssti_detect import run, _PRODUCT
+        from scanner.vulns.ssti_detect import _PRODUCT, run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -3284,8 +3317,9 @@ class TestSSTI:
 
     def test_smarty_bare_brace_evaluated_is_critical(self, base_url):
         """The bare-brace {a*b} (Smarty/Velocity) syntax is evaluated → Critical SSTI."""
-        from scanner.vulns.ssti_detect import run
         import re as _re
+
+        from scanner.vulns.ssti_detect import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -3343,6 +3377,7 @@ class TestLFI:
         """A page that always serves a base64 blob decoding to PHP (regardless of our payload) is not a
         php://filter disclosure — the per-signature baseline guard sees it already present."""
         import base64 as _b64
+
         from scanner.vulns.lfi_detect import run
         blob = _b64.b64encode(b"<?php echo 'hello'; ?>").decode()
 
@@ -3355,8 +3390,9 @@ class TestLFI:
 
     def test_windows_winini_read_is_high(self, base_url):
         """A Windows path payload that returns win.ini content is a confirmed HIGH read."""
-        from scanner.vulns.lfi_detect import run
         from urllib.parse import unquote_plus
+
+        from scanner.vulns.lfi_detect import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -3372,8 +3408,9 @@ class TestLFI:
     def test_php_filter_source_disclosure_is_high(self, base_url):
         """A php://filter base64 blob that decodes to PHP source is a confirmed HIGH read."""
         import base64 as _b64
-        from scanner.vulns.lfi_detect import run
         from urllib.parse import unquote_plus
+
+        from scanner.vulns.lfi_detect import run
 
         blob = _b64.b64encode(b"<?php $db_password = 'supersecret'; // config ?>").decode()
 
@@ -3443,8 +3480,9 @@ class TestOpenRedirect:
 
     def test_scheme_relative_bypass_detected(self, base_url):
         """An app that blocks https:// but still follows a scheme-relative //host is an open redirect."""
-        from scanner.vulns.open_redirect import run
         from urllib.parse import unquote
+
+        from scanner.vulns.open_redirect import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -3524,16 +3562,16 @@ class TestCRLFDetect:
 
     def test_safe_mode_skips(self, base_url):
         import config
-        from scanner.vulns.crlf_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.crlf_detect import run
         eng = ScanEngine(base_url, rate_delay=config.SAFE_MODE_RATE_DELAY)
         eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/r?p=1"]))
         findings = run(eng)
         assert findings[0].severity == Severity.INFO and "Safe Mode" in findings[0].title
 
     def test_no_params_is_info(self, base_url):
-        from scanner.vulns.crlf_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.crlf_detect import run
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult())
         findings = run(eng)
@@ -4513,8 +4551,9 @@ class TestHttpMethods:
 
 class TestBrokenLinks:
     def _eng(self, base_url, internal, transport):
-        from scanner.crawler import CrawlResult
         from unittest.mock import MagicMock
+
+        from scanner.crawler import CrawlResult
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(internal_links=set(internal)))
         eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
@@ -4533,7 +4572,6 @@ class TestBrokenLinks:
         assert broken and broken[0].severity == Severity.LOW and broken[0].raw["status_code"] == 404
 
     def test_many_403_collapse_to_waf_advisory(self, base_url):
-        from scanner.web.broken_links import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -4547,7 +4585,6 @@ class TestBrokenLinks:
         assert not [f for f in findings if f.raw.get("kind") == "broken"]
 
     def test_few_403_reported_individually(self, base_url):
-        from scanner.web.broken_links import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -4558,7 +4595,6 @@ class TestBrokenLinks:
         assert restricted and "restricted" in restricted[0].title.lower()
 
     def test_5xx_is_server_error_info(self, base_url):
-        from scanner.web.broken_links import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -4948,8 +4984,8 @@ class TestBackupFiles:
 
 class TestDefaultCreds:
     def test_phpmyadmin_detected_advisory(self, engine_factory, base_url):
-        from scanner.web import dir_listing  # noqa: F401 - ensure package import path
         from scanner.vulns.default_creds import run
+        from scanner.web import dir_listing  # noqa: F401 - ensure package import path
 
         eng = engine_factory({
             f"{base_url}/phpmyadmin/": httpx.Response(
@@ -5040,6 +5076,7 @@ class TestBlacklistCheck:
 
     def test_dnsbl_error_codes_are_not_listings(self, monkeypatch):
         import socket
+
         from scanner.web import blacklist_check
 
         answers = {"a.bl": "127.0.0.2",            # genuine listing
@@ -5066,8 +5103,8 @@ class TestBlacklistCheck:
 
 class TestScreenshot:
     def test_capture_success(self, base_url, monkeypatch):
-        from scanner.web import screenshot
         from scanner import browser
+        from scanner.web import screenshot
         monkeypatch.setattr(browser, "ensure_chromium", lambda: True)
         monkeypatch.setattr(screenshot, "_capture", lambda eng, path: None)
 
@@ -5075,8 +5112,8 @@ class TestScreenshot:
         assert findings[0].severity == Severity.INFO and "captured" in findings[0].title.lower()
 
     def test_capture_failure_is_graceful(self, base_url, monkeypatch):
-        from scanner.web import screenshot
         from scanner import browser
+        from scanner.web import screenshot
         monkeypatch.setattr(browser, "ensure_chromium", lambda: True)
 
         def boom(eng, path):
@@ -5088,8 +5125,8 @@ class TestScreenshot:
 
     def test_browser_unavailable_is_graceful(self, base_url, monkeypatch):
         """If the browser can't be installed, the scan still continues with a clear note."""
-        from scanner.web import screenshot
         from scanner import browser
+        from scanner.web import screenshot
         monkeypatch.setattr(browser, "ensure_chromium", lambda: False)
 
         findings = screenshot.run(ScanEngine(base_url, rate_delay=0))
@@ -5307,8 +5344,8 @@ class TestDbSecurity:
         assert plan and len(plan[0]["steps"]) == 2 and plan[0]["command"].startswith("redis-cli")
 
     def test_connection_string_leak_is_critical_and_redacted(self):
-        from scanner.db import db_security
         from scanner.crawler import CrawlResult
+        from scanner.db import db_security
         eng = ScanEngine("http://app.test", rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(
             pages={"http://app.test/main.js": "const uri='mongodb://admin:s3cretPW@10.0.0.5:27017/prod';"}))
@@ -5442,8 +5479,8 @@ class TestDbSecurity:
         assert d._check_injection_headers(eng, safe=False) == []
 
     def test_nosql_authbypass_on_login_form(self):
-        from scanner.db import db_security as d
         from scanner.crawler import CrawlResult, Form
+        from scanner.db import db_security as d
 
         class _T(httpx.BaseTransport):
             def handle_request(self, request):
@@ -5462,8 +5499,8 @@ class TestDbSecurity:
         assert findings[0].severity == Severity.CRITICAL
 
     def test_cloud_db_firebase_open(self):
-        from scanner.db import db_security as d
         from scanner.crawler import CrawlResult
+        from scanner.db import db_security as d
 
         class _T(httpx.BaseTransport):
             def handle_request(self, request):
@@ -5480,8 +5517,8 @@ class TestDbSecurity:
         assert findings[0].raw["project"] == "myproj" and findings[0].raw["db_category"] == "cloud_db"
 
     def test_cloud_db_firebase_locked_is_silent(self):
-        from scanner.db import db_security as d
         from scanner.crawler import CrawlResult
+        from scanner.db import db_security as d
 
         class _T(httpx.BaseTransport):
             def handle_request(self, request):
@@ -5560,8 +5597,8 @@ class TestDbSecurity:
 
     def test_nosql_authbypass_skips_aspnet_viewstate(self):
         # ASP.NET WebForms (MSSQL stack) must be skipped — a Mongo bypass is impossible there.
-        from scanner.db import db_security as d
         from scanner.crawler import CrawlResult, Form
+        from scanner.db import db_security as d
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -5579,8 +5616,8 @@ class TestDbSecurity:
 
     def test_nosql_authbypass_no_failuretransition_is_silent(self):
         # Both baseline and attempt render the same login page → no bypass, no finding.
-        from scanner.db import db_security as d
         from scanner.crawler import CrawlResult, Form
+        from scanner.db import db_security as d
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -5632,8 +5669,8 @@ class TestNmapScan:
         assert "not installed" in findings[0].title.lower()
 
     def test_safe_mode_skips(self):
-        from scanner.integrations import nmap_scan
         from config import SAFE_MODE_RATE_DELAY
+        from scanner.integrations import nmap_scan
         findings = nmap_scan.run(ScanEngine("http://host.test", rate_delay=SAFE_MODE_RATE_DELAY))
         assert findings[0].severity == Severity.INFO and "safe mode" in findings[0].title.lower()
 
@@ -5676,8 +5713,8 @@ class TestGobusterScan:
         assert len(findings) == 1 and "not installed" in findings[0].title.lower()
 
     def test_safe_mode_skips(self):
-        from scanner.integrations import gobuster_scan
         from config import SAFE_MODE_RATE_DELAY
+        from scanner.integrations import gobuster_scan
         findings = gobuster_scan.run(ScanEngine("http://t.test", rate_delay=SAFE_MODE_RATE_DELAY))
         assert "safe mode" in findings[0].title.lower()
 
@@ -5697,7 +5734,7 @@ class TestGobusterScan:
 
 class TestIntegrationWiring:
     def test_integrations_are_standalone_single_modules(self):
-        from config import MODULE_CATALOG, ALL_MODULES, PROFILE_MODULES
+        from config import ALL_MODULES, MODULE_CATALOG, PROFILE_MODULES
         cat = MODULE_CATALOG["Tool Integrations"]
         assert "scanner.integrations.nmap_scan" in cat and "scanner.integrations.gobuster_scan" in cat
         assert "scanner.integrations.nmap_scan" in ALL_MODULES
@@ -5873,8 +5910,8 @@ class TestScorer:
 
 class TestJsRecon:
     def test_leaked_aws_key_and_endpoints(self):
-        from scanner.recon import js_recon
         from scanner.crawler import CrawlResult
+        from scanner.recon import js_recon
         base = "http://js.test"
         html = '<html><head><script src="/bundle.js"></script></head></html>'
         js = ('var cfg={awsKey:"AKIAZ7Q4RXBN2VWPL3KD"};'
@@ -5899,8 +5936,8 @@ class TestJsRecon:
         assert eps and "/api/internal/users" in eps.raw["endpoints"]
 
     def test_example_placeholder_is_ignored(self):
-        from scanner.recon import js_recon
         from scanner.crawler import CrawlResult
+        from scanner.recon import js_recon
         base = "http://js.test"
         # The classic AWS *example* key must be filtered as a placeholder.
         html = '<html><script>var k="AKIAIOSFODNN7EXAMPLE";</script></html>'
@@ -5916,8 +5953,8 @@ class TestJsRecon:
 
 class TestCloudBuckets:
     def test_open_s3_bucket_is_critical(self):
-        from scanner.recon import cloud_buckets
         from scanner.crawler import CrawlResult
+        from scanner.recon import cloud_buckets
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -5935,8 +5972,8 @@ class TestCloudBuckets:
         assert "dump.sql" in hit[0].raw["objects"]
 
     def test_private_bucket_is_low(self):
-        from scanner.recon import cloud_buckets
         from scanner.crawler import CrawlResult
+        from scanner.recon import cloud_buckets
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -5951,8 +5988,8 @@ class TestCloudBuckets:
         assert any(f.severity == Severity.LOW and f.raw.get("bucket") == "buckettest" for f in findings)
 
     def test_no_bucket_is_silent(self):
-        from scanner.recon import cloud_buckets
         from scanner.crawler import CrawlResult
+        from scanner.recon import cloud_buckets
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -5969,7 +6006,10 @@ class TestCloudBuckets:
 # ---------------------------------------------------------------------------
 
 def _make_jwt(payload: dict, secret: str = "secret", alg: str = "HS256") -> str:
-    import base64, hmac, hashlib, json as _json
+    import base64
+    import hashlib
+    import hmac
+    import json as _json
 
     def b64(d):
         return base64.urlsafe_b64encode(_json.dumps(d).encode()).rstrip(b"=").decode()
@@ -5990,7 +6030,9 @@ def _rsa_jwks_and_token():
 
     Generated once (cached) so the suite pays the RSA key-gen cost a single time.
     """
-    import base64 as _b64, json as _json
+    import base64 as _b64
+    import json as _json
+
     from cryptography.hazmat.primitives.asymmetric import rsa
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     nums = key.public_key().public_numbers()
@@ -6060,8 +6102,8 @@ class TestJwtAttacks:
         assert not [f for f in findings if "Algorithm-Confusion" in f.title]
 
     def test_weak_hmac_secret_cracked(self):
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         tok = _make_jwt({"user": "bob", "role": "admin"}, secret="secret")
         eng = ScanEngine("http://jwt.test", rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'var t="{tok}";'}))
@@ -6070,8 +6112,8 @@ class TestJwtAttacks:
         assert any(f.raw.get("secret") == "secret" and f.severity == Severity.CRITICAL for f in findings)
 
     def test_alg_none_is_critical(self):
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         tok = _make_jwt({"role": "admin"}, alg="none")
         eng = ScanEngine("http://jwt.test", rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'token="{tok}"'}))
@@ -6080,8 +6122,8 @@ class TestJwtAttacks:
         assert any(f.raw.get("alg") == "none" and f.severity == Severity.CRITICAL for f in findings)
 
     def test_strong_secret_not_cracked(self):
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         tok = _make_jwt({"role": "admin"}, secret="b7f3c1a9e6d4f8821094aa55cc77ee33longrandom")
         eng = ScanEngine("http://jwt.test", rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'"{tok}"'}))
@@ -6090,8 +6132,8 @@ class TestJwtAttacks:
 
     def test_critical_findings_carry_evidence(self):
         """Both CRITICAL JWT findings must ship a non-empty evidence proof block."""
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         none_tok = _make_jwt({"role": "admin"}, alg="none")
         weak_tok = _make_jwt({"role": "admin"}, secret="secret")
         eng = ScanEngine("http://jwt.test", rate_delay=0)
@@ -6104,8 +6146,8 @@ class TestJwtAttacks:
 
     def test_framework_default_secret_cracked(self):
         """A framework-default secret added to the wordlist must now be cracked."""
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         tok = _make_jwt({"user": "bob"}, secret="django-insecure")
         eng = ScanEngine("http://jwt.test", rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'"{tok}"'}))
@@ -6116,8 +6158,8 @@ class TestJwtAttacks:
     def test_jwt_io_example_token_is_skipped(self):
         """The jwt.io sample token (sub 1234567890 / John Doe) embedded in docs must not be analysed —
         it is signed with a wordlist secret and would otherwise be a CRITICAL false positive."""
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         # Canonical jwt.io sample payload, signed with the wordlist value "your-256-bit-secret".
         tok = _make_jwt({"sub": "1234567890", "name": "John Doe", "iat": 1516239022},
                         secret="your-256-bit-secret")
@@ -6128,8 +6170,8 @@ class TestJwtAttacks:
 
     def test_token_source_recorded_in_evidence(self):
         """A finding records where the token was found and warns when it is from page/JS source."""
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         tok = _make_jwt({"user": "bob", "role": "admin"}, secret="secret")
         eng = ScanEngine("http://jwt.test", rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'"{tok}"'}))
@@ -6140,8 +6182,8 @@ class TestJwtAttacks:
 
     def test_sensitive_claim_leak_is_medium(self):
         """A password/api_key claim in the (unencrypted) payload is reported as Medium."""
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         # Strong secret so the crack does not fire — isolate the sensitive-claim check.
         tok = _make_jwt({"user": "bob", "password": "hunter2"},
                         secret="b7f3c1a9e6d4f8821094aa55cc77ee33longrandom")
@@ -6233,8 +6275,8 @@ class TestAuthBypass:
 
 class TestBruteforce:
     def test_disabled_by_default(self):
-        from scanner.vulns import bruteforce
         from scanner.crawler import CrawlResult, Form
+        from scanner.vulns import bruteforce
         form = Form(action="http://bf.test/login", method="post",
                     fields={"username": "x", "password": "y"}, source_url="http://bf.test/login")
         eng = ScanEngine("http://bf.test", rate_delay=0)   # bruteforce defaults to False
@@ -6243,8 +6285,8 @@ class TestBruteforce:
         assert bruteforce.run(eng) == []
 
     def test_form_spray_finds_admin_admin(self):
-        from scanner.vulns import bruteforce
         from scanner.crawler import CrawlResult, Form
+        from scanner.vulns import bruteforce
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -6266,8 +6308,8 @@ class TestBruteforce:
     def test_no_false_positive_when_attempt_matches_failed_baseline(self):
         """Every login (bad or 'valid') returns the same page that happens to contain 'welcome' — the
         body-difference guard must stop this from reporting a false valid-login."""
-        from scanner.vulns import bruteforce
         from scanner.crawler import CrawlResult, Form
+        from scanner.vulns import bruteforce
 
         page = "<html><body>Welcome! Please sign in. Dashboard preview below.</body></html>"
 
@@ -6284,8 +6326,9 @@ class TestBruteforce:
 
     def test_basic_auth_spray(self):
         import base64 as _b64
-        from scanner.vulns import bruteforce
+
         from scanner.crawler import CrawlResult
+        from scanner.vulns import bruteforce
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -6428,8 +6471,9 @@ class TestCorsCheck:
 
     def test_prefix_match_allowlist_bypass_detected(self, base_url):
         """A naive `origin.startswith('https://'+host)` allowlist is bypassed by host.evil.example."""
-        import scanner.web.cors_check as cors
         from urllib.parse import urlparse
+
+        import scanner.web.cors_check as cors
         host = urlparse(base_url).netloc
 
         class _T(httpx.BaseTransport):
@@ -6460,9 +6504,10 @@ class TestCveMapping:
             "versionStartIncluding": "0.6.18", "versionEndExcluding": "1.21.0"}]}]}]}}]}
 
     def test_version_accurate_no_false_positive(self, tmp_path, monkeypatch):
-        from scanner.cve import db as cvedb, feed_downloader as fd
-        from scanner.vulns import cve_mapping
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
         from scanner.engine import ScanEngine
+        from scanner.vulns import cve_mapping
 
         monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "v.sqlite")
         monkeypatch.setattr(cve_mapping, "_NVD_DELAY", 0)
@@ -6532,6 +6577,7 @@ class TestPlaybookHtmlRendering:
     def test_local_md_playbook_rendered_to_html(self, tmp_path):
         import re
         from pathlib import Path
+
         from scanner.engine import Finding, Severity
         from scanner.output.report_html import generate_html
 
@@ -6576,8 +6622,8 @@ class TestPlaybookHtmlRendering:
         # A local file:// SKILL.md href that cannot be read must NOT stay a raw .md link:
         # the badge is repointed to the skill's GitHub (rendered) page.
         from scanner.engine import Finding, Severity
-        from scanner.output.report_html import generate_html
         from scanner.intel.skills_kb import github_url
+        from scanner.output.report_html import generate_html
 
         name = "exploiting-sql-injection-vulnerabilities"
         missing = tmp_path / "skills" / name / "SKILL.md"   # never created → unreadable
@@ -6593,9 +6639,10 @@ class TestPlaybookHtmlRendering:
         # When the `markdown` library is absent, a local SKILL.md cannot be rendered — the badge
         # must fall back to the GitHub page (rendered), never a raw file:// .md (the reported bug).
         import builtins
+
         from scanner.engine import Finding, Severity
-        from scanner.output.report_html import generate_html
         from scanner.intel.skills_kb import github_url
+        from scanner.output.report_html import generate_html
 
         name = "exploiting-sql-injection-vulnerabilities"
         skilldir = tmp_path / "skills" / name
@@ -6779,7 +6826,7 @@ class TestReportRefsCollapse:
 # hephaestus_tls — offensive TLS audit (SSLyze) — tls_scan / menu option 9
 # ---------------------------------------------------------------------------
 
-from types import SimpleNamespace as _NS    # noqa: E402
+from types import SimpleNamespace as _NS  # noqa: E402
 
 
 def _att(result):
@@ -6908,6 +6955,7 @@ class TestReportJsonContract:
 
     def test_top_level_structure_and_counts(self, tmp_path):
         import json
+
         from scanner.output.report_json import generate_json
         findings = [
             Finding("xxe_detect", "XXE", "d", Severity.HIGH, raw={"confidence": "high"}),
@@ -6929,6 +6977,7 @@ class TestReportJsonContract:
 
     def test_verified_proof_serialised(self, tmp_path):
         import json
+
         from scanner.output.report_json import generate_json
         f = Finding("sqli_detect", "SQLi", "d", Severity.CRITICAL,
                     raw={"verified": True, "verification": "boolean split confirmed",
@@ -6939,6 +6988,7 @@ class TestReportJsonContract:
 
     def test_unverified_finding_serialises_false(self, tmp_path):
         import json
+
         from scanner.output.report_json import generate_json
         f = Finding("headers_check", "Missing header", "d", Severity.LOW, raw={})
         out = generate_json([f], "http://t.test", 90, output_path=str(tmp_path))
@@ -6993,7 +7043,7 @@ class TestConfigFile:
         assert out == {"profile": "full", "ignore_file": ".hadesignore"}   # unknown dropped, hyphen→_
 
     def test_cli_flag_overrides_config_default(self, tmp_path):
-        from main import build_parser, _parse_args_with_config
+        from main import _parse_args_with_config, build_parser
         self._write(tmp_path, '[hades]\nthreads = 25\nprofile = "full"\n')
         import os
         cwd = os.getcwd()
@@ -7071,7 +7121,8 @@ class TestReportSchema:
 
     def test_schema_dump_is_valid_json(self):
         import json
-        from scanner.output.report_schema import schema_json, SCHEMA_VERSION
+
+        from scanner.output.report_schema import SCHEMA_VERSION, schema_json
         doc = json.loads(schema_json())
         assert doc["x-hades-schema-version"] == SCHEMA_VERSION
         assert doc["type"] == "object"
@@ -7079,6 +7130,7 @@ class TestReportSchema:
 
     def test_generated_report_matches_schema(self, tmp_path):
         import json
+
         from scanner.output.report_json import generate_json
         from scanner.output.report_schema import get_schema
         findings = [
@@ -7124,6 +7176,7 @@ class TestV1Polish:
 
     def test_json_report_schema_and_always_written(self, tmp_path):
         import json
+
         from scanner.output.report_json import generate_json
         f = Finding("hephaestus_tls", "TLS 1.0 Enabled", "d", Severity.MEDIUM,
                     cwe="CWE-326", owasp="A02:2021 Cryptographic Failures", mitre=["T1557"],
@@ -7192,6 +7245,7 @@ class TestRedTeamArsenal:
 
     def test_html_page_generation(self, tmp_path):
         from pathlib import Path
+
         from scanner.arsenal.redteam_arsenal import generate_arsenal
         out = generate_arsenal(output_path=str(tmp_path))
         assert out and out.endswith("hades_redteam_arsenal.html")
@@ -7371,8 +7425,8 @@ class TestIdorDetect:
 
     # ── JSON / API awareness ──────────────────────────────────────────────
     def test_idor_json_api_enumeration(self):
-        from scanner.vulns import idor_detect
         from scanner.crawler import CrawlResult
+        from scanner.vulns import idor_detect
         def obj(i, name):
             return httpx.Response(200, json={"id": i, "name": name, "email": f"{name}@corp.test",
                                              "role": "user"})
@@ -7388,8 +7442,8 @@ class TestIdorDetect:
         eng.close()
 
     def test_bola_json_api_detected(self):
-        from scanner.vulns import idor_detect
         from scanner.crawler import CrawlResult
+        from scanner.vulns import idor_detect
         payload = {"id": 10, "iban": "FR7612345", "balance": 4200}
         eng = self._eng({"https://example.com/api/orders/10": httpx.Response(200, json=payload)})
         eng._anon_client = httpx.Client(
@@ -7412,8 +7466,9 @@ class TestIdorDetect:
 
     def test_self_baseline_ignores_dynamic_noise(self):
         import uuid
-        from scanner.vulns import idor_detect
+
         from scanner.crawler import CrawlResult
+        from scanner.vulns import idor_detect
         # Every id returns the SAME object; only a per-request token changes (dynamic page).
         def handler(url):
             if "/account" in url and "id=" in url:
@@ -7426,8 +7481,9 @@ class TestIdorDetect:
 
     def test_self_baseline_still_detects_real_object(self):
         import uuid
-        from scanner.vulns import idor_detect
+
         from scanner.crawler import CrawlResult
+        from scanner.vulns import idor_detect
         # Same template, but a substantially different data block per id → a real other object.
         blocks = {"5": "Owner: Alice Anderson " * 12, "6": "Owner: Robert Brown plus extra detail " * 12}
         def handler(url):
@@ -7548,14 +7604,16 @@ class TestIdorDetect:
         safe.close()
 
     def test_menu_option_11_maps_to_auth_idor(self):
-        import main
         from unittest.mock import patch
+
+        import main
         with patch("main.Prompt.ask", return_value="11"):
             assert main.prompt_scan_choice() == ("auth_idor", None)
 
     def test_extract_login_form_parses_real_form(self):
-        import main
         from bs4 import BeautifulSoup
+
+        import main
         html = ('<form action="/do_login" method="post">'
                 '<input type="hidden" name="csrf" value="x">'
                 '<input type="text" name="pseudo"><input type="password" name="mdp"></form>')
@@ -7564,8 +7622,9 @@ class TestIdorDetect:
         assert action == "https://site.tld/do_login" and uf == "pseudo" and pf == "mdp"
 
     def test_discover_login_searches_root_not_deep_path(self):
-        import main
         from unittest.mock import patch
+
+        import main
         # Target is a deep /signup/ page, but discovery must search the site ROOT and follow the
         # homepage 'login' link — not read the signup form on the targeted page.
         home = '<html><a href="/connexion">Se connecter</a><a href="/about">About</a></html>'
@@ -7582,8 +7641,9 @@ class TestIdorDetect:
         assert action == "https://t/auth" and uf == "pseudo" and pf == "mdp"
 
     def test_extract_login_form_skips_registration(self):
-        import main
         from bs4 import BeautifulSoup
+
+        import main
         # A registration form (two password inputs) then a real login form on the same page.
         html = (
             '<form action="/register"><input name="name">'
@@ -7598,8 +7658,9 @@ class TestIdorDetect:
         assert main._extract_login_form(BeautifulSoup(signup, "html.parser"), "https://s.tld/x") is None
 
     def test_prompt_login_manual_when_form_not_detected(self):
-        import main
         from unittest.mock import patch
+
+        import main
         # Order: login_url, username field, username value, password field, password value, check.
         answers = ["https://t/login", "pseudo", "testhades", "password", "hades31", "Déconnexion"]
         with patch("main._discover_login", return_value=None), \
@@ -7611,8 +7672,9 @@ class TestIdorDetect:
         assert check == "Déconnexion"
 
     def test_prompt_login_autodiscovers_login_page(self):
-        import main
         from unittest.mock import patch
+
+        import main
         # The login page + fields are found from just the site URL; the user accepts (Enter) and
         # only types the values.
         answers = ["https://t/do_login", "", "testhades", "", "hades31", "Logout"]
@@ -7623,8 +7685,9 @@ class TestIdorDetect:
         assert data == "pseudo=testhades&pwd=hades31"        # discovered field names applied
 
     def test_prompt_login_blank_url_cancels(self):
-        import main
         from unittest.mock import patch
+
+        import main
         with patch("main._discover_login", return_value=None), \
              patch("main.Prompt.ask", side_effect=[""]):
             assert main.prompt_login("https://t") == (None, None, None)
@@ -7655,6 +7718,7 @@ class TestFullScanOrchestration:
 
     def test_hung_module_is_abandoned_and_scan_completes(self, monkeypatch):
         import time
+
         from scanner import engine as eng_mod
         monkeypatch.setattr(eng_mod, "MODULE_TIMEOUT", 0.3)
         eng = self._engine(["fast_a", "hang_b", "fast_c"])
@@ -7837,6 +7901,7 @@ class TestFullScanPerf:
 
     def test_rate_limiter_concurrency_parallelises(self):
         import time
+
         from scanner.engine import RateLimiter
         def measure(concurrency, n=10):
             rl = RateLimiter(0.05, concurrency)
@@ -7893,6 +7958,7 @@ class TestVulnInfoSeparation:
     def test_html_splits_vulns_and_info(self, tmp_path):
         import re
         from pathlib import Path
+
         from scanner.output.report_html import generate_html
         out = generate_html([self._vuln(), self._info("Server: IIS", "banner")], "http://d.test", 55,
                             output_path=str(tmp_path / "reports"))
@@ -7907,6 +7973,7 @@ class TestVulnInfoSeparation:
 
     def test_html_no_info_section_when_no_info(self, tmp_path):
         from pathlib import Path
+
         from scanner.output.report_html import generate_html
         h = Path(generate_html([self._vuln()], "http://d.test", 70,
                                output_path=str(tmp_path / "reports"))).read_text(encoding="utf-8")
@@ -7914,6 +7981,7 @@ class TestVulnInfoSeparation:
 
     def test_html_no_vulnerabilities_note_when_info_only(self, tmp_path):
         from pathlib import Path
+
         from scanner.output.report_html import generate_html
         h = Path(generate_html([self._info()], "http://d.test", 100,
                                output_path=str(tmp_path / "reports"))).read_text(encoding="utf-8")
@@ -7923,6 +7991,7 @@ class TestVulnInfoSeparation:
     # ── Console ───────────────────────────────────────────────────────────
     def _render(self, findings):
         from rich.console import Console
+
         import scanner.output.console as cons
         rec = Console(record=True, width=120)
         old = cons.console
@@ -8055,6 +8124,7 @@ class TestEvidenceRendering:
 
     def test_html_renders_evidence_box(self, tmp_path):
         from pathlib import Path
+
         from scanner.output.report_html import generate_html
         out = generate_html([self._f_with_evidence()], "http://d.test", 60,
                             output_path=str(tmp_path / "reports"))
@@ -8064,6 +8134,7 @@ class TestEvidenceRendering:
     def test_json_emits_evidence_list(self, tmp_path):
         import json
         from pathlib import Path
+
         from scanner.output.report_json import generate_json
         out = generate_json([self._f_with_evidence()], "http://d.test", 60,
                             output_path=str(tmp_path / "reports"))
@@ -8072,6 +8143,7 @@ class TestEvidenceRendering:
 
     def test_console_renders_evidence_line(self):
         from rich.console import Console
+
         import scanner.output.console as cons
         rec = Console(record=True, width=160)
         old = cons.console
@@ -8099,6 +8171,7 @@ class TestExploitationWalkthrough:
 
     def test_html_renders_exploitation_walkthrough(self, tmp_path):
         from pathlib import Path
+
         from scanner.engine import Finding, Severity
         from scanner.output.report_html import generate_html
         f = Finding(module="sqli_detect", title="SQLi", description="d", severity=Severity.CRITICAL,
@@ -8112,8 +8185,9 @@ class TestExploitationWalkthrough:
 
     def test_console_renders_exploit_chain(self):
         from rich.console import Console
-        from scanner.engine import Finding, Severity
+
         import scanner.output.console as cons
+        from scanner.engine import Finding, Severity
         f = Finding(module="command_injection", title="RCE", description="d", severity=Severity.CRITICAL,
                     raw={"confidence": "high", "exploitation": [
                         {"step": 1, "description": "Confirm the RCE.", "command": "commix -u X --batch"}]})
@@ -8132,7 +8206,7 @@ class TestExploitationWalkthrough:
         from scanner.vulns._common import Injector
         inj = Injector(label="URL parameter 'q'", param="q", inject=lambda p: None,
                        proof=lambda p: "https://t/?q=" + p, url="https://t/?q=1")
-        from scanner.vulns import command_injection, ssti_detect, lfi_detect, ssrf_detect
+        from scanner.vulns import command_injection, lfi_detect, ssrf_detect, ssti_detect
         assert any("commix" in s["command"] for s in command_injection._exploitation_steps(inj, "x"))
         assert any("tplmap" in s["command"] for s in ssti_detect._exploitation_steps(inj, "x"))
         assert any("base64" in s["command"] for s in lfi_detect._exploitation_steps(inj, "x"))
@@ -8146,6 +8220,7 @@ class TestStatefulFormXss:
     def test_xss_detected_through_token_gated_post_form(self, base_url):
         import threading
         from urllib.parse import parse_qs
+
         from scanner.vulns.xss_detect import run
 
         issued: set[str] = set()
@@ -8306,7 +8381,8 @@ class TestRetestHistory:
         assert by_mod["xss_detect"]["first_seen"] == by_mod["xss_detect"]["last_seen"]
 
     def test_days_open_counts_whole_days(self):
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta, timezone
+
         from scanner.output import history
         ref = datetime(2026, 11, 28, tzinfo=timezone.utc)
         ten_days = (ref - timedelta(days=10)).isoformat()
@@ -8348,8 +8424,9 @@ class TestRetestReports:
         return [new, still], diff
 
     def test_json_report_carries_retest(self, tmp_path):
-        from scanner.output.report_json import generate_json
         import json
+
+        from scanner.output.report_json import generate_json
         findings, diff = self._tagged()
         p = generate_json(findings, "http://x", 72, output_path=str(tmp_path), retest=diff)
         data = json.loads(open(p).read())
@@ -8359,8 +8436,9 @@ class TestRetestReports:
         assert statuses == {"ssrf_detect": "new", "sqli_detect": "still-present"}
 
     def test_json_report_retest_null_without_flag(self, tmp_path):
-        from scanner.output.report_json import generate_json
         import json
+
+        from scanner.output.report_json import generate_json
         findings, _ = self._tagged()
         p = generate_json(findings, "http://x", 72, output_path=str(tmp_path))
         assert json.loads(open(p).read())["retest"] is None
@@ -8432,7 +8510,7 @@ class TestScopeRules:
         assert r.in_scope("https://api.target.com/anything")
 
     def test_check_raises_and_counts(self):
-        from scanner.scope import ScopeRules, OutOfScopeError
+        from scanner.scope import OutOfScopeError, ScopeRules
         r = ScopeRules.build("https://target.com", allow=["target.com"])
         r.check("https://target.com/ok")                         # in scope → no raise
         with pytest.raises(OutOfScopeError):
@@ -8444,7 +8522,7 @@ class TestScopeEnforcement:
     """The engine blocks out-of-scope requests before they leave (scanner/scope.py in engine)."""
 
     def test_engine_blocks_out_of_scope_request(self):
-        from scanner.scope import ScopeRules, OutOfScopeError
+        from scanner.scope import OutOfScopeError, ScopeRules
         rules = ScopeRules.build("https://target.com", allow=["target.com"])
         eng = ScanEngine("https://target.com", rate_delay=0, scope=rules)
         # In-scope requests are not blocked by scope (transport will just fail/really connect — we
@@ -8561,6 +8639,7 @@ class TestDeserDetect:
 
     def test_java_base64_cookie_high(self, base_url):
         import base64
+
         from scanner.vulns.deser_detect import run
         eng = self._eng(base_url)
         eng._client.cookies.set("session", base64.b64encode(b"\xac\xed\x00\x05sr\x00").decode())
@@ -8573,6 +8652,7 @@ class TestDeserDetect:
     def test_python_pickle_param_high(self, base_url):
         import base64
         import pickle
+
         from scanner.vulns.deser_detect import run
         val = base64.b64encode(pickle.dumps({"user": "admin", "roles": [1, 2, 3]})).decode()
         eng = self._eng(base_url, parametrised=[f"{base_url}/q?state={val}"])
@@ -8583,6 +8663,7 @@ class TestDeserDetect:
         """A random base64 token that happens to start with 0x80 but has no pickle STOP opcode must
         not be flagged as pickle."""
         import base64
+
         from scanner.vulns.deser_detect import run
         # Starts with \x80\x04 (pickle-ish header) but does NOT end with the STOP opcode '.'.
         val = base64.b64encode(b"\x80\x04" + b"\x11" * 30).decode()
@@ -8800,7 +8881,7 @@ class TestSuppress:
         ]
 
     def test_parse_rules_kinds_and_comments(self):
-        from scanner.output.suppress import parse_rules, Rule
+        from scanner.output.suppress import parse_rules
         rules = parse_rules(
             "# a comment\n\nmodule:dir_listing\nid:SQLI-1\nfingerprint:abc123\n"
             "fp:deadbeef\ntitle:*X-Frame*\nBAREFP123\nbogus:thing\n"
@@ -8836,8 +8917,8 @@ class TestSuppress:
         assert len(sup2) == 1 and sup2[0] is fs[1]
 
     def test_apply_fingerprint(self):
-        from scanner.output.suppress import apply, parse_rules
         from scanner.output.history import fingerprint
+        from scanner.output.suppress import apply, parse_rules
         fs = self._findings()
         fp = fingerprint(fs[0])
         kept, sup = apply(fs, parse_rules(f"fingerprint:{fp}"))
@@ -8849,7 +8930,7 @@ class TestSuppress:
         assert len(kept) == 3 and sup == []
 
     def test_load_rules_from_file(self, tmp_path):
-        from scanner.output.suppress import load_rules, apply
+        from scanner.output.suppress import apply, load_rules
         p = tmp_path / ".hadesignore"
         p.write_text("# suppress the accepted backup listing\nmodule:dir_listing\n", encoding="utf-8")
         rules = load_rules(str(p))
@@ -8974,20 +9055,26 @@ class TestReportCSV:
         return [med, info, crit]   # deliberately unordered
 
     def test_header_and_row_count(self):
-        import csv, io
-        from scanner.output.report_csv import build_csv, COLUMNS
+        import csv
+        import io
+
+        from scanner.output.report_csv import COLUMNS, build_csv
         rows = list(csv.DictReader(io.StringIO(build_csv(self._findings()))))
         assert list(rows[0].keys()) == COLUMNS
         assert len(rows) == 3
 
     def test_rows_sorted_most_severe_first(self):
-        import csv, io
+        import csv
+        import io
+
         from scanner.output.report_csv import build_csv
         rows = list(csv.DictReader(io.StringIO(build_csv(self._findings()))))
         assert [r["severity"] for r in rows] == ["critical", "medium", "info"]
 
     def test_verified_and_url_columns(self):
-        import csv, io
+        import csv
+        import io
+
         from scanner.output.report_csv import build_csv
         rows = {r["module"]: r for r in csv.DictReader(io.StringIO(build_csv(self._findings())))}
         assert rows["sqli_detect"]["verified"] == "yes"
@@ -8997,7 +9084,9 @@ class TestReportCSV:
         assert rows["headers_check"]["verified"] == "no"
 
     def test_commas_quotes_newlines_are_escaped(self):
-        import csv, io
+        import csv
+        import io
+
         from scanner.output.report_csv import build_csv
         f = Finding("xss_detect", 'XSS, with "quotes"\nand newline', "d", Severity.HIGH)
         # Round-trips cleanly through a CSV reader → the special chars were quoted, not corrupted.
@@ -9006,6 +9095,7 @@ class TestReportCSV:
 
     def test_generate_csv_writes_file(self, tmp_path):
         import csv
+
         from scanner.output.report_csv import generate_csv
         p = generate_csv(self._findings(), "https://example.com", output_path=str(tmp_path))
         assert p and p.endswith(".csv")
@@ -9184,8 +9274,8 @@ class TestCsrfDetect:
         assert fs[0].raw["post_forms"] == 0
 
     def test_homepage_fetch_failure_is_non_fatal(self, base_url):
-        from scanner.web.csrf_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.web.csrf_detect import run
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(forms=[self._form(base_url, {"x": "1"})]))
         eng.get = MagicMock(side_effect=httpx.ConnectError("boom"))
@@ -9323,8 +9413,8 @@ class TestCveMappingBehaviour:
 
 class TestJwtClaimsPosture:
     def test_claims_exposed_low_when_no_exp(self):
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         strong = "b7f3c1a9e6d4f8821094aa55cc77ee33longrandomsecretvalue"
         tok = _make_jwt({"role": "admin", "user": "bob"}, secret=strong)   # has role, no exp
         eng = ScanEngine("http://jwt.test", rate_delay=0)
@@ -9335,8 +9425,8 @@ class TestJwtClaimsPosture:
         assert "no expiry" in low[0].description
 
     def test_weak_secret_supersedes_low_notes(self):
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         tok = _make_jwt({"role": "admin"}, secret="secret")   # crackable → CRITICAL, not the LOW note
         eng = ScanEngine("http://jwt.test", rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"http://jwt.test/a.js": f'"{tok}"'}))
@@ -9366,8 +9456,9 @@ class TestOpenRedirectMechanisms:
         assert hits
 
     def test_js_location_redirect_detected(self, base_url):
-        from scanner.vulns.open_redirect import run
         from urllib.parse import unquote
+
+        from scanner.vulns.open_redirect import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
@@ -9383,8 +9474,8 @@ class TestOpenRedirectMechanisms:
 
 class TestVulnMiscBehaviour:
     def test_ssti_no_injectable_inputs_is_info(self, base_url):
-        from scanner.vulns.ssti_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.ssti_detect import run
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult())
         findings = run(eng)
@@ -9392,8 +9483,8 @@ class TestVulnMiscBehaviour:
         assert "No Injectable Inputs" in findings[0].title
 
     def test_lfi_no_injectable_inputs_is_info(self, base_url):
-        from scanner.vulns.lfi_detect import run
         from scanner.crawler import CrawlResult
+        from scanner.vulns.lfi_detect import run
         eng = ScanEngine(base_url, rate_delay=0)
         eng.get_crawl = MagicMock(return_value=CrawlResult())
         findings = run(eng)
@@ -9426,8 +9517,8 @@ class TestJwtAndInjectorCoverage:
 
     def test_alg_confusion_via_openid_discovery_jwks_uri(self):
         """The RS256→HS256 risk is found when the key is published via an OpenID discovery jwks_uri."""
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         jwks, token = _rsa_jwks_and_token()
         oidc = '{"issuer":"http://jwt.test","jwks_uri":"http://jwt.test/oauth/keys"}'
         responses = {
@@ -9445,8 +9536,8 @@ class TestJwtAndInjectorCoverage:
 
     def test_token_from_request_cookie_is_labelled(self):
         """A JWT supplied via --cookies is labelled as a live request cookie, not page source."""
-        from scanner.vulns import jwt_attacks
         from scanner.crawler import CrawlResult
+        from scanner.vulns import jwt_attacks
         tok = _make_jwt({"role": "admin"}, secret="secret")
         eng = ScanEngine("http://jwt.test", rate_delay=0, cookies=f"session={tok}")
         eng.get_crawl = MagicMock(return_value=CrawlResult())
@@ -9458,8 +9549,8 @@ class TestJwtAndInjectorCoverage:
 
     def test_iter_injectors_includes_form_fields(self, base_url):
         """iter_injectors surfaces POST form fields (a POST injector has no proof URL)."""
-        from scanner.vulns._common import iter_injectors
         from scanner.crawler import CrawlResult, Form
+        from scanner.vulns._common import iter_injectors
         form = Form(action=f"{base_url}/submit", method="post",
                     fields={"comment": "x", "name": "y"}, source_url=f"{base_url}/page")
         eng = ScanEngine(base_url, rate_delay=0)
@@ -10041,7 +10132,7 @@ class TestJava4Shell:
         ("20.0.1", "unlisted"), ("19.0.2", "unlisted"),
     ])
     def test_version_assessment(self, version, verdict):
-        from scanner.vulns.java4shell_detect import _parse_java_version, _assess
+        from scanner.vulns.java4shell_detect import _assess, _parse_java_version
         ver = _parse_java_version(version)
         assert ver is not None
         assert _assess(ver)[0] == verdict
@@ -10144,7 +10235,7 @@ class TestPhp2Shell:
         ("5.6.40", "eol"), ("8.6.0", "unlisted"), ("9.0.0", "unlisted"),
     ])
     def test_version_assessment(self, version, verdict):
-        from scanner.vulns.php2shell_detect import _parse_php_version, _assess
+        from scanner.vulns.php2shell_detect import _assess, _parse_php_version
         ver = _parse_php_version(version)
         assert ver is not None and _assess(ver)[0] == verdict
 
@@ -10586,8 +10677,8 @@ class TestHPP:
         assert len(fs) == 1 and "No Parameters" in fs[0].title
 
     def test_safe_mode_skips(self):
-        from scanner.crawler import CrawlResult
         from config import SAFE_MODE_RATE_DELAY
+        from scanner.crawler import CrawlResult
         eng = ScanEngine("http://hpp.test", rate_delay=SAFE_MODE_RATE_DELAY)
         eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=["http://hpp.test/p?id=1"]))
         eng._client = httpx.Client(transport=_HPPReflect("id", "concat"), verify=False)
@@ -10605,7 +10696,6 @@ class TestHPP:
 
     def test_benign_params_folded_into_single_summary(self):
         # Several params all last-wins → one INFO summary, not one finding per param.
-        from scanner.crawler import CrawlResult
         from scanner.web import hpp_detect
 
         class _AllLast(httpx.BaseTransport):
@@ -10716,7 +10806,6 @@ class TestCacheAudit:
 
     def test_deception_probe_skipped_in_passive(self):
         from scanner.web import cache_audit
-        from config import SAFE_MODE_RATE_DELAY
         body = "<html>account dashboard for alice</html>"
         t = _CacheTransport({"set-cookie": "sessionid=abc"}, root_body=body, css_body=body)
         # passive profile → gated probe must not run
@@ -10909,6 +10998,7 @@ class TestProtoPollution:
     def test_detects_merged_prototype_key(self):
         """A back-end that parses __proto__[k]=v into a real object field is flagged (MEDIUM, verified)."""
         import re as _re
+
         from scanner.web.proto_pollution import run
 
         class _T(httpx.BaseTransport):
@@ -11119,6 +11209,7 @@ class TestDomXss:
     def test_verify_returns_empty_without_playwright(self, engine_factory, base_url, monkeypatch):
         monkeypatch.undo()                              # restore the real verify() (autouse stub)
         import builtins
+
         from scanner.vulns import dom_xss
         real_import = builtins.__import__
 
@@ -11157,8 +11248,9 @@ class TestLogger:
         assert isinstance(lg.get_log_path(), str)
 
     def test_setup_logging_creates_file_and_returns_path(self, tmp_path, monkeypatch):
-        from scanner.output import logger as lg
         from loguru import logger
+
+        from scanner.output import logger as lg
         monkeypatch.setattr(lg, "_LOG_DIR", str(tmp_path / "logs"))
         try:
             path = lg.setup_logging(level="DEBUG", console_level="ERROR")
@@ -11239,6 +11331,7 @@ class TestConsoleRenderers:
     def _recorder(self, monkeypatch):
         """Install a recording Console on the console module; return it for .export_text()."""
         from rich.console import Console as _Console
+
         import scanner.output.console as con
         rec = _Console(file=self._io.StringIO(), record=True, width=200, force_terminal=False)
         monkeypatch.setattr(con, "console", rec)
@@ -11311,8 +11404,8 @@ class TestConsoleRenderers:
         assert rec.export_text().strip() == ""
 
     def test_print_playbooks(self, monkeypatch):
-        import scanner.output.console as con
         import scanner.intel.skills_kb as kb
+        import scanner.output.console as con
         monkeypatch.setattr(kb, "distinct_skills", lambda findings: [
             {"name": "exploiting-xss", "mitre": ["T1059", "T1189"], "description": "XSS playbook"}])
         rec = self._recorder(monkeypatch)
@@ -11321,8 +11414,8 @@ class TestConsoleRenderers:
         assert "Recommended Playbooks" in out and "exploiting-xss" in out
 
     def test_print_playbooks_noop_when_none(self, monkeypatch):
-        import scanner.output.console as con
         import scanner.intel.skills_kb as kb
+        import scanner.output.console as con
         monkeypatch.setattr(kb, "distinct_skills", lambda findings: [])
         rec = self._recorder(monkeypatch)
         con.print_playbooks([self._finding(Severity.LOW)])
@@ -11455,14 +11548,14 @@ class TestCommonInjectionPlumbing:
         assert _common.timed_get(eng, "http://t/x") is None
 
     def test_evidence_with_response(self):
-        from scanner.vulns._common import evidence, Injector
+        from scanner.vulns._common import Injector, evidence
         inj = Injector(label="URL parameter 'id'", param="id", inject=lambda p: None, proof=None)
         lines = evidence(inj, "payload", httpx.Response(200, text="hello"), indicator="hit")
         assert any("injected into URL parameter 'id'" in ln for ln in lines)
         assert len(lines) > 1  # response evidence appended
 
     def test_evidence_without_response_uses_indicator(self):
-        from scanner.vulns._common import evidence, Injector
+        from scanner.vulns._common import Injector, evidence
         inj = Injector(label="form field 'q'", param="q", inject=lambda p: None, proof=None)
         lines = evidence(inj, "payload", None, indicator="timing delay 5s")
         assert any("matched" in ln and "timing delay 5s" in ln for ln in lines)
@@ -11579,22 +11672,22 @@ class TestBruteforceEdgeCases:
         assert bruteforce._spray_forms(eng) == []
 
     def test_spray_forms_skips_form_without_password_field(self):
-        from scanner.vulns import bruteforce
         from scanner.crawler import Form
+        from scanner.vulns import bruteforce
         form = Form(action="http://bf.test/x", method="post",
                     fields={"username": "x", "email": "y"}, source_url="http://bf.test/x")
         assert bruteforce._spray_forms(self._engine(forms=[form])) == []
 
     def test_spray_forms_skips_form_with_only_password_field(self):
-        from scanner.vulns import bruteforce
         from scanner.crawler import Form
+        from scanner.vulns import bruteforce
         form = Form(action="http://bf.test/x", method="post",
                     fields={"password": "y"}, source_url="http://bf.test/x")
         assert bruteforce._spray_forms(self._engine(forms=[form])) == []
 
     def test_spray_forms_skips_unstable_baseline(self):
-        from scanner.vulns import bruteforce
         from scanner.crawler import Form
+        from scanner.vulns import bruteforce
 
         class _Jitter(httpx.BaseTransport):
             def __init__(self): self.n = 0
@@ -11607,8 +11700,8 @@ class TestBruteforceEdgeCases:
         assert bruteforce._spray_forms(self._engine(forms=[form], transport=_Jitter())) == []
 
     def test_spray_forms_swallows_baseline_http_error(self):
-        from scanner.vulns import bruteforce
         from scanner.crawler import Form
+        from scanner.vulns import bruteforce
         form = Form(action="http://bf.test/login", method="post",
                     fields={"username": "x", "password": "y"}, source_url="http://bf.test/login")
         eng = self._engine(forms=[form])
@@ -11616,8 +11709,8 @@ class TestBruteforceEdgeCases:
         assert bruteforce._spray_forms(eng) == []
 
     def test_spray_forms_swallows_attempt_http_error(self):
-        from scanner.vulns import bruteforce
         from scanner.crawler import Form
+        from scanner.vulns import bruteforce
         form = Form(action="http://bf.test/login", method="post",
                     fields={"username": "x", "password": "y"}, source_url="http://bf.test/login")
         eng = self._engine(forms=[form])
@@ -11867,8 +11960,8 @@ class TestCmsDetect:
         assert run(eng) == []
 
     def test_wordpress_with_version_and_readme(self, monkeypatch):
-        from scanner.web import cms_detect
         from scanner.vulns import cve_mapping
+        from scanner.web import cms_detect
         calls = {}
         monkeypatch.setattr(cve_mapping, "lookup",
                             lambda name, ver, eng: calls.setdefault("args", (name, ver)) or [])
@@ -11969,8 +12062,8 @@ class TestCmsDetect:
         assert cms_detect.run(eng)[0].raw["cms"] == "Ghost"
 
     def test_cve_lookup_failure_is_swallowed(self, monkeypatch):
-        from scanner.web import cms_detect
         from scanner.vulns import cve_mapping
+        from scanner.web import cms_detect
         monkeypatch.setattr(cve_mapping, "lookup",
                             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("cve down")))
         html = '<html><head><meta name="generator" content="Ghost 5.1"></head></html>'
@@ -12034,8 +12127,9 @@ class TestPackagingVersion:
         assert len(parts) == 3 and all(p.isdigit() for p in parts)
 
     def test_root_package_reexports_version(self):
-        import _version
         import importlib
+
+        import _version
         root = importlib.import_module("__init__")
         assert root.__version__ == _version.__version__
 
@@ -12044,8 +12138,8 @@ class TestPackagingVersion:
         assert main.__version__  # imported and non-empty
 
     def test_version_flag_exits_zero_and_prints_version(self, capsys):
-        import main
         import _version
+        import main
         with pytest.raises(SystemExit) as exc:
             main.build_parser().parse_args(["--version"])
         assert exc.value.code == 0

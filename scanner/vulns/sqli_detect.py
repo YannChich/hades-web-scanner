@@ -23,7 +23,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "sqli_detect"
 
@@ -93,7 +93,7 @@ def _similar(a: str, b: str, tol: float = 0.05) -> bool:
 
 
 def _boolean_split_once(engine: ScanEngine, url: str, param: str, orig: str,
-                        base: "httpx.Response", true_t: str, false_t: str) -> "httpx.Response | None":
+                        base: httpx.Response, true_t: str, false_t: str) -> httpx.Response | None:
     """One round of the boolean-blind test. Returns the TRUE response when the split holds this round.
 
     The split holds when the TRUE condition reproduces the clean baseline while the FALSE condition
@@ -129,7 +129,7 @@ def _timed_get(engine: ScanEngine, url: str) -> float | None:
 _SQLMAP_TECH = {"error-based": "E", "boolean-based blind": "B", "time-based blind": "T"}
 
 
-def _evidence(param: str, payload: str, resp: "httpx.Response | None" = None,
+def _evidence(param: str, payload: str, resp: httpx.Response | None = None,
               indicator: str = "") -> list[str]:
     """Proof lines for a SQLi finding: the injection point + the response/signal that confirmed it."""
     lines = [f"injected into URL parameter '{param}': {ev.note(payload)[:80]}"]

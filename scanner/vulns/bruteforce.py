@@ -18,7 +18,7 @@ import re
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "bruteforce"
 
@@ -46,7 +46,7 @@ def _similar(a: str, b: str, tol: float = 0.05) -> bool:
     return abs(la - lb) / max(la, lb, 1) <= tol
 
 
-def _form_success(base: "httpx.Response | None", attempt: "httpx.Response | None") -> bool:
+def _form_success(base: httpx.Response | None, attempt: httpx.Response | None) -> bool:
     """A credential pair worked when the response both carries a success signal AND differs from the
     known-bad baseline. Requiring a real difference stops a keyword fluke (the word 'welcome' on a
     login page, a dynamic banner) from reporting a false valid-login."""

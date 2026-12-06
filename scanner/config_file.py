@@ -22,8 +22,9 @@ ignored, so a typo in the config can't break the tool.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any
 
 from loguru import logger
 
@@ -40,7 +41,7 @@ DEFAULT_CONFIG_NAME = "hades.toml"
 CONFIG_TABLE = "hades"
 
 
-def find_config(explicit: Optional[str] = None) -> Optional[str]:
+def find_config(explicit: str | None = None) -> str | None:
     """Resolve the config path: an explicit ``--config`` wins; otherwise ``./hades.toml`` if present.
 
     Returns None when there is nothing to load. An explicit path that does not exist is returned as
@@ -52,7 +53,7 @@ def find_config(explicit: Optional[str] = None) -> Optional[str]:
     return str(local) if local.is_file() else None
 
 
-def load_config(path: Optional[str]) -> dict[str, Any]:
+def load_config(path: str | None) -> dict[str, Any]:
     """Read the ``[hades]`` defaults table from *path*. Empty dict on any problem (never raises)."""
     if not path:
         return {}

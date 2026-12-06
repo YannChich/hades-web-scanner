@@ -16,8 +16,8 @@ import gzip
 import os
 import sqlite3
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
-from typing import Callable
 
 import httpx
 from loguru import logger

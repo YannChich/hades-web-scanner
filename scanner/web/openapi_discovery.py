@@ -22,7 +22,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "openapi_discovery"
 
@@ -50,7 +50,7 @@ _ADMIN_HINTS = ("admin", "internal", "debug", "root", "superuser", "manage", "pr
 _MAX_LIST = 40          # cap the endpoints listed in evidence so a big API stays legible
 
 
-def _get(engine: ScanEngine, path: str) -> "httpx.Response | None":
+def _get(engine: ScanEngine, path: str) -> httpx.Response | None:
     try:
         return engine.get(path)
     except httpx.HTTPError as exc:
@@ -58,7 +58,7 @@ def _get(engine: ScanEngine, path: str) -> "httpx.Response | None":
         return None
 
 
-def _parse_spec(body: str) -> "dict | None":
+def _parse_spec(body: str) -> dict | None:
     """Parse a body as an OpenAPI/Swagger document; return the dict only if it looks like a real spec."""
     data = None
     try:
@@ -94,7 +94,7 @@ def _endpoints(spec: dict) -> list[str]:
 _HTTP_METHODS = ("get", "post", "put", "delete", "patch", "options", "head")
 
 
-def _security_summary(spec: dict) -> "tuple[int, int]":
+def _security_summary(spec: dict) -> tuple[int, int]:
     """Return (declared_auth_scheme_count, operations_with_no_effective_security).
 
     An operation requires no auth when neither it nor the global ``security`` list applies (or it sets
@@ -213,7 +213,7 @@ def _finding(engine: ScanEngine, path: str, spec: dict, endpoints: list[str]) ->
     )
 
 
-def _probe_spec(engine: ScanEngine, path: str) -> "tuple[str, dict, list[str]] | None":
+def _probe_spec(engine: ScanEngine, path: str) -> tuple[str, dict, list[str]] | None:
     resp = _get(engine, path)
     if resp is None or resp.status_code != 200 or ev.is_block_page(resp):
         return None

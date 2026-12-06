@@ -26,7 +26,7 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "mixed_content"
 
@@ -65,7 +65,7 @@ def _is_https_page(url: str) -> bool:
         return False
 
 
-def _collect(soup: "BeautifulSoup", specs) -> list[tuple[str, str]]:
+def _collect(soup: BeautifulSoup, specs) -> list[tuple[str, str]]:
     """Return (label, url) for every cleartext http:// resource matching *specs* in the page."""
     hits: list[tuple[str, str]] = []
     for tag, attr, label in specs:
@@ -81,7 +81,7 @@ def _collect(soup: "BeautifulSoup", specs) -> list[tuple[str, str]]:
     return hits
 
 
-def _collect_forms(soup: "BeautifulSoup") -> list[str]:
+def _collect_forms(soup: BeautifulSoup) -> list[str]:
     """Return the http:// action of every form posting over cleartext."""
     out: list[str] = []
     for form in soup.find_all("form"):

@@ -19,7 +19,7 @@ import struct
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "git_dumper"
 
@@ -29,7 +29,7 @@ _EMAIL_RE = re.compile(r"<([^>]+@[^>]+)>")
 _COMMIT_RE = re.compile(r"\b([0-9a-f]{40})\b")
 
 
-def _get(engine: ScanEngine, path: str) -> "httpx.Response | None":
+def _get(engine: ScanEngine, path: str) -> httpx.Response | None:
     try:
         return engine.request("GET", engine.url + path, timeout=8.0)
     except httpx.HTTPError:

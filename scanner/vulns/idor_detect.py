@@ -31,9 +31,9 @@ import json
 import random
 import re
 import string
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 import httpx
@@ -111,7 +111,7 @@ def _looks_like_login(text: str) -> bool:
 # Response comparison (JSON-aware) — the heart of the accuracy work
 # ---------------------------------------------------------------------------
 
-def _json_body(resp: "httpx.Response | None"):
+def _json_body(resp: httpx.Response | None):
     """Parse a response as JSON, or None if it isn't JSON."""
     if resp is None:
         return None
@@ -148,7 +148,7 @@ def _json_sim(a, b) -> tuple[float, float]:
     return structure, value
 
 
-def _same_object(a: "httpx.Response", b: "httpx.Response") -> bool:
+def _same_object(a: httpx.Response, b: httpx.Response) -> bool:
     """Do two responses represent essentially the SAME object? (used for the BOLA check)."""
     ja, jb = _json_body(a), _json_body(b)
     if ja is not None and jb is not None:
@@ -157,7 +157,7 @@ def _same_object(a: "httpx.Response", b: "httpx.Response") -> bool:
     return _ratio(a.text, b.text) >= 0.9
 
 
-def _different_valid_object(base: "httpx.Response", other: "httpx.Response", noise: float) -> bool:
+def _different_valid_object(base: httpx.Response, other: httpx.Response, noise: float) -> bool:
     """Is *other* a DIFFERENT but valid object of the same type as *base*? (the IDOR signal).
 
     JSON: same schema, different values. HTML: similar enough to be the same template, but more
@@ -180,7 +180,7 @@ def _value_kind(value: str) -> tuple[bool, bool]:
     return False, False
 
 
-def _meaningful(resp: "httpx.Response | None", soft404: str) -> bool:
+def _meaningful(resp: httpx.Response | None, soft404: str) -> bool:
     """A real object response: 200, with content, and not the catch-all/soft-404 page."""
     if resp is None or resp.status_code != 200:
         return False
@@ -253,7 +253,7 @@ def _int_neighbours(value: str) -> list[str]:
     return out[:_MAX_PROBES]
 
 
-def _ctype(resp: "httpx.Response") -> str:
+def _ctype(resp: httpx.Response) -> str:
     return (resp.headers.get("content-type", "").split(";")[0] or "?")
 
 
@@ -276,7 +276,7 @@ def active_idor_confirmation_enabled(engine: ScanEngine) -> bool:
 
 
 def _confirm_cross_object(engine: ScanEngine, ref: _Ref, nv: str,
-                          authed: "httpx.Response", soft404: str, loot) -> Optional[tuple[str, str]]:
+                          authed: httpx.Response, soft404: str, loot) -> tuple[str, str] | None:
     """Re-fetch the neighbour object id WITHOUT the scan session and confirm a session-scoped read.
 
     *authed* is the authenticated response for the neighbour id (already a different valid object).
@@ -309,7 +309,7 @@ def _confirm_cross_object(engine: ScanEngine, ref: _Ref, nv: str,
     note = (f"actively confirmed: neighbour object {nv} is readable with the scan session but NOT "
             f"anonymously ({why}) — a session-scoped cross-object read")
 
-    def _dump(tag: str, resp: "httpx.Response | None") -> str:
+    def _dump(tag: str, resp: httpx.Response | None) -> str:
         if resp is None:
             return f"--- {tag} ---\nGET {neighbour_url}\nno response\n"
         return (f"--- {tag} ---\nGET {neighbour_url}\n"
@@ -329,7 +329,7 @@ def _confirm_cross_object(engine: ScanEngine, ref: _Ref, nv: str,
     loot_path = ""
     if loot is not None:
         try:
-            from scanner.db.db_security import _save_evidence   # local import avoids an import cycle
+            from scanner.db.db_security import _save_evidence  # local import avoids an import cycle
             host = urlparse(neighbour_url).hostname or "target"
             loot_path = _save_evidence(loot, f"idor_{host}_{ref.value}_to_{nv}.txt", proof)
         except Exception as exc:  # noqa: BLE001 — loot is best-effort, never fatal to the finding
@@ -342,7 +342,7 @@ def _confirm_cross_object(engine: ScanEngine, ref: _Ref, nv: str,
 # The two checks
 # ---------------------------------------------------------------------------
 
-def _check_missing_authz(engine: ScanEngine, ref: _Ref, base: "httpx.Response", soft404: str):
+def _check_missing_authz(engine: ScanEngine, ref: _Ref, base: httpx.Response, soft404: str):
     """When authenticated: is the same object also served to an anonymous client? (BOLA)."""
     if not getattr(engine, "authenticated", False):
         return None
@@ -376,7 +376,7 @@ def _check_missing_authz(engine: ScanEngine, ref: _Ref, base: "httpx.Response", 
     )
 
 
-def _check_enumeration(engine: ScanEngine, ref: _Ref, base: "httpx.Response", soft404: str, loot=None):
+def _check_enumeration(engine: ScanEngine, ref: _Ref, base: httpx.Response, soft404: str, loot=None):
     """Tampering an integer id returns a different but valid object (IDOR).
 
     By default this is a heuristic "possible IDOR" indicator. With ``--exploit`` + a session it is
@@ -451,7 +451,7 @@ def _check_enumeration(engine: ScanEngine, ref: _Ref, base: "httpx.Response", so
     return None
 
 
-def _self_noise(engine: ScanEngine, ref: _Ref, base: "httpx.Response") -> float:
+def _self_noise(engine: ScanEngine, ref: _Ref, base: httpx.Response) -> float:
     """How much the *same* object's response varies between two fetches (1.0 = perfectly stable).
 
     JSON is compared structurally, so it needs no text-noise floor (returns 1.0). For HTML, a second
@@ -467,7 +467,7 @@ def _self_noise(engine: ScanEngine, ref: _Ref, base: "httpx.Response") -> float:
         return 1.0
 
 
-def _check_locus(engine: ScanEngine, ref: _Ref, soft404: str, loot=None) -> Optional[Finding]:
+def _check_locus(engine: ScanEngine, ref: _Ref, soft404: str, loot=None) -> Finding | None:
     base = get(engine, ref.base_url)
     if not _meaningful(base, soft404):
         return None
@@ -506,7 +506,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     loot = None
     if active_idor_confirmation_enabled(engine):
         try:
-            from scanner.db.db_security import _loot_dir       # local import avoids an import cycle
+            from scanner.db.db_security import _loot_dir  # local import avoids an import cycle
             loot = _loot_dir(engine)
         except Exception as exc:  # noqa: BLE001 — loot is best-effort, never fatal
             logger.debug(f"idor_detect: could not create loot dir: {exc}")

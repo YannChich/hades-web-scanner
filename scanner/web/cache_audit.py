@@ -29,7 +29,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.vulns._common import is_safe_mode, similar
 
 MODULE = "cache_audit"
@@ -45,7 +45,7 @@ _SESSION_COOKIE_HINTS: tuple[str, ...] = (
 )
 
 
-def _set_cookie_names(resp: "httpx.Response") -> list[str]:
+def _set_cookie_names(resp: httpx.Response) -> list[str]:
     """Lower-cased cookie names set by *resp* (handles multiple Set-Cookie headers)."""
     names: list[str] = []
     try:
@@ -59,19 +59,19 @@ def _set_cookie_names(resp: "httpx.Response") -> list[str]:
     return names
 
 
-def _session_cookie(resp: "httpx.Response") -> str | None:
+def _session_cookie(resp: httpx.Response) -> str | None:
     for name in _set_cookie_names(resp):
         if any(hint in name for hint in _SESSION_COOKIE_HINTS):
             return name
     return None
 
 
-def _cache_directives(resp: "httpx.Response") -> set[str]:
+def _cache_directives(resp: httpx.Response) -> set[str]:
     cc = resp.headers.get("cache-control", "").lower()
     return {d.strip() for d in cc.split(",") if d.strip()}
 
 
-def _cacheable(resp: "httpx.Response") -> tuple[bool, str]:
+def _cacheable(resp: httpx.Response) -> tuple[bool, str]:
     """Would a *shared* cache be allowed to store this response? Return (cacheable, reason)."""
     directives = _cache_directives(resp)
     joined = ",".join(directives)
@@ -99,7 +99,7 @@ def _cacheable(resp: "httpx.Response") -> tuple[bool, str]:
     return (False, joined or "non-cacheable directives")
 
 
-def _audit_response(url: str, resp: "httpx.Response") -> Finding | None:
+def _audit_response(url: str, resp: httpx.Response) -> Finding | None:
     """Flag *resp* if it is sensitive (sets a session cookie) yet storable by a shared cache."""
     cookie = _session_cookie(resp)
     if not cookie:
@@ -126,7 +126,7 @@ def _audit_response(url: str, resp: "httpx.Response") -> Finding | None:
     )
 
 
-def _deception_probe(engine: ScanEngine, url: str, base: "httpx.Response") -> Finding | None:
+def _deception_probe(engine: ScanEngine, url: str, base: httpx.Response) -> Finding | None:
     """One benign path-confusion request: does ``<url>/<rand>.css`` return the same sensitive page?"""
     parsed = urlparse(url)
     probe_path = f"{parsed.path.rstrip('/')}/hades{secrets.token_hex(3)}.css"
@@ -185,7 +185,7 @@ def _candidate_urls(engine: ScanEngine) -> list[str]:
 
 def run(engine: ScanEngine) -> list[Finding]:
     findings: list[Finding] = []
-    deception_base: tuple[str, "httpx.Response"] | None = None
+    deception_base: tuple[str, httpx.Response] | None = None
 
     for url in _candidate_urls(engine):
         try:

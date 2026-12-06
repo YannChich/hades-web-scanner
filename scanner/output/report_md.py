@@ -49,7 +49,7 @@ _RETEST_LABEL = {
 }
 
 
-def _sev_value(f: "Finding") -> str:
+def _sev_value(f: Finding) -> str:
     sev = f.severity
     return sev.value if hasattr(sev, "value") else str(sev)
 
@@ -68,7 +68,7 @@ def _summary_table(counts: dict[str, int]) -> list[str]:
     return lines
 
 
-def _finding_section(f: "Finding", index: int) -> list[str]:
+def _finding_section(f: Finding, index: int) -> list[str]:
     sev = _sev_value(f)
     verified = " · ✓ verified" if bool(getattr(f, "verified", False)) else ""
     confidence = (f.raw or {}).get("confidence", "")
@@ -137,7 +137,7 @@ def _finding_section(f: "Finding", index: int) -> list[str]:
     return out
 
 
-def build_markdown(findings: list["Finding"], url: str, score: int,
+def build_markdown(findings: list[Finding], url: str, score: int,
                    retest: dict | None = None) -> str:
     """Render a finished scan as a Markdown report string (pure — easy to unit-test)."""
     _, grade = calculate_score(findings)
@@ -198,7 +198,7 @@ def build_markdown(findings: list["Finding"], url: str, score: int,
     return "\n".join(lines) + "\n"
 
 
-def generate_md(findings: list["Finding"], url: str, score: int, output_path: str = "reports",
+def generate_md(findings: list[Finding], url: str, score: int, output_path: str = "reports",
                 retest: dict | None = None) -> str | None:
     """Serialise findings to Markdown and write ``output_path/webscan_report_TIMESTAMP.md``.
 

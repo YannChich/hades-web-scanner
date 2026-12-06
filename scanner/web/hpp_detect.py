@@ -32,7 +32,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.vulns._common import is_safe_mode
 
 MODULE = "hpp_detect"

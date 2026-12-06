@@ -89,7 +89,7 @@ _MODULE_PHASE: dict[str, str] = {
 # Step assembly
 # ---------------------------------------------------------------------------
 
-def _is_step(f: "Finding") -> bool:
+def _is_step(f: Finding) -> bool:
     if f.module not in _ATTACK_PATH_MODULES:
         return False
     # The engagement summary is a roll-up, not an exploitation step.
@@ -100,7 +100,7 @@ def _is_step(f: "Finding") -> bool:
     return True
 
 
-def _phase_for(f: "Finding") -> str:
+def _phase_for(f: Finding) -> str:
     # AI findings route by their category (their ATLAS techniques aren't ATT&CK tactics).
     if f.module == "llm_recon":
         cat = (f.raw or {}).get("ai_category", "")
@@ -112,7 +112,7 @@ def _phase_for(f: "Finding") -> str:
     return _MODULE_PHASE.get(f.module, "Initial Access")
 
 
-def _command_for(f: "Finding", base_url: str) -> str:
+def _command_for(f: Finding, base_url: str) -> str:
     """Best copy-paste next step for a finding, or '' if none can be built."""
     r = f.raw or {}
     if r.get("sqlmap"):
@@ -130,7 +130,7 @@ def _command_for(f: "Finding", base_url: str) -> str:
     return f.poc or ""
 
 
-def build_attack_path(findings: list["Finding"], base_url: str = "") -> list[dict]:
+def build_attack_path(findings: list[Finding], base_url: str = "") -> list[dict]:
     """
     Group actionable findings into ordered kill-chain phases.
 
@@ -177,7 +177,7 @@ def build_attack_path(findings: list["Finding"], base_url: str = "") -> list[dic
 # Console rendering
 # ---------------------------------------------------------------------------
 
-def print_attack_path(findings: list["Finding"], base_url: str = "") -> None:
+def print_attack_path(findings: list[Finding], base_url: str = "") -> None:
     """Print the kill-chain attack path. No-op if nothing actionable was found."""
     groups = build_attack_path(findings, base_url)
     if not groups:

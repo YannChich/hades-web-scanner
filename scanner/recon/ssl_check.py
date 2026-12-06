@@ -12,11 +12,10 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from cryptography import x509
-from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "ssl_check"
 

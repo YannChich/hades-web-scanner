@@ -17,7 +17,7 @@ from loguru import logger
 
 from config import PROJECT_ROOT
 from scanner import browser as br
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "screenshot"
 _SHOT_DIR = PROJECT_ROOT / "screenshots"

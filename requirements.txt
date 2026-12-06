@@ -28,3 +28,6 @@ sslyze>=6.0
 pytest>=8.0
 # Coverage measurement + CI gate (--cov-fail-under). See [tool.coverage] in pyproject.toml.
 pytest-cov>=5.0
+# Lint + format (ruff) and type-check (mypy). Config lives in pyproject.toml.
+ruff>=0.6
+mypy>=1.10

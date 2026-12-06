@@ -33,7 +33,7 @@ def _diminish(index: int) -> float:
     return SCORE_DIMINISHING[-1]
 
 
-def _confidence_factor(finding: "Finding") -> float:
+def _confidence_factor(finding: Finding) -> float:
     conf = str(finding.raw.get("confidence", "high")).lower()
     return SCORE_CONFIDENCE.get(conf, 1.0)
 

@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.integrations._external import missing_finding, run_tool, which
 
 MODULE = "nmap_scan"

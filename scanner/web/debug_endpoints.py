@@ -24,16 +24,16 @@ from __future__ import annotations
 
 import re
 import secrets as _secrets
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Callable, Optional
 
 import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "debug_endpoints"
 
@@ -62,7 +62,7 @@ class _Probe:
     method: str = "GET"          # HEAD for the heap dump (never download it)
     # When set, this predicate decides the match instead of needs_all/needs_any (for signatures that
     # need boolean logic a simple substring list can't express, e.g. phpinfo()).
-    predicate: Optional[Callable[[str], bool]] = None
+    predicate: Callable[[str], bool] | None = None
 
 
 _PROBES: list[_Probe] = [

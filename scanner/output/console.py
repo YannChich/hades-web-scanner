@@ -46,7 +46,7 @@ _CONF_LABEL: dict[str, tuple[str, str]] = {
 }
 
 
-def _confidence_cell(finding: "Finding") -> Text:
+def _confidence_cell(finding: Finding) -> Text:
     conf = (finding.raw or {}).get("confidence", "")
     label, style = _CONF_LABEL.get(conf, ((conf.upper()[:4] or "—"), "dim"))
     return Text(label, style=style)
@@ -60,7 +60,7 @@ _VERIFIABLE_MODULES: set[str] = {"dir_scan", "sensitive_files", "admin_panel",
                                  "idor_detect"}
 
 
-def _format_refs(finding: "Finding") -> str:
+def _format_refs(finding: Finding) -> str:
     """Compact one-line framework reference: ID · CVSS · CWE · OWASP code · ATT&CK."""
     parts: list[str] = [finding.finding_id] if finding.finding_id else []
     if finding.cvss is not None:
@@ -73,7 +73,7 @@ def _format_refs(finding: "Finding") -> str:
     return " · ".join(parts)
 
 
-def _verify_url(finding: "Finding", base_url: str) -> str | None:
+def _verify_url(finding: Finding, base_url: str) -> str | None:
     """Return the URL to verify for a verifiable finding, or None."""
     if finding.module not in _VERIFIABLE_MODULES:
         return None
@@ -603,9 +603,9 @@ def print_summary(findings: list[Finding], score: int) -> None:
 # Saved-report locations (printed at the very end of a scan)
 # ---------------------------------------------------------------------------
 
-def print_report_paths(html_path: "str | None", json_path: "str | None",
-                       log_path: str = "", sarif_path: "str | None" = None,
-                       md_path: "str | None" = None, csv_path: "str | None" = None) -> None:
+def print_report_paths(html_path: str | None, json_path: str | None,
+                       log_path: str = "", sarif_path: str | None = None,
+                       md_path: str | None = None, csv_path: str | None = None) -> None:
     """Show where the HTML/JSON/SARIF/Markdown/CSV reports and the log file were written."""
     import os
 

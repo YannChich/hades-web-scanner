@@ -14,7 +14,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from loguru import logger
@@ -55,7 +55,7 @@ def _norm_title(title: str) -> str:
     return re.sub(r"\s+", " ", (title or "").strip().lower())
 
 
-def fingerprint(finding: "Finding") -> str:
+def fingerprint(finding: Finding) -> str:
     """Stable cross-run identity of a finding: module + normalised title.
 
     Hades titles embed the location (parameter / path / header), so ``module|title`` already
@@ -66,7 +66,7 @@ def fingerprint(finding: "Finding") -> str:
     return hashlib.sha1(basis.encode("utf-8")).hexdigest()[:12]
 
 
-def _entry(finding: "Finding", now_iso: str, first_seen: Optional[str] = None) -> dict:
+def _entry(finding: Finding, now_iso: str, first_seen: str | None = None) -> dict:
     """Minimal, serialisable record of a finding for the on-disk snapshot.
 
     ``first_seen`` carries forward the ISO timestamp from the first run an identical finding
@@ -84,7 +84,7 @@ def _entry(finding: "Finding", now_iso: str, first_seen: Optional[str] = None) -
     }
 
 
-def _first_seen_map(previous: Optional[dict]) -> dict:
+def _first_seen_map(previous: dict | None) -> dict:
     """Map each previous finding's fingerprint to its recorded ``first_seen`` timestamp.
 
     Falls back to a run-level ``scan_date`` for snapshots written before first/last-seen
@@ -99,7 +99,7 @@ def _first_seen_map(previous: Optional[dict]) -> dict:
     return out
 
 
-def days_open(first_seen: Optional[str], ref: Optional[datetime] = None) -> Optional[int]:
+def days_open(first_seen: str | None, ref: datetime | None = None) -> int | None:
     """Whole days between *first_seen* (ISO string) and *ref* (default: now). None if unparsable."""
     if not first_seen:
         return None
@@ -131,14 +131,14 @@ def load_history(url: str, base: str = HISTORY_DIR) -> dict:
         return {}
 
 
-def last_run(url: str, base: str = HISTORY_DIR) -> Optional[dict]:
+def last_run(url: str, base: str = HISTORY_DIR) -> dict | None:
     """The most recent recorded run for *url*, or None when there is no history yet."""
     runs = load_history(url, base).get("runs") or []
     return runs[-1] if runs else None
 
 
-def save_run(findings: list["Finding"], url: str, score: int, grade: str,
-             base: str = HISTORY_DIR) -> Optional[Path]:
+def save_run(findings: list[Finding], url: str, score: int, grade: str,
+             base: str = HISTORY_DIR) -> Path | None:
     """Append the current run to the target's history (rolling window) and write it to disk."""
     hist = load_history(url, base)
     hist["target"] = url
@@ -174,7 +174,7 @@ def save_run(findings: list["Finding"], url: str, score: int, grade: str,
 # Diff
 # ---------------------------------------------------------------------------
 
-def diff(findings: list["Finding"], previous: Optional[dict]) -> dict:
+def diff(findings: list[Finding], previous: dict | None) -> dict:
     """Compare current *findings* against a *previous* run dict (or None for a baseline).
 
     Returns a report with the current findings split into ``new`` / ``still_present`` and the
@@ -187,7 +187,7 @@ def diff(findings: list["Finding"], previous: Optional[dict]) -> dict:
         if fp:
             prev_entries[fp] = e
 
-    cur_by_fp: dict[str, "Finding"] = {}
+    cur_by_fp: dict[str, Finding] = {}
     for f in findings:
         cur_by_fp.setdefault(fingerprint(f), f)
 
@@ -206,7 +206,7 @@ def diff(findings: list["Finding"], previous: Optional[dict]) -> dict:
     }
 
 
-def tag_findings(findings: list["Finding"], previous: Optional[dict]) -> None:
+def tag_findings(findings: list[Finding], previous: dict | None) -> None:
     """Stamp each current finding's retest status into ``raw['retest']`` for the renderers.
 
     No-op on a baseline (no previous run): without a comparison, nothing is 'new' yet.

@@ -310,14 +310,14 @@ def _module_keyword(module: str) -> str:
     return module.split("_")[0].lower()
 
 
-def _finding_keywords(finding: "Finding") -> set[str]:
+def _finding_keywords(finding: Finding) -> set[str]:
     """Lexical signals for a finding: its module keyword + alphabetic title tokens (≥4 chars)."""
     kws = {_module_keyword(finding.module)}
     kws.update(re.findall(r"[a-z]{4,}", finding.title.lower()))
     return kws
 
 
-def _score_skill(finding: "Finding", meta: dict, keywords: set[str]) -> tuple[int, int]:
+def _score_skill(finding: Finding, meta: dict, keywords: set[str]) -> tuple[int, int]:
     """Relevance of a skill to a finding as (technique_score, keyword_overlap).
 
     technique_score weighs ATT&CK overlap (exact technique 3, base technique 2); keyword_overlap is
@@ -332,7 +332,7 @@ def _score_skill(finding: "Finding", meta: dict, keywords: set[str]) -> tuple[in
     return tech, len(keywords & meta["words"])
 
 
-def _candidate_names(finding: "Finding") -> list[str]:
+def _candidate_names(finding: Finding) -> list[str]:
     """Ordered skill names for a finding: db-category map, module map, then keyword fallback."""
     module = finding.module
     if module in _SKIP_MODULES:
@@ -364,7 +364,7 @@ def _candidate_names(finding: "Finding") -> list[str]:
     return []
 
 
-def _scored_names(finding: "Finding", *, limit: int) -> list[str]:
+def _scored_names(finding: Finding, *, limit: int) -> list[str]:
     """Offensive library skill names ranked by relevance to *finding* (long-tail fallback).
 
     A skill is accepted only when it is **lexically** relevant (≥1 shared token) AND backed by a
@@ -397,7 +397,7 @@ def _scored_names(finding: "Finding", *, limit: int) -> list[str]:
     return [name for _, name in scored[:limit]]
 
 
-def match_skills(finding: "Finding", limit: int = 3) -> list[dict]:
+def match_skills(finding: Finding, limit: int = 3) -> list[dict]:
     """Return up to *limit* resolved skill details relevant to *finding* (may be empty)."""
     details: list[dict] = []
     for name in _candidate_names(finding):
@@ -409,7 +409,7 @@ def match_skills(finding: "Finding", limit: int = 3) -> list[dict]:
     return details
 
 
-def match_remediation(finding: "Finding", limit: int = 2) -> list[dict]:
+def match_remediation(finding: Finding, limit: int = 2) -> list[dict]:
     """Curated *defensive* (detect/fix) playbook(s) for a finding — the blue-team complement to
     match_skills, from config.MODULE_REMEDIATION_MAP. Only modules with a genuinely relevant
     defensive skill are mapped, so a remediation badge is always accurate (never forced). May be []."""
@@ -427,7 +427,7 @@ def match_remediation(finding: "Finding", limit: int = 2) -> list[dict]:
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def enrich(findings: list["Finding"]) -> int:
+def enrich(findings: list[Finding]) -> int:
     """
     Attach matching playbooks to each finding: the offensive skill(s) in `finding.skill_refs`, and
     the best blue-team remediation skill in `finding.remediation_refs`. Returns the number of
@@ -460,7 +460,7 @@ def enrich(findings: list["Finding"]) -> int:
     return enriched
 
 
-def distinct_skills(findings: list["Finding"]) -> list[dict]:
+def distinct_skills(findings: list[Finding]) -> list[dict]:
     """Unique matched skills across all findings (for a consolidated report section)."""
     seen: set[str] = set()
     out: list[dict] = []

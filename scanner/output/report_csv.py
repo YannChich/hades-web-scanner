@@ -34,18 +34,18 @@ COLUMNS: list[str] = [
 ]
 
 
-def _sev_value(f: "Finding") -> str:
+def _sev_value(f: Finding) -> str:
     sev = getattr(f, "severity", None)
     return sev.value if hasattr(sev, "value") else str(sev)
 
 
-def _proof_url(f: "Finding") -> str:
+def _proof_url(f: Finding) -> str:
     """The most specific URL that locates the finding (proof URL > url > path), or ''."""
     raw = f.raw or {}
     return str(raw.get("proof_url") or raw.get("url") or raw.get("path") or "")
 
 
-def _row(f: "Finding") -> dict[str, str]:
+def _row(f: Finding) -> dict[str, str]:
     raw = f.raw or {}
     return {
         "id":           f.finding_id,
@@ -64,7 +64,7 @@ def _row(f: "Finding") -> dict[str, str]:
     }
 
 
-def build_csv(findings: list["Finding"]) -> str:
+def build_csv(findings: list[Finding]) -> str:
     """Render findings as a CSV string (header + one row per finding, most-severe first)."""
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=COLUMNS, extrasaction="ignore",
@@ -75,7 +75,7 @@ def build_csv(findings: list["Finding"]) -> str:
     return buf.getvalue()
 
 
-def generate_csv(findings: list["Finding"], url: str, output_path: str = "reports") -> str | None:
+def generate_csv(findings: list[Finding], url: str, output_path: str = "reports") -> str | None:
     """Write findings to ``output_path/webscan_report_TIMESTAMP.csv``.
 
     ``url`` is accepted for signature parity with the other exporters (not embedded in the CSV

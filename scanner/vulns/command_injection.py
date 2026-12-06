@@ -16,7 +16,7 @@ import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.vulns._common import Injector, evidence, is_safe_mode, iter_injectors, timed_get
 
 MODULE = "command_injection"

@@ -34,7 +34,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "php2shell_detect"
 CVE = "CVE-2026-109618"
@@ -59,12 +59,12 @@ def _pad(t: tuple[int, ...]) -> tuple[int, int, int]:
     return (p[0], p[1], p[2])
 
 
-def _parse_php_version(s: str) -> "tuple[int, int, int] | None":
+def _parse_php_version(s: str) -> tuple[int, int, int] | None:
     m = re.match(r"(\d+)\.(\d+)\.(\d+)", s.strip())
     return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
 
 
-def _assess(ver: tuple[int, int, int]) -> tuple[str, "tuple[int, int, int] | None"]:
+def _assess(ver: tuple[int, int, int]) -> tuple[str, tuple[int, int, int] | None]:
     """Return (verdict, fixed_version). verdict ∈ vulnerable | patched | affected_backport | eol |
     unlisted."""
     branch = (ver[0], ver[1])
@@ -87,7 +87,7 @@ def _dotted(t: tuple[int, int, int]) -> str:
 # HTTP version collection
 # ---------------------------------------------------------------------------
 
-def _versions_from_headers(resp: "httpx.Response | None") -> list[str]:
+def _versions_from_headers(resp: httpx.Response | None) -> list[str]:
     if resp is None:
         return []
     out: list[str] = []
@@ -98,7 +98,7 @@ def _versions_from_headers(resp: "httpx.Response | None") -> list[str]:
     return out
 
 
-def _has_php_cookie(resp: "httpx.Response | None") -> bool:
+def _has_php_cookie(resp: httpx.Response | None) -> bool:
     if resp is None:
         return False
     try:
@@ -168,7 +168,7 @@ _RECO = (
 
 
 def _finding(version: str, ver: tuple[int, int, int], source: str,
-             verdict: str, fix: "tuple[int, int, int] | None") -> Finding:
+             verdict: str, fix: tuple[int, int, int] | None) -> Finding:
     if verdict == "vulnerable":
         detail = f"below the fixed {_dotted(fix)} for its branch, so it is vulnerable"
         extra = ""

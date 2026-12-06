@@ -23,7 +23,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -40,7 +40,7 @@ CHECKPOINT_DIR = "reports/checkpoints"
 # Identity / signature
 # ---------------------------------------------------------------------------
 
-def checkpoint_path(url: str, base: Optional[str] = None) -> Path:
+def checkpoint_path(url: str, base: str | None = None) -> Path:
     """Path to the checkpoint file for *url* (one file per host).
 
     ``base`` resolves to :data:`CHECKPOINT_DIR` at call time (not import time) so the directory
@@ -64,7 +64,7 @@ def signature(profile: str, module_paths: list[str]) -> str:
 # Finding (de)serialisation
 # ---------------------------------------------------------------------------
 
-def serialize_finding(f: "Finding") -> dict:
+def serialize_finding(f: Finding) -> dict:
     """Capture every field needed to rebuild a :class:`~scanner.engine.Finding` from disk.
 
     ``severity`` is stored as its string value; ``raw`` is kept as-is (it is JSON-safe in
@@ -91,7 +91,7 @@ def serialize_finding(f: "Finding") -> dict:
     }
 
 
-def deserialize_finding(d: dict) -> "Finding":
+def deserialize_finding(d: dict) -> Finding:
     """Rebuild a :class:`~scanner.engine.Finding` from a :func:`serialize_finding` dict.
 
     The severity string is mapped back to the :class:`~scanner.engine.Severity` enum so every
@@ -145,14 +145,14 @@ class Checkpoint:
     """
 
     def __init__(self, url: str, profile: str, module_paths: list[str],
-                 base: Optional[str] = None) -> None:
+                 base: str | None = None) -> None:
         self.url = url
         self.profile = profile
         self.signature = signature(profile, module_paths)
         self.path = checkpoint_path(url, base)
         # module path → list of serialised finding dicts (only successfully completed modules).
         self._done: dict[str, list[dict]] = {}
-        self._started: Optional[str] = None
+        self._started: str | None = None
         self._loaded_matches = False
 
     # -- reading ---------------------------------------------------------
@@ -191,14 +191,14 @@ class Checkpoint:
         done = self.completed_paths()
         return [p for p in module_paths if p not in done]
 
-    def restore_findings(self, module_paths: list[str]) -> list["Finding"]:
+    def restore_findings(self, module_paths: list[str]) -> list[Finding]:
         """Rebuild the findings for every completed module that is part of *module_paths*.
 
         Only modules in the current run are restored, so dropping a module from the selection
         cleanly drops its cached findings too.
         """
         wanted = set(module_paths)
-        out: list["Finding"] = []
+        out: list[Finding] = []
         for path, entries in self._done.items():
             if path not in wanted:
                 continue
@@ -211,7 +211,7 @@ class Checkpoint:
 
     # -- writing ---------------------------------------------------------
 
-    def record(self, module_path: str, findings: list["Finding"]) -> None:
+    def record(self, module_path: str, findings: list[Finding]) -> None:
         """Mark *module_path* complete with its *findings* and flush the checkpoint to disk.
 
         Called from the engine's single-threaded result-collection loop as each module

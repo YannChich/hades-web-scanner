@@ -20,7 +20,7 @@ only ever be the *proof itself* (e.g. a reflected payload echo) — never raw se
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -108,7 +108,7 @@ def request_line(resp: Any) -> str:
     return head
 
 
-def from_response(resp: "httpx.Response", *, indicator: str = "", snippet: str = "") -> list[str]:
+def from_response(resp: httpx.Response, *, indicator: str = "", snippet: str = "") -> list[str]:
     """Standard evidence list for a finding proven by an HTTP response."""
     lines: list[str] = [request_line(resp)]
     if indicator:
@@ -119,7 +119,7 @@ def from_response(resp: "httpx.Response", *, indicator: str = "", snippet: str =
 
 
 def from_parts(method: str, path: str, status: int | str,
-               size: Optional[int] = None, ctype: str = "", indicator: str = "") -> list[str]:
+               size: int | None = None, ctype: str = "", indicator: str = "") -> list[str]:
     """Evidence list for callers without a live ``Response`` (e.g. DNS, socket, parsed artifact)."""
     head = f"{method.upper()} {path} → {status}".strip()
     if size is not None:
@@ -137,7 +137,7 @@ def note(text: str) -> str:
     return _sanitize(text, _SNIPPET_MAX)
 
 
-def baseline_note(resp: "httpx.Response", baseline: Any) -> str:
+def baseline_note(resp: httpx.Response, baseline: Any) -> str:
     """One-line comparison of a response body against the shared soft-404 baseline.
 
     Returns '' when there is no usable baseline. The note makes the anti-false-positive reasoning
@@ -191,7 +191,7 @@ _BLOCK_SIGNS = (
 )
 
 
-def is_block_page(resp: "httpx.Response | None") -> bool:
+def is_block_page(resp: httpx.Response | None) -> bool:
     """True when *resp* looks like a WAF/CDN block or rate-limit page rather than the application.
 
     Detectors that infer a vulnerability from response *divergence* — boolean-based SQLi, the NoSQL

@@ -15,7 +15,7 @@ is trivial to unit-test. ``from_engine`` is the thin adapter that reads it off a
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from config import ALL_MODULES, MODULE_CATALOG
 
@@ -62,8 +62,8 @@ def _is_skip_marker(title: str) -> bool:
 def build_coverage(
     stats: list[dict],
     module_paths: list[str],
-    findings: list["Finding"],
-    crawl: Optional["CrawlResult"] = None,
+    findings: list[Finding],
+    crawl: CrawlResult | None = None,
     profile: str = "",
 ) -> dict[str, Any]:
     """Build the coverage ledger from a finished scan's raw inputs (pure function).
@@ -139,7 +139,7 @@ def build_coverage(
     }
 
 
-def _distinct_params(crawl: Optional["CrawlResult"]) -> int:
+def _distinct_params(crawl: CrawlResult | None) -> int:
     """Count distinct query-parameter names across the crawl's parametrised URLs + GET forms."""
     if crawl is None:
         return 0
@@ -153,7 +153,7 @@ def _distinct_params(crawl: Optional["CrawlResult"]) -> int:
     return len(names)
 
 
-def from_engine(engine: "ScanEngine") -> dict[str, Any]:
+def from_engine(engine: ScanEngine) -> dict[str, Any]:
     """Read the coverage ledger off a finished :class:`ScanEngine` (thin adapter)."""
     return build_coverage(
         stats=getattr(engine, "_run_stats", []) or [],

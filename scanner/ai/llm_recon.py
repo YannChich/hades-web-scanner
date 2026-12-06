@@ -29,8 +29,8 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.db.db_security import _loot_dir, _save_evidence   # reuse the loot/evidence convention
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.db.db_security import _loot_dir, _save_evidence  # reuse the loot/evidence convention
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.severity import CONSOLE_STYLE as _SEV_STYLE
 from scanner.severity import severity_rank, sort_by_severity
 from scanner.vulns._common import is_safe_mode
@@ -925,10 +925,10 @@ def render_panel(findings: list[Finding]) -> None:
     if not real:
         return
 
+    from rich import box
     from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
-    from rich import box
 
     console = Console()
     table = Table(box=box.SIMPLE_HEAD, show_header=True, header_style="bold bright_white",

@@ -29,7 +29,7 @@ from loguru import logger
 
 from config import PROJECT_ROOT, WORDLIST_ADMIN
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "admin_panel"
 

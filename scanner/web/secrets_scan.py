@@ -37,7 +37,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "secrets_scan"
 
@@ -86,7 +86,7 @@ def _redact(secret: str) -> str:
 class _Rule:
     provider: str
     severity: Severity
-    pattern: "re.Pattern[str]"
+    pattern: re.Pattern[str]
     group: int = 0          # which capture group holds the secret (0 = whole match)
     min_entropy: float = 2.5
     min_len: int = 0

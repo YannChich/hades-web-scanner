@@ -30,7 +30,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "nosqli_detect"
 
@@ -72,7 +72,7 @@ def _inject_op(url: str, param: str, op: str, value: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(params, doseq=True)))
 
 
-def _get(engine: ScanEngine, url: str) -> "httpx.Response | None":
+def _get(engine: ScanEngine, url: str) -> httpx.Response | None:
     try:
         return engine.request("GET", url)
     except httpx.HTTPError as exc:
@@ -130,7 +130,7 @@ def _finding(url: str, param: str, technique: str, payload: str,
     )
 
 
-def _evidence(param: str, payload: str, resp: "httpx.Response | None" = None,
+def _evidence(param: str, payload: str, resp: httpx.Response | None = None,
               indicator: str = "") -> list[str]:
     lines = [f"injected into URL parameter '{param}': {ev.note(payload)[:80]}"]
     if resp is not None:
@@ -145,7 +145,7 @@ def _evidence(param: str, payload: str, resp: "httpx.Response | None" = None,
 # ---------------------------------------------------------------------------
 
 def _op_split_once(engine: ScanEngine, url: str, param: str,
-                   base: "httpx.Response") -> "httpx.Response | None":
+                   base: httpx.Response) -> httpx.Response | None:
     """One round of the $ne/$eq operator split. Returns the $ne response when the split holds."""
     r_ne = _get(engine, _inject_op(url, param, "$ne", _GARBAGE))
     r_eq = _get(engine, _inject_op(url, param, "$eq", _GARBAGE))

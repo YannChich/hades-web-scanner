@@ -42,7 +42,7 @@ class Rule:
     kind: str   # one of: module, id, fingerprint, title, any
     value: str  # the (lower-cased) value to match
 
-    def matches(self, f: "Finding") -> bool:
+    def matches(self, f: Finding) -> bool:
         v = self.value
         if self.kind == "module":
             return f.module.lower() == v
@@ -95,15 +95,15 @@ def load_rules(path: str | None = None) -> list[Rule]:
         return []
 
 
-def apply(findings: list["Finding"], rules: list["Rule"]) -> tuple[list["Finding"], list["Finding"]]:
+def apply(findings: list[Finding], rules: list[Rule]) -> tuple[list[Finding], list[Finding]]:
     """Split *findings* into (kept, suppressed) according to *rules*.
 
     A finding is suppressed when it matches at least one rule. With no rules, everything is kept.
     """
     if not rules:
         return list(findings), []
-    kept: list["Finding"] = []
-    suppressed: list["Finding"] = []
+    kept: list[Finding] = []
+    suppressed: list[Finding] = []
     for f in findings:
         if any(r.matches(f) for r in rules):
             suppressed.append(f)

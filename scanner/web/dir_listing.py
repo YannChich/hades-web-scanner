@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "dir_listing"
 _MAX_CANDIDATES = 40

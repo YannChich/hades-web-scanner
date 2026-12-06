@@ -19,7 +19,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "js_recon"
 
@@ -29,7 +29,7 @@ _MAX_JS_BYTES = 3_000_000
 
 # (name, compiled pattern, severity). Patterns with a capture group expose the value in
 # group(1); otherwise the whole match is the secret. Prefixes are specific to keep FP low.
-_SECRETS: list[tuple[str, "re.Pattern[str]", Severity]] = [
+_SECRETS: list[tuple[str, re.Pattern[str], Severity]] = [
     ("AWS Access Key ID", re.compile(r"\b(AKIA[0-9A-Z]{16})\b"), Severity.CRITICAL),
     ("AWS Secret Access Key",
      re.compile(r"(?i)aws_secret_access_key['\"]?\s*[:=]\s*['\"]?([A-Za-z0-9/+]{40})"), Severity.CRITICAL),

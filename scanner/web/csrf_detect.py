@@ -36,7 +36,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "csrf_detect"
 
@@ -66,7 +66,7 @@ _SESSION_COOKIE_SUBSTRINGS: tuple[str, ...] = (
 )
 
 
-def _form_has_token(field_names: "set[str]") -> bool:
+def _form_has_token(field_names: set[str]) -> bool:
     """True when the form's field set contains a recognisable anti-CSRF token field."""
     for name in field_names:
         low = name.lower()
@@ -77,7 +77,7 @@ def _form_has_token(field_names: "set[str]") -> bool:
     return False
 
 
-def _is_auth_form(field_names: "set[str]") -> bool:
+def _is_auth_form(field_names: set[str]) -> bool:
     """Heuristic: does the form look like a login / credential form (CSRF here = login CSRF)."""
     return any(
         any(p in name.lower() for p in ("password", "passwd", "pwd", "pass"))
@@ -85,7 +85,7 @@ def _is_auth_form(field_names: "set[str]") -> bool:
     )
 
 
-def _parse_samesite_sessions(resp: "httpx.Response | None") -> "dict[str, str]":
+def _parse_samesite_sessions(resp: httpx.Response | None) -> dict[str, str]:
     """Map each session-like cookie's name → its SameSite value ('none'/'lax'/'strict'/'' if absent).
 
     Reads the raw ``Set-Cookie`` headers (httpx drops the SameSite attribute from its cookie jar), so
@@ -129,14 +129,13 @@ def _origin(url: str) -> str:
 
 
 def _finding(action: str, source_url: str, is_auth: bool,
-             unsafe_same_site: "list[str]") -> Finding:
+             unsafe_same_site: list[str]) -> Finding:
     """Build the CSRF indicator finding for one tokenless POST form."""
     # SameSite=None on a session cookie re-enables the cross-site request CSRF relies on → the classic,
     # clearly-exploitable shape. Otherwise the browser default (Lax) blunts most cross-site POSTs, so
     # the missing token is a weaker, defence-in-depth gap.
     severity = Severity.MEDIUM if unsafe_same_site else Severity.LOW
     kind = "login/credential" if is_auth else "state-changing"
-    where = f"{action} (found on {source_url})" if source_url and source_url != action else action
 
     extra = ""
     if unsafe_same_site:

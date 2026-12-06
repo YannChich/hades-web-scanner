@@ -28,7 +28,7 @@ from typing import Any
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "wellknown"
 
@@ -37,7 +37,7 @@ _MTA_STS_PATH = "/.well-known/mta-sts.txt"
 _OIDC_PATH = "/.well-known/openid-configuration"
 
 
-def _fetch(engine: ScanEngine, path: str) -> "httpx.Response | None":
+def _fetch(engine: ScanEngine, path: str) -> httpx.Response | None:
     try:
         return engine.get(path)
     except httpx.HTTPError as exc:
@@ -130,7 +130,7 @@ def _mta_sts(engine: ScanEngine) -> list[Finding]:
 # openid-configuration (OIDC discovery)
 # ---------------------------------------------------------------------------
 
-def _load_json(resp: "httpx.Response") -> "dict[str, Any] | None":
+def _load_json(resp: httpx.Response) -> dict[str, Any] | None:
     try:
         data = json.loads(resp.text)
     except (ValueError, TypeError):

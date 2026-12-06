@@ -95,7 +95,7 @@ class OOBConfirmer:
             self._wait = _GRACE
 
     # -- lifecycle ---------------------------------------------------------
-    def start(self) -> "OOBConfirmer":
+    def start(self) -> OOBConfirmer:
         if not self._gate:
             return self
         try:
@@ -113,7 +113,7 @@ class OOBConfirmer:
             self._listener.stop()
             self._listener = None
 
-    def __enter__(self) -> "OOBConfirmer":
+    def __enter__(self) -> OOBConfirmer:
         return self.start()
 
     def __exit__(self, *_: object) -> None:

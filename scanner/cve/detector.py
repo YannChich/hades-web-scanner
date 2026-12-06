@@ -21,7 +21,7 @@ from scanner.cve.db import db_exists, get_conn
 from scanner.cve.models import CveFinding, DetectedTech
 from scanner.cve.prioritizer import priority_score, severity_from_score
 from scanner.cve.version_matcher import affected_range_str, classify
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.severity import sort_by_severity
 
 MODULE = "cve_vulnerability"
@@ -209,8 +209,7 @@ def _finalize(items: list[CveFinding]) -> tuple[list[CveFinding], list[tuple[str
 
 
 def run(engine: ScanEngine) -> list[Finding]:
-    from scanner.cve.feed_downloader import (has_full_nvd, nvd_corpus_size, query_nvd,
-                                             update_vulndb_if_stale)
+    from scanner.cve.feed_downloader import has_full_nvd, nvd_corpus_size, query_nvd, update_vulndb_if_stale
 
     if not update_vulndb_if_stale(7) and not db_exists():
         return [_info("CVE Database Unavailable",

@@ -89,7 +89,7 @@ def _parse_cookie_header(cookie_header: str, url: str) -> list[dict[str, str]]:
     return cookies
 
 
-def launch_context(p: Any, engine: "ScanEngine") -> tuple[Any, Any]:
+def launch_context(p: Any, engine: ScanEngine) -> tuple[Any, Any]:
     """Launch headless Chromium and return (browser, context) carrying the scan's identity.
 
     The context inherits the engine's User-Agent, proxy, cookies and Bearer token so a browser

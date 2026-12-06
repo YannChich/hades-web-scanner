@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "hephaestus_tls"
 
@@ -452,8 +452,13 @@ def run(engine: ScanEngine) -> list[Finding]:
         return [_info("TLS Scan Skipped — No Hostname", f"Could not extract a hostname from {engine.url}.")]
 
     try:
-        from sslyze import (Scanner, ScanCommand, ServerNetworkLocation, ServerScanRequest,
-                            ServerScanStatusEnum)
+        from sslyze import (  # noqa: F401
+            ScanCommand,
+            Scanner,
+            ServerNetworkLocation,
+            ServerScanRequest,
+            ServerScanStatusEnum,
+        )
         from sslyze.errors import ServerHostnameCouldNotBeResolved
     except ImportError:
         return [_info("TLS Scan Skipped — SSLyze Not Installed",

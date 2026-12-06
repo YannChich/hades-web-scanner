@@ -27,7 +27,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "graphql_detect"
 
@@ -71,7 +71,7 @@ def _candidates(engine: ScanEngine) -> list[str]:
     return urls
 
 
-def _post_query(engine: ScanEngine, url: str, query: str) -> "httpx.Response | None":
+def _post_query(engine: ScanEngine, url: str, query: str) -> httpx.Response | None:
     try:
         return engine.request("POST", url, json={"query": query},
                               headers={"Accept": "application/json"})
@@ -80,7 +80,7 @@ def _post_query(engine: ScanEngine, url: str, query: str) -> "httpx.Response | N
         return None
 
 
-def _as_json(resp: "httpx.Response | None") -> dict | None:
+def _as_json(resp: httpx.Response | None) -> dict | None:
     if resp is None:
         return None
     ctype = resp.headers.get("content-type", "")
@@ -93,7 +93,7 @@ def _as_json(resp: "httpx.Response | None") -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _is_graphql(resp: "httpx.Response | None", data: dict | None) -> bool:
+def _is_graphql(resp: httpx.Response | None, data: dict | None) -> bool:
     """True when the response looks like a GraphQL engine (valid data or a GraphQL-shaped error)."""
     if data is not None:
         if "data" in data and isinstance(data.get("data"), dict):

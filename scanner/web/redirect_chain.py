@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "redirect_chain"
 _MAX_HOPS = 10

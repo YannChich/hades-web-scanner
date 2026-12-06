@@ -5,9 +5,7 @@ Handles CLI argument parsing, the interactive menu, and delegates to the scan en
 
 import argparse
 import sys
-import io
 from pathlib import Path
-from typing import Optional
 
 # Force UTF-8 on Windows so box-drawing characters in the banner render correctly.
 if hasattr(sys.stdout, "reconfigure"):
@@ -141,7 +139,7 @@ def prompt_url() -> str:
     return url
 
 
-def prompt_scan_choice() -> tuple[str, Optional[list[str]]]:
+def prompt_scan_choice() -> tuple[str, list[str] | None]:
     """
     Show the scan-type menu and return (label, modules).
     *modules* is None for a profile scan, or a one-element list for a single module.
@@ -208,7 +206,7 @@ _SIGNUP_HINTS = ("signup", "sign-up", "register", "registration", "inscription",
                  "createaccount", "join", "subscribe")
 
 
-def _extract_login_form(soup, page_url: str) -> "Optional[tuple[str, Optional[str], str]]":
+def _extract_login_form(soup, page_url: str) -> "tuple[str, str | None, str] | None":
     """From a parsed page, return (action_url, username_field, password_field) for the first
     *login* form (a single password input), skipping registration/signup forms, else None."""
     from urllib.parse import urljoin
@@ -240,7 +238,7 @@ def _fetch(u: str):
         return None
 
 
-def _autodetect_login_form(*urls: str) -> "Optional[tuple[str, Optional[str], str]]":
+def _autodetect_login_form(*urls: str) -> "tuple[str, str | None, str] | None":
     """Fetch each candidate page and return the first login form found (action + field names), or None."""
     from bs4 import BeautifulSoup
     for u in urls:
@@ -255,12 +253,13 @@ def _autodetect_login_form(*urls: str) -> "Optional[tuple[str, Optional[str], st
     return None
 
 
-def _discover_login(url: str) -> "Optional[tuple[str, Optional[str], str]]":
+def _discover_login(url: str) -> "tuple[str, str | None, str] | None":
     """From just the site URL, locate the login page: a form on the homepage, a homepage link that
     looks like login, or a common login path. Searches the site ROOT (not the given deep path, which
     might be e.g. a /signup/ page). Returns (action, user_field, pass_field) or None."""
-    from bs4 import BeautifulSoup
     from urllib.parse import urljoin, urlparse
+
+    from bs4 import BeautifulSoup
 
     parsed = urlparse(url)
     base = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else url.rstrip("/")
@@ -290,7 +289,7 @@ def _discover_login(url: str) -> "Optional[tuple[str, Optional[str], str]]":
     return _autodetect_login_form(*ordered[:14])
 
 
-def prompt_login(url: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+def prompt_login(url: str) -> tuple[str | None, str | None, str | None]:
     """Interactively collect login details for the authenticated IDOR scan (menu option 11).
 
     Given just the site URL, it searches for the login page (homepage form, login links, common
@@ -590,10 +589,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail-on",
         metavar="SEVERITY",
         choices=FAIL_ON_CHOICES,
-        help="CI gate: exit non-zero (code %d) if any finding is at or above SEVERITY "
-             "(one of: %s). Honours .hadesignore. The scan and reports are unchanged; "
-             "this only sets the exit code so Hades can block a pipeline"
-             % (EXIT_FAIL_ON, ", ".join(FAIL_ON_CHOICES)),
+        help=f"CI gate: exit non-zero (code {EXIT_FAIL_ON}) if any finding is at or above SEVERITY "
+             f"(one of: {', '.join(FAIL_ON_CHOICES)}). Honours .hadesignore. The scan and reports are "
+             f"unchanged; this only sets the exit code so Hades can block a pipeline",
     )
     parser.add_argument(
         "--wordlist", "-w",
@@ -683,7 +681,7 @@ def main() -> int:
         open_skills_library(open_browser=not args.no_open)
         return 0
 
-    modules: Optional[list[str]] = None
+    modules: list[str] | None = None
 
     # --- Target URL: from flag, otherwise prompt ---
     if args.url:

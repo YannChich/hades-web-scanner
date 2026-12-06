@@ -20,7 +20,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "auth_bypass"
 
@@ -61,7 +61,7 @@ def _path_variants(path: str) -> list[str]:
             p + "/~", p.upper(), p + "%20", "/%2e" + p, p + "?" + _rand(4) + "=1"]
 
 
-def _is_success(orig: httpx.Response, attempt: "httpx.Response | None", home_text: str = "") -> bool:
+def _is_success(orig: httpx.Response, attempt: httpx.Response | None, home_text: str = "") -> bool:
     """A bypass works if a previously-forbidden path now returns real 200 content.
 
     The 200 body must differ from the original 403/401 page AND must not just be the site's generic
@@ -85,14 +85,14 @@ def _is_success(orig: httpx.Response, attempt: "httpx.Response | None", home_tex
     return abs(len(body) - len(orig.text.strip())) > 32
 
 
-def _try_path(engine: ScanEngine, variant: str) -> "httpx.Response | None":
+def _try_path(engine: ScanEngine, variant: str) -> httpx.Response | None:
     try:
         return engine.request("GET", engine.url + variant)
     except httpx.HTTPError:
         return None
 
 
-def _try_header(engine: ScanEngine, path: str, headers: dict) -> "httpx.Response | None":
+def _try_header(engine: ScanEngine, path: str, headers: dict) -> httpx.Response | None:
     origin = engine.url
     realised = {k: v.format(path=path, origin=origin) for k, v in headers.items()}
     # X-Original-URL / X-Rewrite-URL are evaluated against the root request.
@@ -103,7 +103,7 @@ def _try_header(engine: ScanEngine, path: str, headers: dict) -> "httpx.Response
         return None
 
 
-def _try_verb(engine: ScanEngine, path: str, method: str) -> "httpx.Response | None":
+def _try_verb(engine: ScanEngine, path: str, method: str) -> httpx.Response | None:
     try:
         return engine.request(method, engine.url + path)
     except httpx.HTTPError:
@@ -111,7 +111,7 @@ def _try_verb(engine: ScanEngine, path: str, method: str) -> "httpx.Response | N
 
 
 def _attempt_bypass(engine: ScanEngine, path: str, orig: httpx.Response,
-                    home_text: str = "") -> "Finding | None":
+                    home_text: str = "") -> Finding | None:
     # Path mutations
     for variant in _path_variants(path):
         if _is_success(orig, _try_path(engine, variant), home_text):

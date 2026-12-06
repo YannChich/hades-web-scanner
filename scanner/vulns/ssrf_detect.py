@@ -12,12 +12,12 @@ Skipped in safe mode.
 from __future__ import annotations
 
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote
 
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.oob.oob_confirm import OOBConfirmer, oob_confirmation_enabled
 from scanner.severity import sort_by_severity
 from scanner.vulns._common import Injector, evidence, is_safe_mode, iter_injectors
@@ -40,7 +40,7 @@ _URL_HINTS = ("url", "uri", "link", "src", "source", "dest", "redirect", "callba
 _AWS_META_RE = re.compile(
     r"ami-id|instance-id|iam/security-credentials|public-keys/|local-ipv4|reservation-id", re.I)
 
-_PAYLOADS: list[tuple[str, "re.Pattern[str]", str]] = [
+_PAYLOADS: list[tuple[str, re.Pattern[str], str]] = [
     ("http://169.254.169.254/latest/meta-data/",
      _AWS_META_RE,
      "AWS instance metadata"),

@@ -27,7 +27,7 @@ import re
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "jwt_attacks"
 
@@ -173,7 +173,7 @@ def _parse_jwks(text: str) -> list[dict]:
             and k.get("n") and k.get("e")]
 
 
-def _discover_public_key(engine: "ScanEngine") -> "tuple[str, dict] | None":
+def _discover_public_key(engine: ScanEngine) -> tuple[str, dict] | None:
     """Return (source_path, RSA-JWK) for the first published RSA public key, or None.
 
     Tries the conventional JWKS paths directly; for the OpenID discovery document it follows a
@@ -214,7 +214,7 @@ def _discover_public_key(engine: "ScanEngine") -> "tuple[str, dict] | None":
     return None
 
 
-def _jwk_to_pem(jwk: dict) -> "bytes | None":
+def _jwk_to_pem(jwk: dict) -> bytes | None:
     """Rebuild the PEM-encoded RSA public key from a JWK's modulus/exponent (``n``/``e``)."""
     try:
         from cryptography.hazmat.primitives import serialization
@@ -229,7 +229,7 @@ def _jwk_to_pem(jwk: dict) -> "bytes | None":
         return None
 
 
-def _forge_hs256(payload: dict, pem: bytes) -> "str | None":
+def _forge_hs256(payload: dict, pem: bytes) -> str | None:
     """Mint an HS256 token over *payload* using *pem* as the HMAC secret (the confusion forge)."""
     try:
         def _seg(obj) -> str:
@@ -247,7 +247,7 @@ def _forge_hs256(payload: dict, pem: bytes) -> "str | None":
 
 
 def _alg_confusion(token: str, header: dict, payload: dict,
-                   engine: "ScanEngine", key: "tuple[str, dict] | None") -> list[Finding]:
+                   engine: ScanEngine, key: tuple[str, dict] | None) -> list[Finding]:
     """Flag an RS256→HS256 confusion risk when an asymmetric JWT's public key is retrievable.
 
     Detection-only by default: having the public key means an attacker *could* forge a token IF the
@@ -408,10 +408,10 @@ def run(engine: ScanEngine) -> list[Finding]:
     findings: list[Finding] = []
     # Only look up the server's public key if at least one token is asymmetric (avoids needless
     # requests), and do it once for the whole run.
-    _pubkey: "tuple[str, dict] | None" = None
+    _pubkey: tuple[str, dict] | None = None
     _pubkey_looked_up = False
 
-    def _public_key() -> "tuple[str, dict] | None":
+    def _public_key() -> tuple[str, dict] | None:
         nonlocal _pubkey, _pubkey_looked_up
         if not _pubkey_looked_up:
             _pubkey_looked_up = True

@@ -54,12 +54,12 @@ _SECURITY_SEVERITY = {
 }
 
 
-def _sev_value(f: "Finding") -> str:
+def _sev_value(f: Finding) -> str:
     sev = f.severity
     return sev.value if hasattr(sev, "value") else str(sev)
 
 
-def _rule_for(f: "Finding") -> dict[str, Any]:
+def _rule_for(f: Finding) -> dict[str, Any]:
     """A reusable SARIF ``reportingDescriptor`` (rule) for a finding type."""
     sev = _sev_value(f)
     tags = ["security"]
@@ -90,7 +90,7 @@ def _rule_for(f: "Finding") -> dict[str, Any]:
     return rule
 
 
-def _result_for(f: "Finding", url: str) -> dict[str, Any]:
+def _result_for(f: Finding, url: str) -> dict[str, Any]:
     """A SARIF ``result`` for one finding, located at the scanned target."""
     sev = _sev_value(f)
     evidence = ev.as_list((f.raw or {}).get("evidence"))
@@ -121,7 +121,7 @@ def _result_for(f: "Finding", url: str) -> dict[str, Any]:
     return result
 
 
-def build_sarif(findings: list["Finding"], url: str) -> dict[str, Any]:
+def build_sarif(findings: list[Finding], url: str) -> dict[str, Any]:
     """Build the SARIF 2.1.0 document (pure function — easy to unit-test)."""
     # One rule per distinct finding type, preserving first-seen order.
     rules: list[dict[str, Any]] = []
@@ -157,7 +157,7 @@ def build_sarif(findings: list["Finding"], url: str) -> dict[str, Any]:
     }
 
 
-def generate_sarif(findings: list["Finding"], url: str, output_path: str = "reports") -> str | None:
+def generate_sarif(findings: list[Finding], url: str, output_path: str = "reports") -> str | None:
     """Serialise findings to SARIF and write ``output_path/webscan_report_TIMESTAMP.sarif``.
 
     Returns the file path on success, None on error (never raises — reporting must not abort a scan).

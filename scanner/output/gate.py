@@ -15,7 +15,8 @@ It is intentionally tiny and pure so it is trivial to unit-test and impossible t
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Iterable
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from scanner.severity import SEVERITY_ORDER, severity_rank
 
@@ -30,12 +31,12 @@ EXIT_FAIL_ON: int = 3
 FAIL_ON_CHOICES: list[str] = list(reversed(SEVERITY_ORDER))
 
 
-def _sev_value(f: "Finding") -> str:
+def _sev_value(f: Finding) -> str:
     sev = getattr(f, "severity", None)
     return sev.value if hasattr(sev, "value") else str(sev)
 
 
-def gate_findings(findings: Iterable["Finding"], threshold: str | None) -> list["Finding"]:
+def gate_findings(findings: Iterable[Finding], threshold: str | None) -> list[Finding]:
     """Findings whose severity is at least as severe as *threshold* (most-severe-inclusive).
 
     ``threshold`` is a severity string (``"critical"`` … ``"info"``). A falsy or unknown threshold
@@ -50,6 +51,6 @@ def gate_findings(findings: Iterable["Finding"], threshold: str | None) -> list[
     return [f for f in findings if severity_rank(_sev_value(f)) <= limit]
 
 
-def should_fail(findings: Iterable["Finding"], threshold: str | None) -> bool:
+def should_fail(findings: Iterable[Finding], threshold: str | None) -> bool:
     """True when at least one finding meets or exceeds the gate threshold."""
     return bool(gate_findings(findings, threshold))

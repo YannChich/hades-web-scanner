@@ -12,13 +12,13 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-import dns.resolver
 import dns.exception
 import dns.query
+import dns.resolver
 import dns.zone
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "dns_check"
 

@@ -130,7 +130,7 @@ class OOBListener:
     def hits_for(self, token: str) -> list[Interaction]:
         return self.hits.get(token, [])
 
-    def __enter__(self) -> "OOBListener":
+    def __enter__(self) -> OOBListener:
         self.start()
         return self
 

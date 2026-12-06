@@ -138,7 +138,7 @@ def extract_forms(base_url: str, html: str) -> list[Form]:
     return forms
 
 
-def fresh_form_fields(engine, form: "Form") -> dict[str, str]:
+def fresh_form_fields(engine, form: Form) -> dict[str, str]:
     """Re-fetch the form's page and return its *current* field values.
 
     Stateful frameworks (ASP.NET WebForms ``__VIEWSTATE`` / ``__EVENTVALIDATION``, Rails/Django CSRF
@@ -184,7 +184,7 @@ def _is_disallowed(path: str, disallow: list[str]) -> bool:
     return False
 
 
-def _load_disallow(engine: "ScanEngine") -> list[str]:
+def _load_disallow(engine: ScanEngine) -> list[str]:
     """Fetch and parse robots.txt Disallow rules; empty list if unavailable."""
     try:
         resp = engine.get("/robots.txt")
@@ -216,7 +216,7 @@ def _collect_emails(html: str) -> set[str]:
 # Crawl
 # ---------------------------------------------------------------------------
 
-def crawl(engine: "ScanEngine", max_depth: int = 2, max_pages: int = 50) -> CrawlResult:
+def crawl(engine: ScanEngine, max_depth: int = 2, max_pages: int = 50) -> CrawlResult:
     """
     Breadth-first crawl from engine.url, bounded by *max_depth* and *max_pages*.
     Stays on the start host. Honours robots.txt unless engine.ignore_robots.

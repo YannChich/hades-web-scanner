@@ -17,7 +17,7 @@ import re
 from loguru import logger
 
 from config import PROJECT_ROOT, WORDLIST_DIRS
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.integrations._external import missing_finding, run_tool, which
 
 MODULE = "gobuster_scan"

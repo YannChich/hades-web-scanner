@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.vulns._common import Injector, evidence, is_safe_mode, iter_injectors
 
 MODULE = "open_redirect"

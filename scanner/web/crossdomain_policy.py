@@ -34,7 +34,7 @@ import re
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "crossdomain_policy"
 
@@ -54,7 +54,7 @@ _CA_DOMAIN_RE = re.compile(
     r"<domain\b[^>]*\buri\s*=\s*([\"'])(?P<uri>.*?)\1", re.I | re.S)
 
 
-def _fetch(engine: ScanEngine, path: str) -> "httpx.Response | None":
+def _fetch(engine: ScanEngine, path: str) -> httpx.Response | None:
     try:
         return engine.get(path)
     except httpx.HTTPError as exc:
@@ -62,7 +62,7 @@ def _fetch(engine: ScanEngine, path: str) -> "httpx.Response | None":
         return None
 
 
-def _looks_like_xml(resp: "httpx.Response | None", root_tag: str) -> bool:
+def _looks_like_xml(resp: httpx.Response | None, root_tag: str) -> bool:
     """A real policy file is an HTTP 200 carrying the expected root element — not a 404 or an HTML
     error page that merely returns 200."""
     if resp is None or resp.status_code != 200:
@@ -74,7 +74,7 @@ def _looks_like_xml(resp: "httpx.Response | None", root_tag: str) -> bool:
     return root_tag.lower() in body.lower()
 
 
-def _audit_crossdomain(resp: "httpx.Response", path: str) -> list[Finding]:
+def _audit_crossdomain(resp: httpx.Response, path: str) -> list[Finding]:
     body = resp.text
     findings: list[Finding] = []
 
@@ -146,7 +146,7 @@ def _audit_crossdomain(resp: "httpx.Response", path: str) -> list[Finding]:
     return findings
 
 
-def _audit_clientaccess(resp: "httpx.Response", path: str) -> list[Finding]:
+def _audit_clientaccess(resp: httpx.Response, path: str) -> list[Finding]:
     body = resp.text
     uris = [m.group("uri").strip() for m in _CA_DOMAIN_RE.finditer(body)]
     wildcard = [u for u in uris if u == "*"]

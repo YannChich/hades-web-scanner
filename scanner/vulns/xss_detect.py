@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import httpx
@@ -30,7 +30,7 @@ from loguru import logger
 from scanner import browser as br
 from scanner import evidence as ev
 from scanner.crawler import Form, fresh_form_fields
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.vulns import dom_xss
 
 MODULE = "xss_detect"
@@ -44,7 +44,7 @@ InjectFn = Callable[[str], "httpx.Response | None"]
 _looks_blocked = ev.is_block_page
 
 
-def _html_ish(resp: "httpx.Response") -> bool:
+def _html_ish(resp: httpx.Response) -> bool:
     """True when the response is rendered as HTML by a browser. A JSON (or other non-HTML) API
     response that merely reflects ``<q>`` is NOT executable markup, so reporting HTML/attribute XSS on
     it is a false positive. A missing Content-Type is treated as HTML (classic server-rendered app)."""
@@ -100,7 +100,7 @@ def _classify_context(html: str, canary: str) -> set[str]:
     return contexts
 
 
-def _in_script(payload_re: str, nonce: str) -> "Callable[[str], bool]":
+def _in_script(payload_re: str, nonce: str) -> Callable[[str], bool]:
     """A success check requiring the breakout to land INSIDE a <script> block (not merely reflected
     on an HTML/error/WAF page, which would not execute)."""
     pat = re.compile(r"<script\b[^>]*>(?:(?!</script>).)*?" + payload_re, re.I | re.S)
@@ -401,7 +401,7 @@ def run(engine: ScanEngine) -> list[Finding]:
         with ThreadPoolExecutor(max_workers=engine.threads) as pool:
             futures = []
             for url, param in url_work:
-                proof = (lambda payload, u=url, p=param: _inject_url_param(u, p, payload))
+                proof = (lambda payload, u=url, p=param: _inject_url_param(u, p, payload))  # noqa: E731 — per-iteration closure
                 futures.append(pool.submit(_probe, _url_injector(engine, url, param),
                                            f"URL parameter '{param}'", proof))
             for form, field in form_work:

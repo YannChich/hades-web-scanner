@@ -12,13 +12,12 @@ destructive checks (default creds, time-based SQLi, NoSQL) and limits the port s
 """
 from __future__ import annotations
 
-import json
 import re
 import socket
 import ssl
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -27,11 +26,11 @@ from loguru import logger
 
 from config import PROJECT_ROOT
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
+from scanner.recon.port_scan import _is_accept_all, _probe_port, _resolve  # reuse connect/banner/accept-all
 from scanner.severity import CONSOLE_STYLE as _SEV_COLOR
 from scanner.severity import severity_rank
-from scanner.recon.port_scan import _is_accept_all, _probe_port, _resolve  # reuse connect/banner/accept-all
-from scanner.vulns._common import Injector, get, inject_param, is_safe_mode, iter_injectors
+from scanner.vulns._common import Injector, get, is_safe_mode, iter_injectors
 
 MODULE = "db_security"
 
@@ -271,7 +270,7 @@ def _loot_dir(engine: ScanEngine) -> Path:
     return d
 
 
-def _save_evidence(loot: Path | None, name: str, data: "str | bytes") -> str:
+def _save_evidence(loot: Path | None, name: str, data: str | bytes) -> str:
     """Write *data* to loot/<name>, returning the path (or '' if no loot dir)."""
     if loot is None:
         return ""
@@ -305,7 +304,7 @@ def _tcp_send_recv(host: str, port: int, payload: bytes, timeout: float = 3.0,
                     if not chunk:
                         break
                     data += chunk
-            except socket.timeout:
+            except TimeoutError:
                 pass
             return data
     except OSError as exc:
@@ -378,7 +377,7 @@ def _check_redis(host: str, port: int) -> list[Finding]:
     sample_keys = [k.decode("latin-1", "replace") for k in re.findall(rb"\r\n([^\r\n$*:+-][^\r\n]*)", keys_raw)][:8]
 
     fnd = _unauth_finding("Redis", host, port,
-                          f"PING/INFO without AUTH" + (f", v{ver}" if ver else "")
+                          "PING/INFO without AUTH" + (f", v{ver}" if ver else "")
                           + (f", {nkeys} keys" if nkeys else ""))
     fnd.raw.update(keys_count=nkeys, sample_keys=sample_keys,
                    exploit_cmd=f"redis-cli -h {host} -p {port}   # then: KEYS *  /  GET <key>  /  CONFIG GET *",
@@ -526,7 +525,7 @@ def _check_couchdb(engine: ScanEngine, host: str, port: int) -> list[Finding]:
 # ---------------------------------------------------------------------------
 
 def _http_db_get(engine: ScanEngine, host: str, port: int, path: str
-                 ) -> "tuple[str, httpx.Response] | tuple[None, None]":
+                 ) -> tuple[str, httpx.Response] | tuple[None, None]:
     for scheme in ("http", "https"):
         try:
             return scheme, engine.request("GET", f"{scheme}://{host}:{port}{path}", timeout=6.0)
@@ -787,7 +786,6 @@ def _check_graphql(engine: ScanEngine) -> list[Finding]:
 # ---------------------------------------------------------------------------
 
 def _check_default_creds(host: str, port: int, engine_name: str) -> list[Finding]:
-    creds: list[tuple[str, str]] = []
     found = None
     try:
         if engine_name.startswith("MySQL"):
@@ -836,7 +834,7 @@ def _check_default_creds(host: str, port: int, engine_name: str) -> list[Finding
                    credential=f"{found[0]}/{found[1]}",
                    evidence=[f"authenticated to {engine_name} {host}:{port} with {found[0]}/{found[1]}"],
                    exploitation=_db_exploitation("creds_leak", host=host, port=port,
-                                                 desc=f"Log in with the default credentials and dump the data.",
+                                                 desc="Log in with the default credentials and dump the data.",
                                                  cmd=f"<{engine_name} client> -h {host} -P {port} -u {found[0]} -p"))]
     return []
 
@@ -953,7 +951,7 @@ def _check_injection_headers(engine: ScanEngine, safe: bool) -> list[Finding]:
 
 
 def _check_nosql(engine: ScanEngine, safe: bool,
-                 skip_params: "set[str] | None" = None) -> list[Finding]:
+                 skip_params: set[str] | None = None) -> list[Finding]:
     if safe:
         return []
     skip_params = skip_params or set()
@@ -999,7 +997,7 @@ _LOGIN_AUTH_RE = re.compile(
     r"log\s*out|sign\s*out|welcome\b|dashboard|my ?account|your profile|logged ?in", re.I)
 
 
-def _login_success(base: httpx.Response, attempt: "httpx.Response | None") -> bool:
+def _login_success(base: httpx.Response, attempt: httpx.Response | None) -> bool:
     """Confirm a NoSQL auth bypass ONLY on a clear failure→success transition.
 
     Weak signals (a new session cookie, a size change, a redirect) fire on normal frameworks
@@ -1073,7 +1071,7 @@ def _check_nosql_authbypass(engine: ScanEngine, safe: bool) -> list[Finding]:
     return findings
 
 
-def get_post(engine: ScanEngine, url: str, **kwargs) -> "httpx.Response | None":
+def get_post(engine: ScanEngine, url: str, **kwargs) -> httpx.Response | None:
     try:
         return engine.request("POST", url, **kwargs)
     except httpx.HTTPError:
@@ -1090,7 +1088,7 @@ def _origin(engine: ScanEngine) -> str:
     return f"{p.scheme}://{p.netloc}"
 
 
-def _http_get(engine: ScanEngine, path: str) -> "httpx.Response | None":
+def _http_get(engine: ScanEngine, path: str) -> httpx.Response | None:
     try:
         # Shorter timeout than the default 15s: DB probes are many and a hung WAF must
         # not stall the whole audit.
@@ -1100,7 +1098,8 @@ def _http_get(engine: ScanEngine, path: str) -> "httpx.Response | None":
 
 
 def _baseline_catchall(engine: ScanEngine) -> bool:
-    import random, string  # noqa: PLC0415
+    import random
+    import string  # noqa: PLC0415
     slug = "".join(random.choices(string.ascii_lowercase, k=20))
     resp = _http_get(engine, f"/{slug}")
     return resp is not None and resp.status_code == 200
@@ -1288,7 +1287,6 @@ def _exploit_redis(host: str, port: int, sample_keys: list[str], loot: Path | No
     got = _tcp_send_recv(host, port, f"GET {token}\r\n".encode("latin-1"))
     _tcp_send_recv(host, port, f"DEL {token}\r\n".encode("latin-1"))   # cleanup the canary
     if b"+OK" in set_resp and b"pwned" in got:
-        cli = f"redis-cli -h {host} -p {port}"
         out.append(_f(f"Redis Write Access Confirmed — RCE-Capable: {host}:{port}",
                       f"Wrote and read back a key over the unauthenticated session (proof of write access). "
                       f"With CONFIG reachable (dir={rdb_dir or '?'}, dbfilename={rdb_file or '?'}), an "
@@ -1390,7 +1388,7 @@ def _sqli_extract(inj) -> str:
     """Best-effort in-band extraction of version + current user + database via error-based payloads."""
     out: dict[str, str] = {}
     for label, exprs in _SQLI_EXFIL.items():
-        for (rx, tmpl), expr in zip(_SQLI_VECTORS, exprs):
+        for (rx, tmpl), expr in zip(_SQLI_VECTORS, exprs, strict=False):
             resp = inj.inject(tmpl.format(expr=expr))
             if resp is None:
                 continue
@@ -1572,7 +1570,7 @@ _DB_CVES: list[dict] = [
 ]
 
 
-def _ver_tuple(s: str) -> "tuple[int, int, int] | None":
+def _ver_tuple(s: str) -> tuple[int, int, int] | None:
     parts = [int(p) for p in re.findall(r"\d+", s)[:3]]
     if not parts:
         return None
@@ -1581,7 +1579,7 @@ def _ver_tuple(s: str) -> "tuple[int, int, int] | None":
     return (parts[0], parts[1], parts[2])
 
 
-def _check_versions(ip: str, open_ports: list["_OpenPort"]) -> list[Finding]:
+def _check_versions(ip: str, open_ports: list[_OpenPort]) -> list[Finding]:
     """Correlate a fingerprinted DB version against known high-impact CVEs (RCE / auth bypass)."""
     findings: list[Finding] = []
     for op in open_ports:

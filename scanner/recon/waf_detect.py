@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "waf_detect"
 

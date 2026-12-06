@@ -6,12 +6,12 @@ import hashlib
 import importlib
 import random
 import re
-import time
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from scanner.crawler import CrawlResult
@@ -37,28 +37,33 @@ from config import (
     CRAWL_MAX_PAGES,
     DB_CATEGORY_REDTEAM_MAP,
     DEFAULT_RATE_DELAY,
-    MAX_BACKOFF_PENALTY,
-    MAX_RETRY_AFTER,
-    NOISE_PROFILES,
-    RATE_JITTER,
     DEFAULT_THREADS,
     DEFAULT_TIMEOUT,
     FINDING_TAXONOMY,
+    MAX_BACKOFF_PENALTY,
     MAX_CONCURRENCY,
-    MODULE_TIMEOUT,
+    MAX_RETRY_AFTER,
     MODULE_REDTEAM_MAP,
+    MODULE_TIMEOUT,
+    NOISE_PROFILES,
     PROFILE_MODULES,
+    RATE_JITTER,
     SAFE_MODE_RATE_DELAY,
     SEVERITY_CVSS,
     USER_AGENT,
 )
-from scanner.severity import sort_by_severity
-from scanner.output.console import (print_findings, print_playbooks, print_report_paths,
-                                    print_summary, print_verification_links)
+from scanner.output.console import (
+    print_findings,
+    print_playbooks,
+    print_report_paths,
+    print_summary,
+    print_verification_links,
+)
 from scanner.output.logger import get_log_path
-from scanner.output.scorer import calculate_score, score_findings
-from scanner.output.report_json import generate_json
 from scanner.output.report_html import generate_html
+from scanner.output.report_json import generate_json
+from scanner.output.scorer import calculate_score
+from scanner.severity import sort_by_severity
 
 console = Console()
 
@@ -94,7 +99,7 @@ def _make_finding_id(module: str, title: str) -> str:
     the module name; the suffix is a short hash of module+title.
     """
     prefix = "".join(c for c in module.split("_")[0].upper() if c.isalnum())[:6] or "HADES"
-    digest = hashlib.sha1(f"{module}|{title}".encode("utf-8")).hexdigest()[:4].upper()
+    digest = hashlib.sha1(f"{module}|{title}".encode()).hexdigest()[:4].upper()
     return f"{prefix}-{digest}"
 
 
@@ -111,7 +116,7 @@ class Finding:
     cwe:        str = ""                              # e.g. "CWE-89"
     owasp:      str = ""                              # e.g. "A03:2021 Injection"
     mitre:      list[str] = field(default_factory=list)   # e.g. ["T1190"]
-    cvss:       Optional[float] = None                # representative base score
+    cvss:       float | None = None                # representative base score
     finding_id: str = ""                              # stable ID, e.g. "SQLI-3F9A"
     poc:        str = ""                              # reproducible proof (curl / HTTP request)
     # ── Verification status ──
@@ -190,7 +195,7 @@ class Finding:
 # Rate limiter
 # ---------------------------------------------------------------------------
 
-def _parse_retry_after(value: Optional[str]) -> Optional[float]:
+def _parse_retry_after(value: str | None) -> float | None:
     """Parse a ``Retry-After`` header into seconds (supports both the delta-seconds and HTTP-date
     forms). Returns None when absent or unparseable, and clamps negatives to 0."""
     if not value:
@@ -201,8 +206,8 @@ def _parse_retry_after(value: Optional[str]) -> Optional[float]:
     except ValueError:
         pass
     try:                                                    # HTTP-date form
-        from email.utils import parsedate_to_datetime
         from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
         when = parsedate_to_datetime(value)
         if when is None:
             return None
@@ -257,7 +262,7 @@ class RateLimiter:
                 wait *= 1.0 + random.random() * self._jitter
             time.sleep(wait)                             # sleep OUTSIDE the lock so others can refill
 
-    def back_off(self, retry_after: Optional[float] = None) -> float:
+    def back_off(self, retry_after: float | None = None) -> float:
         """Throttle after a rate-limit/overload signal (429/503). Returns the current penalty.
 
         A positive ``retry_after`` pauses every lane for that long (capped); otherwise the effective
@@ -296,22 +301,22 @@ class ScanEngine:
         url: str,
         profile: str = "full",
         threads: int = DEFAULT_THREADS,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         ignore_robots: bool = False,
-        wordlist: Optional[str] = None,
-        cookies: Optional[str] = None,
-        auth_token: Optional[str] = None,
-        login_url: Optional[str] = None,
-        login_data: Optional[str] = None,
-        login_check: Optional[str] = None,
+        wordlist: str | None = None,
+        cookies: str | None = None,
+        auth_token: str | None = None,
+        login_url: str | None = None,
+        login_data: str | None = None,
+        login_check: str | None = None,
         rate_delay: float = DEFAULT_RATE_DELAY,
-        modules: Optional[list[str]] = None,
+        modules: list[str] | None = None,
         exploit: bool = False,
         bruteforce: bool = False,
-        oob_host: Optional[str] = None,
+        oob_host: str | None = None,
         oob_port: int = 0,
-        scope: "Optional[ScopeRules]" = None,
-        noise: Optional[str] = None,
+        scope: "ScopeRules | None" = None,
+        noise: str | None = None,
         resume: bool = False,
     ) -> None:
         self.url          = url.rstrip("/")
@@ -361,7 +366,7 @@ class ScanEngine:
         concurrency = 1 if rate_delay >= SAFE_MODE_RATE_DELAY else max(1, min(lane_target, MAX_CONCURRENCY))
         self._rate_limiter = RateLimiter(rate_delay, concurrency, jitter=jitter)
         self._client       = self._build_client()
-        self._anon_client: Optional[httpx.Client] = None   # lazy, for access-control checks
+        self._anon_client: httpx.Client | None = None   # lazy, for access-control checks
         self.findings: list[Finding] = []
 
         # Per-module run statistics + the exact module set attempted (filled by run_scan). Kept on the
@@ -514,8 +519,9 @@ class ScanEngine:
         fields, merge them with the supplied credentials, then POST. Cookies persist in self._client,
         so the crawl and all active modules run authenticated.
         """
-        from urllib.parse import parse_qsl                 # local import
-        from scanner.crawler import extract_forms          # local import avoids a cycle
+        from urllib.parse import parse_qsl  # local import
+
+        from scanner.crawler import extract_forms  # local import avoids a cycle
 
         creds = dict(parse_qsl(self.login_data or "", keep_blank_values=True))
         login_url = self.login_url if self.login_url.startswith(("http://", "https://")) \
@@ -774,12 +780,12 @@ def _open_in_browser(path: str) -> None:
     from pathlib import Path
     try:
         if webbrowser.open(Path(path).resolve().as_uri()):
-            console.print(f"[dim]  🌐 Opened the HTML report in your browser.[/dim]")
+            console.print("[dim]  🌐 Opened the HTML report in your browser.[/dim]")
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"could not open report in browser: {exc}")
 
 
-def _diff_only_applicable(retest_diff: Optional[dict]) -> bool:
+def _diff_only_applicable(retest_diff: dict | None) -> bool:
     """--diff-only only makes sense when a retest produced a real diff (not the first/baseline run)."""
     return retest_diff is not None and not retest_diff.get("baseline", False)
 
@@ -796,28 +802,28 @@ def select_new_findings(findings: list[Finding]) -> list[Finding]:
 def run_scan(
     url: str,
     profile: str = "full",
-    proxy: Optional[str] = None,
+    proxy: str | None = None,
     threads: int = DEFAULT_THREADS,
     ignore_robots: bool = False,
-    wordlist: Optional[str] = None,
-    cookies: Optional[str] = None,
-    auth_token: Optional[str] = None,
-    login_url: Optional[str] = None,
-    login_data: Optional[str] = None,
-    login_check: Optional[str] = None,
-    modules: Optional[list[str]] = None,
+    wordlist: str | None = None,
+    cookies: str | None = None,
+    auth_token: str | None = None,
+    login_url: str | None = None,
+    login_data: str | None = None,
+    login_check: str | None = None,
+    modules: list[str] | None = None,
     exploit: bool = False,
     bruteforce: bool = False,
     open_report: bool = True,
-    oob_host: Optional[str] = None,
+    oob_host: str | None = None,
     oob_port: int = 0,
     retest: bool = False,
-    scope_allow: Optional[list[str]] = None,
-    scope_deny: Optional[list[str]] = None,
-    noise: Optional[str] = None,
-    ignore_file: Optional[str] = None,
+    scope_allow: list[str] | None = None,
+    scope_deny: list[str] | None = None,
+    noise: str | None = None,
+    ignore_file: str | None = None,
     diff_only: bool = False,
-    fail_on: Optional[str] = None,
+    fail_on: str | None = None,
     resume: bool = False,
 ) -> int:
     """Instantiate the engine, run the scan, print results, and export a report if requested.
@@ -953,8 +959,8 @@ def run_scan(
     render_ai_panel(findings)
 
     # Dedicated Active Engagement panel + the short exploit-chain (no-op unless the engage profile ran).
-    from scanner.offensive.engage import render_panel as render_engage_panel
     from scanner.offensive.engage import render_kill_chain as render_engage_chain
+    from scanner.offensive.engage import render_panel as render_engage_panel
     render_engage_panel(findings)
     render_engage_chain(findings)
 
@@ -1010,7 +1016,7 @@ def run_scan(
     # CI exit-code gate (--fail-on): decided on the full posture (post-suppression), never the
     # --diff-only display filter, so a pipeline fails on the real state of the target.
     if fail_on:
-        from scanner.output.gate import gate_findings, EXIT_FAIL_ON  # local import avoids a cycle
+        from scanner.output.gate import EXIT_FAIL_ON, gate_findings  # local import avoids a cycle
         tripping = gate_findings(all_findings, fail_on)
         if tripping:
             console.print(f"\n[danger]✗  --fail-on {fail_on}: {len(tripping)} finding(s) at or above "

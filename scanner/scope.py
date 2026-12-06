@@ -89,7 +89,7 @@ class ScopeRules:
 
     @classmethod
     def build(cls, target_url: str, allow: list[str] | None = None,
-              deny: list[str] | None = None) -> "ScopeRules | None":
+              deny: list[str] | None = None) -> ScopeRules | None:
         """Return a ScopeRules, or None when no allow/deny rule is given (enforcement disabled)."""
         allow_pats = [p for p in (_parse_pattern(a) for a in (allow or [])) if p]
         deny_pats = [p for p in (_parse_pattern(d) for d in (deny or [])) if p]

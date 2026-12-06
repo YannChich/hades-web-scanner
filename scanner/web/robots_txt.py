@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "robots_txt"
 _MAX_VERIFY = 30

@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "blacklist_check"
 

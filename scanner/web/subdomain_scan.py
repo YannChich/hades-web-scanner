@@ -31,7 +31,7 @@ import httpx
 from loguru import logger
 
 from config import PROJECT_ROOT, USER_AGENT, WORDLIST_SUBDOMAINS
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "subdomain_scan"
 _MAX_REPORTED = 30
@@ -251,7 +251,7 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     if not found:
         return [Finding(MODULE, f"Subdomain Scan: None Found ({domain})",
-                        f"No sub-domains resolved (active wordlist + crt.sh passive).",
+                        "No sub-domains resolved (active wordlist + crt.sh passive).",
                         Severity.INFO, "", {"domain": domain, "confidence": "high"})]
 
     names = sorted(found)

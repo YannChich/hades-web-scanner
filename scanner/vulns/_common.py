@@ -9,8 +9,8 @@ URL parameters, how to build the exact proof URL (used for the clickable verific
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import httpx
@@ -53,7 +53,7 @@ def inject_param(url: str, param: str, payload: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(params, doseq=True)))
 
 
-def get(engine: ScanEngine, url: str, **kwargs) -> "httpx.Response | None":
+def get(engine: ScanEngine, url: str, **kwargs) -> httpx.Response | None:
     try:
         return engine.request("GET", url, **kwargs)
     except httpx.HTTPError as exc:
@@ -76,7 +76,7 @@ def similar(a: str, b: str, tol: float = 0.05) -> bool:
     return abs(la - lb) / max(la, lb, 1) <= tol
 
 
-def evidence(injector: "Injector", payload: str, resp: "httpx.Response | None",
+def evidence(injector: Injector, payload: str, resp: httpx.Response | None,
              indicator: str = "", snippet: str = "") -> list[str]:
     """Standard ``raw["evidence"]`` for an injection finding: the injection point + the payload that
     proved it + the response it produced. Reused by every active vuln module so they all look alike.
@@ -94,7 +94,7 @@ def evidence(injector: "Injector", payload: str, resp: "httpx.Response | None",
 # ---------------------------------------------------------------------------
 
 def _form_inject(engine: ScanEngine, form, field: str) -> InjectFn:
-    def inject(payload: str) -> "httpx.Response | None":
+    def inject(payload: str) -> httpx.Response | None:
         # Refresh hidden tokens (ASP.NET __VIEWSTATE/__EVENTVALIDATION, CSRF) before each submit so a
         # stateful framework accepts the postback instead of returning a token-error page.
         data = {**fresh_form_fields(engine, form), field: payload}

@@ -10,7 +10,8 @@ of a Severity), so it can be imported freely without creating cycles.
 """
 from __future__ import annotations
 
-from typing import Callable, Iterable, TypeVar
+from collections.abc import Callable, Iterable
+from typing import TypeVar
 
 # Most-severe → least-severe. The canonical order used for sorting and counting.
 SEVERITY_ORDER: list[str] = ["critical", "high", "medium", "low", "info"]

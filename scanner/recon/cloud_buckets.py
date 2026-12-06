@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "cloud_buckets"
 
@@ -75,7 +75,7 @@ def _candidate_names(engine: ScanEngine) -> dict[str, str]:
 # Provider probes
 # ---------------------------------------------------------------------------
 
-def _get(engine: ScanEngine, url: str) -> "httpx.Response | None":
+def _get(engine: ScanEngine, url: str) -> httpx.Response | None:
     try:
         return engine.request("GET", url, timeout=8.0)
     except httpx.HTTPError:

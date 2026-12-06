@@ -30,7 +30,7 @@ from urllib.parse import unquote, urlparse, urlunparse
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.evidence import from_response, note
 from scanner.oob.oob_confirm import OOBConfirmer, oob_confirmation_enabled
 from scanner.vulns._common import is_safe_mode
@@ -47,7 +47,7 @@ _XML_HINTS = ("xml", "soap", "wsdl", "xmlrpc", "/rpc", "/api", "/rest", "/feed",
 _CT_XML = {"Content-Type": "application/xml", "Accept": "application/xml, text/xml, */*"}
 
 # File-read signatures: content ONLY a real local file returns (never a substring of our payload).
-_FILE_PROBES: list[tuple[str, "re.Pattern[str]", str]] = [
+_FILE_PROBES: list[tuple[str, re.Pattern[str], str]] = [
     ("file:///etc/passwd",
      re.compile(r"root:.*?:0:0:", re.I),
      "/etc/passwd (Unix accounts)"),
@@ -111,7 +111,7 @@ def _candidates(engine: ScanEngine) -> list[str]:
 # Probing
 # ---------------------------------------------------------------------------
 
-def _post_xml(engine: ScanEngine, url: str, body: str) -> "httpx.Response | None":
+def _post_xml(engine: ScanEngine, url: str, body: str) -> httpx.Response | None:
     try:
         return engine.request("POST", url, content=body.encode(), headers=_CT_XML)
     except httpx.HTTPError as exc:
@@ -160,7 +160,7 @@ def _exploitation_steps(url: str) -> list[dict]:
 
 
 def _finding(url: str, title: str, desc: str, severity: Severity, payload: str,
-             resp: "httpx.Response | None", signal: str, *, verified: bool,
+             resp: httpx.Response | None, signal: str, *, verified: bool,
              verification: str, confidence: str) -> Finding:
     evidence = [f"POST {url} (Content-Type: application/xml)", f"payload: {note(payload)[:120]}"]
     if resp is not None:

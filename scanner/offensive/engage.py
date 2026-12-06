@@ -19,14 +19,14 @@ from __future__ import annotations
 import importlib
 import re
 from dataclasses import dataclass
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote
 
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.db.db_security import _loot_dir, _save_evidence  # reuse the loot/evidence convention
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.severity import severity_rank
 from scanner.vulns._common import Injector, is_safe_mode, iter_injectors
-from scanner.db.db_security import _loot_dir, _save_evidence  # reuse the loot/evidence convention
 
 MODULE = "engage"
 
@@ -324,10 +324,10 @@ def render_kill_chain(findings: list[Finding]) -> None:
     if not any(phase in (ENTRY, IMPACT) for phase, _ in chain):
         return
 
+    from rich import box
     from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
-    from rich import box
 
     console = Console()
     table = Table(box=box.SIMPLE_HEAD, show_header=True, header_style="bold bright_white",
@@ -365,10 +365,10 @@ def render_panel(findings: list[Finding]) -> None:
     if not eng:
         return
 
+    from rich import box
     from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
-    from rich import box
 
     console = Console()
     table = Table(box=box.SIMPLE_HEAD, show_header=True, header_style="bold bright_white",

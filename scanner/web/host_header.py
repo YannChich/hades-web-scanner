@@ -27,7 +27,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "host_header"
 
@@ -47,7 +47,7 @@ def _sentinel() -> str:
     return f"hades-hhi-{secrets.token_hex(4)}.invalid"
 
 
-def _safe_request(engine: ScanEngine, headers: dict[str, str]) -> "httpx.Response | None":
+def _safe_request(engine: ScanEngine, headers: dict[str, str]) -> httpx.Response | None:
     """One GET of the scan root with custom headers, redirects NOT followed (so we can read Location)."""
     try:
         return engine.request("GET", engine.url, headers=headers, follow_redirects=False)
@@ -56,11 +56,11 @@ def _safe_request(engine: ScanEngine, headers: dict[str, str]) -> "httpx.Respons
         return None
 
 
-def _location(resp: "httpx.Response") -> str:
+def _location(resp: httpx.Response) -> str:
     return resp.headers.get("location", "") or ""
 
 
-def _reflected_where(resp: "httpx.Response | None", sentinel: str) -> str | None:
+def _reflected_where(resp: httpx.Response | None, sentinel: str) -> str | None:
     """Return 'redirect Location', 'response body', or None — where the sentinel came back."""
     if resp is None or ev.is_block_page(resp):
         return None
@@ -74,7 +74,7 @@ def _reflected_where(resp: "httpx.Response | None", sentinel: str) -> str | None
     return None
 
 
-def _finding(vector: str, where: str, sentinel: str, resp: "httpx.Response") -> Finding:
+def _finding(vector: str, where: str, sentinel: str, resp: httpx.Response) -> Finding:
     in_location = where == "redirect Location"
     # A spoofed value steering a redirect is the higher-impact shape (reset-link / open-redirect
     # poisoning); body reflection is a cache-poisoning *candidate*. Both are reported as indicators —
@@ -105,7 +105,7 @@ def _finding(vector: str, where: str, sentinel: str, resp: "httpx.Response") -> 
     )
 
 
-def engine_url(resp: "httpx.Response") -> str:
+def engine_url(resp: httpx.Response) -> str:
     """Best-effort origin for the description (the request we actually sent)."""
     try:
         p = urlparse(str(resp.request.url))

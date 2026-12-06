@@ -15,9 +15,9 @@ from __future__ import annotations
 import base64
 import re
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 from scanner.vulns._common import Injector, evidence, is_safe_mode, iter_injectors
 
 MODULE = "lfi_detect"

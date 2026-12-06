@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "port_scan"
 _TIMEOUT = 1.5

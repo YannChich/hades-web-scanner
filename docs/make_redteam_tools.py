@@ -26,6 +26,7 @@ if hasattr(sys.stdout, "reconfigure"):
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import markdown  # noqa: E402
+
 from config import (  # noqa: E402
     AI_EXTERNAL_TOOLS,
     FINDING_TAXONOMY,
@@ -103,7 +104,7 @@ def _load_readme() -> str:
             "  - Or clone it alongside the project:\n"
             "      git clone https://github.com/A-poc/RedTeam-Tools\n"
             "    (or set the path so it sits next to the Hades project folder)."
-        )
+        ) from exc
 
 
 def _mapping_rows() -> str:

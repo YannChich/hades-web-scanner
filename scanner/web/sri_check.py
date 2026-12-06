@@ -22,7 +22,7 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "sri_check"
 
@@ -48,7 +48,7 @@ def _is_cross_origin(resource_url: str, page_url: str) -> bool:
     return r_host != p_host
 
 
-def _collect(soup: "BeautifulSoup", page_url: str) -> tuple[list[str], list[str]]:
+def _collect(soup: BeautifulSoup, page_url: str) -> tuple[list[str], list[str]]:
     """Return (unprotected third-party scripts, unprotected third-party stylesheets) for one page."""
     scripts: list[str] = []
     styles: list[str] = []

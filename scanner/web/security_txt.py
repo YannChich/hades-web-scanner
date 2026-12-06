@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 import httpx
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "security_txt"
 
@@ -50,7 +50,7 @@ def _looks_like_html(text: str) -> bool:
     return head.startswith("<!doctype") or head.startswith("<html") or "<head" in head
 
 
-def _fetch(engine: ScanEngine, path: str) -> "httpx.Response | None":
+def _fetch(engine: ScanEngine, path: str) -> httpx.Response | None:
     try:
         return engine.get(path)
     except httpx.HTTPError as exc:
@@ -58,7 +58,7 @@ def _fetch(engine: ScanEngine, path: str) -> "httpx.Response | None":
         return None
 
 
-def _is_served(resp: "httpx.Response | None") -> bool:
+def _is_served(resp: httpx.Response | None) -> bool:
     """A real security.txt is an HTTP 200 text resource — not a 404 and not an HTML error page."""
     if resp is None or resp.status_code != 200:
         return False
@@ -85,7 +85,7 @@ def _parse_fields(text: str) -> dict[str, list[str]]:
     return fields
 
 
-def _parse_expires(value: str) -> "datetime | None":
+def _parse_expires(value: str) -> datetime | None:
     """Parse an RFC 9116 Expires value (an RFC 3339 / ISO 8601 timestamp). Returns an aware UTC
     datetime, or None if unparseable."""
     v = value.strip()
@@ -118,7 +118,7 @@ def _absent_finding() -> Finding:
     )
 
 
-def _posture_findings(location: str, canonical: bool, resp: "httpx.Response",
+def _posture_findings(location: str, canonical: bool, resp: httpx.Response,
                       text: str) -> list[Finding]:
     fields = _parse_fields(text)
     findings: list[Finding] = []

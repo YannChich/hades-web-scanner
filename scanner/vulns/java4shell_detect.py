@@ -33,7 +33,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "java4shell_detect"
 CVE = "CVE-2026-114938"
@@ -62,7 +62,7 @@ def _pad(t: tuple[int, ...]) -> tuple[int, int, int, int]:
     return (p[0], p[1], p[2], p[3])
 
 
-def _parse_java_version(s: str) -> "tuple[int, ...] | None":
+def _parse_java_version(s: str) -> tuple[int, ...] | None:
     """Parse a Java version string into an int tuple, normalising the legacy 1.8.0_x scheme to 8."""
     s = s.strip()
     m = re.match(r"1\.(\d+)\.(\d+)(?:_(\d+))?$", s)
@@ -101,7 +101,7 @@ def _dotted(ver: tuple[int, ...]) -> str:
 # HTTP version collection
 # ---------------------------------------------------------------------------
 
-def _versions_from_headers(resp: "httpx.Response | None") -> list[str]:
+def _versions_from_headers(resp: httpx.Response | None) -> list[str]:
     if resp is None:
         return []
     out: list[str] = []

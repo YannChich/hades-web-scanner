@@ -14,7 +14,7 @@ import httpx
 from bs4 import BeautifulSoup
 from loguru import logger
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "cms_detect"
 

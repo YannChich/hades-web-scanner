@@ -16,7 +16,7 @@ try:
 except ImportError:                      # optional dep — degrade gracefully if it's missing
     whois = None  # type: ignore[assignment]
 
-from scanner.engine import Finding, Severity, ScanEngine
+from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "whois_lookup"
 _EXPIRY_WARNING_DAYS = 30

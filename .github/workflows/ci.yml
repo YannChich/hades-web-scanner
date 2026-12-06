@@ -58,6 +58,40 @@ jobs:
           path: coverage.xml
           if-no-files-found: ignore
 
+  # Lint + format + type-check. `ruff check` is blocking (the tree is clean).
+  # `ruff format --check` and `mypy` are introduced NON-blocking (a one-time format
+  # pass and the initial ~87 mypy findings are tracked separately) — flip each to
+  # blocking once its backlog is cleared.
+  lint:
+    name: lint + types (ruff + mypy)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install tooling
+        run: |
+          python -m pip install --upgrade pip
+          pip install "ruff>=0.6" "mypy>=1.10"
+
+      - name: Ruff lint (blocking)
+        run: ruff check --output-format=github .
+
+      - name: Ruff format check (non-blocking)
+        continue-on-error: true
+        run: ruff format --check .
+
+      - name: Mypy type-check (non-blocking)
+        continue-on-error: true
+        run: mypy scanner main.py config.py
+
   # Reproducible install: verify the pinned lockfile resolves and the gate passes
   # against the EXACT versions it records. This is what protects the daily
   # autonomous session from a silent break when an upstream dependency releases a
