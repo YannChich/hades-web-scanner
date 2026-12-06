@@ -48,7 +48,7 @@
 - [x] **Coverage measurement + CI gate.** Add `pytest-cov`, emit a coverage report in CI, and enforce
   a minimum threshold (`--cov-fail-under`) set to roughly the current level, to ratchet upward over
   time. Stops a regenerated/edited module from silently losing its tested paths.
-- [ ] **Lint + format + type-check in CI (`ruff` + `mypy`).** Add `ruff` (lint + format) and `mypy`
+- [x] **Lint + format + type-check in CI (`ruff` + `mypy`).** Add `ruff` (lint + format) and `mypy`
   with config in `pyproject.toml`, run both in the CI job, and fix the initial violations in the same
   pass. Verifies the ~92% of functions that already carry return-type annotations. Introduce as
   non-blocking first if the initial violation count is large, then flip to blocking.
@@ -258,6 +258,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-06 — **Engineering-hardening sprint, item 4: lint + format + type-check (ruff + mypy).** Added
+  ruff (lint + format) and mypy config to `pyproject.toml` and a CI `lint` job. `ruff check` is clean and
+  BLOCKING (rule set E/F/W/I/UP/B; 585 safe autofixes + a handful of manual fixes — removed dead locals,
+  `zip(strict=)`, `raise ... from`, a modernised help string). `ruff format --check` (135 files pending a
+  deliberate one-time format pass) and `mypy` (~87 initial findings) run non-blocking; flip to blocking as
+  each backlog clears. No scan behaviour change; suite stays 954 green.
 - 2026-12-06 — **Engineering-hardening sprint, item 3: coverage measurement + CI gate.** Added
   `pytest-cov` and coverage config in `pyproject.toml` ([tool.coverage.*], measuring `scanner`/`config`/
   `main`). The matrix CI job now reports coverage (term-missing + XML artifact) and enforces
