@@ -24,6 +24,7 @@ from rich.prompt import Prompt
 from rich.text import Text
 from rich.theme import Theme
 
+from _version import __version__
 from scanner.engine import run_scan
 from scanner.output.gate import EXIT_FAIL_ON, FAIL_ON_CHOICES
 from scanner.output.logger import setup_logging
@@ -54,7 +55,7 @@ BANNER = (
 )
 
 BANNER_TITLE = "[bold white]†  H A D E S  †[/bold white]"
-TAGLINE = "Ψ  Web Security Scanner  ·  v1.0  ·  authorized testing only  Ψ"
+TAGLINE = f"Ψ  Web Security Scanner  ·  v{__version__}  ·  authorized testing only  Ψ"
 
 DISCLAIMER = (
     "[warn]! LEGAL DISCLAIMER:[/warn]  "
@@ -194,7 +195,7 @@ def prompt_scan_choice() -> tuple[str, Optional[list[str]]]:
             return "full", None
 
 
-_SETUP_UA = "Hades/1.0 (authenticated-scan setup)"
+_SETUP_UA = f"Hades/{__version__} (authenticated-scan setup)"
 # Link text/href hints and common paths used to locate a login page from just the site URL.
 _LOGIN_HINTS = ("login", "log-in", "signin", "sign-in", "log in", "sign in", "connexion",
                 "connecter", "se-connecter", "auth", "account", "mon-compte", "espace-client")
@@ -431,6 +432,12 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="Example:  hades --url https://example.com --profile full --no-open",
     )
 
+    parser.add_argument(
+        "--version", "-V",
+        action="version",
+        version=f"Hades {__version__}",
+        help="Show the Hades version and exit",
+    )
     parser.add_argument(
         "--url", "-u",
         metavar="URL",

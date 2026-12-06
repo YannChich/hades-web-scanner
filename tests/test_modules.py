@@ -12021,3 +12021,50 @@ class TestDnsCheckTaxonomy:
         assert f.cwe == "CWE-200"
         assert f.mitre == ["T1590.002"]
         assert f.owasp == "A05:2021 Security Misconfiguration"  # module default (not overridden)
+
+
+class TestPackagingVersion:
+    """Packaging / version single-sourcing (pyproject + --version)."""
+
+    def test_version_is_single_sourced(self):
+        import _version
+        assert isinstance(_version.__version__, str)
+        # Semantic-version shape: MAJOR.MINOR.PATCH
+        parts = _version.__version__.split(".")
+        assert len(parts) == 3 and all(p.isdigit() for p in parts)
+
+    def test_root_package_reexports_version(self):
+        import _version
+        import importlib
+        root = importlib.import_module("__init__")
+        assert root.__version__ == _version.__version__
+
+    def test_version_flag_registered(self):
+        import main
+        assert main.__version__  # imported and non-empty
+
+    def test_version_flag_exits_zero_and_prints_version(self, capsys):
+        import main
+        import _version
+        with pytest.raises(SystemExit) as exc:
+            main.build_parser().parse_args(["--version"])
+        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        assert _version.__version__ in out
+
+    def test_pyproject_declares_entry_point(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+        assert 'hades = "main:cli"' in pyproject
+        assert 'requires-python = ">=3.10"' in pyproject
+        # Version is sourced dynamically from _version, not hard-coded twice.
+        assert 'attr = "_version.__version__"' in pyproject
+
+    def test_pyproject_core_deps_mirror_requirements(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+        for pkg in ("httpx", "rich", "dnspython", "cryptography", "beautifulsoup4",
+                    "lxml", "loguru", "mmh3", "markdown"):
+            assert pkg in pyproject, f"{pkg} missing from pyproject dependencies"
