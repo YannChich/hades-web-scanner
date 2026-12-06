@@ -11096,7 +11096,7 @@ class TestDomXss:
     def test_verify_end_to_end_with_fake_playwright(self, engine_factory, base_url, monkeypatch):
         """verify() wires the fragment/param/field vectors together over a fake browser."""
         monkeypatch.undo()                              # restore the real verify() (autouse stub)
-        import playwright.sync_api as psa
+        psa = pytest.importorskip("playwright.sync_api")  # optional extra; skip when absent
         from scanner.vulns import dom_xss
 
         class _FakeSP:
