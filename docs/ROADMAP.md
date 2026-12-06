@@ -45,7 +45,7 @@
   pinned `requirements.lock` (exact versions, generated with `pip freeze`/`pip-compile`) and make CI
   install from the lock. Protects the daily autonomous session from a silent break when an upstream
   dependency releases a new version.
-- [ ] **Coverage measurement + CI gate.** Add `pytest-cov`, emit a coverage report in CI, and enforce
+- [x] **Coverage measurement + CI gate.** Add `pytest-cov`, emit a coverage report in CI, and enforce
   a minimum threshold (`--cov-fail-under`) set to roughly the current level, to ratchet upward over
   time. Stops a regenerated/edited module from silently losing its tested paths.
 - [ ] **Lint + format + type-check in CI (`ruff` + `mypy`).** Add `ruff` (lint + format) and `mypy`
@@ -258,6 +258,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-06 — **Engineering-hardening sprint, item 3: coverage measurement + CI gate.** Added
+  `pytest-cov` and coverage config in `pyproject.toml` ([tool.coverage.*], measuring `scanner`/`config`/
+  `main`). The matrix CI job now reports coverage (term-missing + XML artifact) and enforces
+  `--cov-fail-under=78` — current total ≈ 80%, measured stable with and without the optional extras. The
+  floor is a ratchet (raise as coverage climbs, never lower). Stops a regenerated/edited module from
+  silently shedding its tested paths.
 - 2026-12-06 — **Engineering-hardening sprint, item 2: reproducible dependency lock.** `requirements.txt`
   stays the loose human-facing spec; a new `requirements.lock` pins the exact fully-resolved core + pytest
   dependency tree (frozen from a clean Python 3.13 venv) for deterministic installs. CI gained a `locked`
