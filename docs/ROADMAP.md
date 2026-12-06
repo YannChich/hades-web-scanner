@@ -72,7 +72,7 @@
 - [ ] **Build + smoke-test the Docker image in CI.** `docker/Dockerfile` is never built in CI. Add a
   job that runs `docker build` and a `hades --help` (or `--version`) smoke run on each PR so the
   container stays valid.
-- [ ] **`SECURITY.md` — responsible-disclosure policy.** For an offensive/red-team tool this is
+- [x] **`SECURITY.md` — responsible-disclosure policy.** For an offensive/red-team tool this is
   expected: how to report a vulnerability in Hades itself, supported versions, contact. Short file.
 - [ ] **Slim the README.** 765 lines / ~48 KB is too long to land a first-time reader. Trim to a tight
   overview (what it is, install, quick start, one screenshot, safety/authorised-use note) and move the
@@ -80,7 +80,7 @@
 - [ ] **Release process — tags + GitHub Releases.** Once packaging lands, cut SemVer git tags and
   GitHub Releases from the `CHANGELOG.md` entries, so there are versioned, citable releases rather than
   a moving `main`.
-- [ ] **Community health files.** Add `CONTRIBUTING.md` (how to run tests / the quality gate),
+- [x] **Community health files.** Add `CONTRIBUTING.md` (how to run tests / the quality gate),
   issue + PR templates under `.github/`, and `CODE_OF_CONDUCT.md`. Low effort, rounds out the repo.
 
 Several of these are inspired by ARTEX (an autonomous pentest platform) but reimagined
@@ -258,6 +258,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-06 — **Engineering-hardening sprint, items 6–7: SECURITY.md + community health files.** Added a
+  responsible-disclosure policy (`SECURITY.md`: private GitHub advisory reporting, supported versions,
+  triage SLAs, scope separating flaws in Hades from its target findings) and the community health set:
+  `CONTRIBUTING.md` (setup, the full quality-gate commands, coding standards, detection-first ethics,
+  commit conventions), a Contributor Covenant 2.1 `CODE_OF_CONDUCT.md`, structured issue forms
+  (bug + feature/new-module, each with an authorised-use/ethics checkbox, security reports routed to a
+  private advisory) and a PR template mirroring the gate + ethics checklist.
 - 2026-12-06 — **Engineering-hardening sprint, item 5: self-scanning security CI.** Hades now scans
   itself. A new CI `security` job runs pip-audit (dependency CVEs on the lock — currently clean), bandit
   (SAST) and gitleaks (secret scanning); a weekly CodeQL (security-and-quality) workflow analyses the
