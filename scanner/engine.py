@@ -99,7 +99,7 @@ def _make_finding_id(module: str, title: str) -> str:
     the module name; the suffix is a short hash of module+title.
     """
     prefix = "".join(c for c in module.split("_")[0].upper() if c.isalnum())[:6] or "HADES"
-    digest = hashlib.sha1(f"{module}|{title}".encode()).hexdigest()[:4].upper()
+    digest = hashlib.sha1(f"{module}|{title}".encode(), usedforsecurity=False).hexdigest()[:4].upper()
     return f"{prefix}-{digest}"
 
 

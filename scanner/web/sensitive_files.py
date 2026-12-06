@@ -280,7 +280,7 @@ def _get_baseline(engine: ScanEngine) -> _Baseline:
     if resp.status_code != 200:
         return _Baseline(False, 0, "")
     body = resp.text
-    return _Baseline(True, len(body), hashlib.md5(body.encode("utf-8", "ignore")).hexdigest())
+    return _Baseline(True, len(body), hashlib.md5(body.encode("utf-8", "ignore"), usedforsecurity=False).hexdigest())
 
 
 def _is_blanket_403(engine: ScanEngine) -> bool:
@@ -311,7 +311,7 @@ def _probe(engine: ScanEngine, target: _Target) -> tuple[_Target, int, str, str,
             return target, resp.status_code, "", "", 0, ""
         body = resp.text
         ctype = resp.headers.get("content-type", "")
-        digest = hashlib.md5(body.encode("utf-8", "ignore")).hexdigest()
+        digest = hashlib.md5(body.encode("utf-8", "ignore"), usedforsecurity=False).hexdigest()
         return target, 200, body[:600], ctype, len(body), digest
     except httpx.HTTPError as exc:
         logger.debug(f"sensitive_files: {target.path} → {exc}")

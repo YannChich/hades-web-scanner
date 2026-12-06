@@ -63,7 +63,7 @@ def fingerprint(finding: Finding) -> str:
     collision probability negligible while staying deterministic across runs.
     """
     basis = f"{finding.module}|{_norm_title(finding.title)}"
-    return hashlib.sha1(basis.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(basis.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def _entry(finding: Finding, now_iso: str, first_seen: str | None = None) -> dict:

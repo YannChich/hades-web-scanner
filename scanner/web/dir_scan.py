@@ -142,7 +142,7 @@ def _rand(n: int = 16) -> str:
 
 
 def _digest(text: str) -> str:
-    return hashlib.md5(text.encode("utf-8", "ignore")).hexdigest()
+    return hashlib.md5(text.encode("utf-8", "ignore"), usedforsecurity=False).hexdigest()
 
 
 def _has_listing(body: str) -> bool:

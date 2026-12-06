@@ -57,7 +57,7 @@ def signature(profile: str, module_paths: list[str]) -> str:
     module order is irrelevant (modules run in parallel), so the set is sorted before hashing.
     """
     basis = f"{profile}|{'|'.join(sorted(module_paths))}"
-    return hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(basis.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------------------

@@ -168,7 +168,7 @@ class _Baseline:
 
 
 def _digest(text: str) -> str:
-    return hashlib.md5(text.encode("utf-8", "ignore")).hexdigest()
+    return hashlib.md5(text.encode("utf-8", "ignore"), usedforsecurity=False).hexdigest()
 
 
 def _rand() -> str:

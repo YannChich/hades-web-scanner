@@ -61,7 +61,7 @@ def _baseline(engine: ScanEngine) -> _Baseline:
         r = engine.get(f"/{_rand()}.zip")
         if r.status_code == 200:
             catch_all, length = True, len(r.content)
-            digest = hashlib.md5(r.content[:4096]).hexdigest()
+            digest = hashlib.md5(r.content[:4096], usedforsecurity=False).hexdigest()
         elif r.status_code == 403:
             blanket_403 = True
     except httpx.HTTPError:
@@ -127,7 +127,7 @@ def _probe(engine: ScanEngine, path: str, bl: _Baseline) -> Finding | None:
     if resp.status_code != 200 or not resp.content:
         return None
     if bl.catch_all:
-        if hashlib.md5(resp.content[:4096]).hexdigest() == bl.digest:
+        if hashlib.md5(resp.content[:4096], usedforsecurity=False).hexdigest() == bl.digest:
             return None
         if bl.length and abs(len(resp.content) - bl.length) <= max(64, bl.length // 20):
             return None
