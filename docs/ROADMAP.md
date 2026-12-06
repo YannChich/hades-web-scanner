@@ -41,7 +41,7 @@
   runs as a `hades` command. Single-source the version (e.g. `__version__` in the root package) and
   have `main.py`/`--version` read it. No behaviour change — just makes Hades installable rather than
   clone-only.
-- [ ] **Reproducible dependencies — lockfile.** Keep `requirements.txt` as the loose spec but add a
+- [x] **Reproducible dependencies — lockfile.** Keep `requirements.txt` as the loose spec but add a
   pinned `requirements.lock` (exact versions, generated with `pip freeze`/`pip-compile`) and make CI
   install from the lock. Protects the daily autonomous session from a silent break when an upstream
   dependency releases a new version.
@@ -258,6 +258,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-06 — **Engineering-hardening sprint, item 2: reproducible dependency lock.** `requirements.txt`
+  stays the loose human-facing spec; a new `requirements.lock` pins the exact fully-resolved core + pytest
+  dependency tree (frozen from a clean Python 3.13 venv) for deterministic installs. CI gained a `locked`
+  job that installs from the lock and runs the gate against those exact versions (verified green locally),
+  protecting the daily autonomous session from a silent upstream break while the loose matrix still flags
+  upstream breaks early. Also fixed a latent test bug: the dom_xss fake-playwright e2e test now
+  `importorskip`s instead of hard-failing in a core-only (no optional extras) environment.
 - 2026-12-06 — **Engineering-hardening sprint, item 1: packaging. Suite 948 → 954 green.** Hades is now
   installable rather than clone-only: a `pyproject.toml` (setuptools, flat layout) declares the project
   metadata, mirrors the core `requirements.txt` deps, exposes optional extras (`browser`/`tls`/`full`/
