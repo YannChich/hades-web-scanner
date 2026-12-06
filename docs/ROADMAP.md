@@ -52,7 +52,7 @@
   with config in `pyproject.toml`, run both in the CI job, and fix the initial violations in the same
   pass. Verifies the ~92% of functions that already carry return-type annotations. Introduce as
   non-blocking first if the initial violation count is large, then flip to blocking.
-- [ ] **Self-scanning security CI (supply-chain + SAST + secrets).** A vulnerability scanner should
+- [x] **Self-scanning security CI (supply-chain + SAST + secrets).** A vulnerability scanner should
   scan itself: add `pip-audit` (dependency CVEs), `bandit` (SAST on Hades' own code, with a tuned
   config — it is a security tool, so `subprocess`/`requests` findings need allowlisting not blanket
   suppression), `gitleaks` (secret scanning) and a `.github/dependabot.yml`. Consider a CodeQL
@@ -258,6 +258,14 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-06 — **Engineering-hardening sprint, item 5: self-scanning security CI.** Hades now scans
+  itself. A new CI `security` job runs pip-audit (dependency CVEs on the lock — currently clean), bandit
+  (SAST) and gitleaks (secret scanning); a weekly CodeQL (security-and-quality) workflow analyses the
+  Python source; and `.github/dependabot.yml` keeps pip/actions/docker deps current. The `[tool.bandit]`
+  config is *tuned, not suppressed*: each skipped test is documented as intrinsic to an offensive scanner
+  (verify=False, subprocess for nmap/gobuster, the DB module's SQL payloads, XXE XML parsing, best-effort
+  probe loops), so a genuine regression still fails. Also hardened 9 non-security hashes with
+  `usedforsecurity=False` (clearing bandit B324 honestly). No scan behaviour change.
 - 2026-12-06 — **Engineering-hardening sprint, item 4: lint + format + type-check (ruff + mypy).** Added
   ruff (lint + format) and mypy config to `pyproject.toml` and a CI `lint` job. `ruff check` is clean and
   BLOCKING (rule set E/F/W/I/UP/B; 585 safe autofixes + a handful of manual fixes — removed dead locals,
