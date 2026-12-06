@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a defect in Hades (not a vulnerability in Hades itself — see SECURITY.md)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. For a **security vulnerability in Hades itself**, do
+        not use this form — follow [SECURITY.md](../blob/main/SECURITY.md) and report privately.
+        Only report issues reproducible against systems you are authorised to test.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What went wrong, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The exact command(s) and, if relevant, the scan profile/module.
+      placeholder: |
+        1. hades --url https://… --profile …
+        2. …
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: Paste the error and any traceback (the log file lives under logs/). Redact secrets and target identities.
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: Hades version / commit
+      description: Output of `hades --version` (or the commit SHA).
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version & OS
+      placeholder: "e.g. Python 3.12 on Ubuntu 24.04"
+    validations:
+      required: true
+  - type: checkboxes
+    id: authorised
+    attributes:
+      label: Authorised use
+      options:
+        - label: This issue arose from testing a system I own or am explicitly authorised to assess.
+          required: true

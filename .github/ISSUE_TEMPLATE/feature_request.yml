@@ -1,0 +1,36 @@
+name: Feature request / new module
+description: Suggest a new detection module, capability or improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What gap does this fill?
+      description: The vulnerability class, workflow, or UX gap you want Hades to cover.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What should Hades detect/do? Reference OWASP WSTG / CWE / a known tool if relevant.
+    validations:
+      required: true
+  - type: dropdown
+    id: track
+    attributes:
+      label: Which track?
+      options:
+        - "Track 1 — new detection module (detection-first)"
+        - "Track 2 — active capability (gated behind --exploit)"
+        - "Track 3 — improve an existing module"
+        - "Engineering / tooling / docs"
+    validations:
+      required: true
+  - type: checkboxes
+    id: ethics
+    attributes:
+      label: Scope & ethics
+      options:
+        - label: This stays detection-first (any active step gated behind --exploit) and is not malware or anything designed to harm/conceal.
+          required: true
