@@ -26,3 +26,5 @@ sslyze>=6.0
 # ── Dev only ───────────────────────────────────────────────────────────────
 # Test runner — run:  pytest tests/
 pytest>=8.0
+# Coverage measurement + CI gate (--cov-fail-under). See [tool.coverage] in pyproject.toml.
+pytest-cov>=5.0

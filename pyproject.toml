@@ -52,8 +52,8 @@ browser = ["playwright>=1.44.0"]
 tls = ["sslyze>=6.0"]
 # Everything optional at once.
 full = ["playwright>=1.44.0", "sslyze>=6.0"]
-# Test runner.
-dev = ["pytest>=8.0"]
+# Test runner + coverage.
+dev = ["pytest>=8.0", "pytest-cov>=5.0"]
 
 [project.urls]
 Homepage = "https://github.com/YannChich/hades-web-scanner"
@@ -78,3 +78,29 @@ include = ["scanner*"]
 [tool.setuptools.package-data]
 # Bundled data files the scanner loads at runtime (playbooks, alias tables, …).
 "*" = ["*.json", "*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+# ── Coverage (pytest-cov) ────────────────────────────────────────────────────
+# Measure Hades' own code. CI runs with `--cov-fail-under` to keep a ratchet that
+# only moves upward: raise the floor as coverage climbs, never lower it to pass.
+[tool.coverage.run]
+source = ["scanner", "config", "main"]
+branch = false
+omit = [
+    "*/tests/*",
+    "tools/*",
+    "docs/*",
+]
+
+[tool.coverage.report]
+# Lines that never need covering (defensive/▸unreachable branches, debug entry).
+exclude_also = [
+    "def __repr__",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+    "@(abc\\.)?abstractmethod",
+]
+skip_covered = false
