@@ -4,6 +4,64 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-06 — journée « solidité » : Hades devient un vrai projet installable, testé et qui se surveille lui-même
+
+Aujourd'hui je n'ai pas ajouté de nouvelle détection de faille : j'ai travaillé sur la **plomberie** du
+projet. L'outil couvre déjà beaucoup de vulnérabilités ; ce qui manquait, c'était tout ce qui fait qu'un
+projet est sérieux, fiable et crédible aux yeux d'autres professionnels. J'ai donc attaqué, dans l'ordre,
+les 7 premières tâches du « sprint de durcissement ».
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **On peut maintenant installer Hades comme un vrai logiciel.** Avant, il fallait copier le dossier et
+  lancer `python hades.py`. Désormais `pip install .` installe Hades et crée une commande `hades` qu'on
+  peut taper de n'importe où. J'ai aussi ajouté `hades --version` qui affiche le numéro de version.
+- **Les dépendances sont « verrouillées » pour des installations reproductibles.** Hades s'appuie sur
+  des bibliothèques extérieures. J'ai figé leurs versions exactes dans un fichier (`requirements.lock`),
+  pour qu'une mise à jour surprise de l'une d'elles ne casse pas l'outil du jour au lendemain.
+- **Je mesure maintenant la « couverture de tests ».** C'est le pourcentage du code effectivement vérifié
+  par les tests automatiques (aujourd'hui ≈ 80 %). J'ai mis une barrière dans le contrôle qualité : si ce
+  pourcentage descend trop, le projet refuse la modification. On ne peut donc plus perdre des tests sans
+  s'en rendre compte.
+- **Un correcteur de style et un vérificateur de types tournent automatiquement.** `ruff` range le code
+  et repère les erreurs courantes (j'en ai corrigé ~590 d'un coup, sans changer le comportement) ;
+  `mypy` vérifie la cohérence des types. Résultat : un code plus propre et moins de bugs idiots.
+- **Hades se scanne lui-même.** Un outil qui cherche des failles se doit d'être irréprochable : désormais
+  le projet vérifie à chaque fois ses propres dépendances (failles connues), son propre code (mauvaises
+  pratiques) et l'absence de secrets oubliés, et une analyse de sécurité automatique de GitHub (CodeQL)
+  tourne chaque semaine.
+- **Le dépôt a enfin ses documents « officiels ».** Une politique de signalement de faille
+  (`SECURITY.md`), un guide pour les contributeurs, un code de conduite, et des modèles pour les tickets
+  et les propositions de modifications. Chacun rappelle la règle d'or : Hades sert uniquement à tester des
+  cibles **autorisées**.
+
+**Les mots nouveaux**
+
+- **Packaging / `pip install`** : la façon standard d'empaqueter un logiciel Python pour qu'il s'installe
+  et se lance proprement, au lieu de bidouiller des fichiers à la main.
+- **Lockfile (fichier de verrouillage)** : la liste des versions *exactes* des bibliothèques utilisées,
+  pour que l'installation soit toujours identique.
+- **Couverture de tests** : le pourcentage du code réellement exécuté (donc vérifié) par les tests.
+- **Linter / type-checker** : des outils qui lisent le code pour signaler les fautes de style
+  (`ruff`) ou les incohérences de types (`mypy`), sans l'exécuter.
+- **SAST** (Static Application Security Testing) : l'analyse du code *à l'arrêt* pour y repérer des
+  motifs dangereux — ici avec `bandit`.
+- **CodeQL** : le moteur d'analyse de sécurité de GitHub, qui « interroge » le code comme une base de
+  données pour trouver des failles.
+
+**Pourquoi ça compte**
+
+Ces changements ne se voient pas pendant un scan, mais ils transforment Hades d'un « script qui marche »
+en un **projet professionnel** : installable en une commande, protégé contre les régressions, propre, et
+qui tient envers lui-même les standards qu'il applique aux autres. C'est exactement ce qui rassure un
+pentester (ou un employeur) sur le sérieux de l'outil.
+
+**La suite**
+
+Continuer le sprint de durcissement : découper l'énorme fichier de tests en plusieurs petits fichiers
+plus lisibles, puis tester Hades aussi sous Windows et macOS (et pas seulement Linux) dans le contrôle
+qualité automatique.
+
 ## 2026-12-05 — une vieille porte dérobée des sites en Flash, et beaucoup de filet de sécurité
 
 **Ce que j'ai ajouté aujourd'hui**
