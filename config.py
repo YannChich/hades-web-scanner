@@ -123,6 +123,7 @@ _WEB_ACTIVE: list[str] = [
     "scanner.web.graphql_detect",
     "scanner.web.host_header",
     "scanner.web.csrf_detect",
+    "scanner.web.session_analysis",
     "scanner.web.debug_endpoints",
     "scanner.web.openapi_discovery",
     "scanner.web.hpp_detect",
@@ -280,6 +281,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     # ── Web hardening / exposure ──
     "headers_check":     {"cwe": "CWE-693", "owasp": "A05:2021 Security Misconfiguration",          "mitre": []},
     "cookie_analysis":   {"cwe": "CWE-614", "owasp": "A05:2021 Security Misconfiguration",          "mitre": []},
+    "session_analysis":  {"cwe": "CWE-330", "owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1539"]},
     "cors_check":        {"cwe": "CWE-942", "owasp": "A05:2021 Security Misconfiguration",          "mitre": []},
     "crossdomain_policy":{"cwe": "CWE-942", "owasp": "A05:2021 Security Misconfiguration",          "mitre": []},
     "clickjacking":      {"cwe": "CWE-1021","owasp": "A05:2021 Security Misconfiguration",          "mitre": []},
