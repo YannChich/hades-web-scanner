@@ -95,10 +95,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 > all shipped; these are the next high-value, in-scope gaps (verified absent in the codebase on
 > 2026-12-04), kept detection-first with any active step gated behind `--exploit`.
 
-- [ ] **Track-1 — Session-token quality analysis** (`scanner/web/session_analysis.py`): sample several
+- [x] **Track-1 — Session-token quality analysis** (`scanner/web/session_analysis.py`): sample several
   `Set-Cookie` session identifiers (repeated logins / fresh sessions) and flag low Shannon entropy,
   sequential/predictable values or a non-random structure (WSTG-SESS-01, CWE-330/384). Detection-only,
   no brute force — just measures what the server hands out. LOW→MEDIUM by predictability.
+  *(Shipped 2026-12-07: samples 6 fresh anonymous responses with the anon cookie jar cleared between
+  each, strips the constant prefix/suffix to isolate the varying portion, and flags sequential/
+  timestamp counters, <64-bit effective entropy, and non-rotating ids (CWE-384 fixation). Entropy is
+  the keyspace rate with a Shannon-skew floor; 10 unit tests. In the active web profile, skipped in
+  safe mode.)*
 - [ ] **Track-1 — WebSocket discovery + CSWSH indicator** (`scanner/web/websocket_detect.py`): find
   `ws://`/`wss://` endpoints referenced in crawled HTML/JS, open the handshake with a foreign `Origin`
   and flag the server accepting it without validation (cross-site WebSocket hijacking indicator,
@@ -263,6 +268,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-07 — **Track-1: session-identifier quality analysis (`session_analysis`).** New
+  detection-only module sampling several fresh anonymous responses and flagging predictable/sequential
+  session ids, low-entropy ids (<64 effective bits) and non-rotating ids (session-fixation
+  pre-condition). WSTG-SESS-01, CWE-330/384, A07:2021. Active web profile, safe-mode skipped, 10 tests.
 - 2026-12-07 — **Engineering-hardening sprint, item 8: split the monolithic test file.** Broke the
   ~12k-line `tests/test_modules.py` into area-themed modules (`test_vulns`, `test_web`, `test_recon`,
   `test_output`, `test_engine`, `test_intel`, `test_framework`) with shared fixtures in `conftest.py`
