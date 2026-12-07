@@ -2740,3 +2740,38 @@ class TestSessionAnalysis:
         assert sa._varying_portions(["pre_1_x", "pre_2_x", "pre_3_x"]) == ["1", "2", "3"]
         ok, _ = sa._looks_sequential(["id-10", "id-11", "id-12", "id-13"])
         assert ok
+
+
+class TestSessionAnalysisEdgeCases:
+    def test_multiple_session_cookies_each_assessed(self, engine_factory, base_url):
+        import httpx as _httpx
+
+        from scanner.web import session_analysis
+
+        class _MultiCookie(_httpx.BaseTransport):
+            def __init__(self) -> None:
+                self.n = 0
+
+            def handle_request(self, request: _httpx.Request) -> _httpx.Response:
+                headers = [
+                    ("set-cookie", f"sessionid={1000 + self.n}; Path=/"),
+                    ("set-cookie", f"csrftoken=tok{self.n}; Path=/"),
+                ]
+                self.n += 1
+                return _httpx.Response(200, headers=headers, text="ok")
+
+        eng = _session_engine(engine_factory, base_url, _MultiCookie())
+        findings = session_analysis.run(eng)
+        names = {f.raw["cookie"] for f in findings}
+        assert names == {"sessionid", "csrftoken"}
+        assert all(f.raw["issue"] == "sequential" for f in findings)
+
+    def test_single_varying_char_token_is_low_entropy(self, engine_factory, base_url):
+        from scanner.web import session_analysis
+
+        # Only the final character changes across samples -> tiny varying keyspace. Use non-hex,
+        # non-monotonic letters so it is caught as low entropy rather than as a sequence.
+        t = _SeqCookieTransport("sessionid", [f"CONSTANTPART_{c}" for c in "GQKZMT"])
+        f = session_analysis.run(_session_engine(engine_factory, base_url, t))[0]
+        assert f.raw["issue"] == "low_entropy"
+        assert f.raw["varying_len"] == 1
