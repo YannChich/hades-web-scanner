@@ -4,6 +4,56 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-07 — grand rangement des tests + une nouvelle détection (qualité des « jetons de session »)
+
+Deux chantiers aujourd'hui : d'abord un gros rangement interne pour que le projet reste maintenable, puis
+une vraie nouvelle capacité de détection utile à un pentester.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **J'ai découpé l'énorme fichier de tests en plusieurs petits fichiers rangés par thème.** Avant, tous
+  les tests tenaient dans un seul fichier de ~12 000 lignes — illisible et pénible à faire évoluer. Je
+  l'ai séparé en fichiers clairs (`test_vulns`, `test_web`, `test_recon`, `test_output`, `test_engine`,
+  `test_intel`, `test_framework`), avec les outils communs rangés à part. Aucun test n'a changé : juste
+  rangé. À quoi ça sert : on retrouve et on modifie un test en secondes, pas en minutes.
+- **Au passage, j'ai découvert et réparé un bug discret.** Deux classes de tests portaient le même nom
+  dans l'ancien fichier : Python en gardait une seule et **jetait l'autre en silence**. 11 tests ne
+  tournaient donc jamais sans que personne le sache. En rangeant, je les ai « réveillés » (ils passent
+  tous). Le nombre de tests est passé de 954 à 977.
+- **Nouvelle détection : la qualité des identifiants de session.** Quand on se connecte à un site, le
+  serveur nous donne un « jeton de session » (un cookie secret qui prouve qu'on est bien connecté).
+  Hades sait maintenant demander plusieurs fois un nouveau jeton et **analyser s'il est facile à
+  deviner** : jeton qui s'incrémente (1001, 1002, 1003…), jeton trop court / trop peu aléatoire, ou
+  jeton qui ne change jamais. Si c'est le cas, un attaquant pourrait deviner le jeton d'une autre
+  personne et prendre sa place sans mot de passe.
+- **Cette détection reste « sans risque ».** Hades se contente de lire ce que le serveur donne et de
+  faire des calculs : aucune attaque, aucun essai en force, aucune tentative de réutiliser une session.
+- **Tout est testé et vérifié.** La nouvelle détection a 12 tests, et j'ai relancé l'ensemble des
+  contrôles qualité (tous verts) avant chaque envoi.
+
+**Les mots nouveaux**
+
+- **Jeton / identifiant de session** : le cookie secret que le serveur vous attribue après connexion ;
+  le présenter prouve « c'est bien moi », un peu comme un bracelet d'entrée à un concert.
+- **Entropie** : une mesure du « niveau de hasard ». Beaucoup d'entropie = très dur à deviner ; peu
+  d'entropie = devinable. On vise au moins 64 « bits » d'entropie (idéalement 128).
+- **Session fixation (fixation de session)** : quand le jeton ne change jamais, un attaquant peut en
+  imposer un connu à la victime puis réutiliser le même — d'où le risque.
+- **Couverture de tests** : le pourcentage du code réellement vérifié par les tests (toujours ≈ 80 %).
+
+**Pourquoi ça compte**
+
+Le rangement garde le projet facile à faire évoluer sur la durée (et a révélé des tests morts). La
+nouvelle détection ajoute une faille classique mais sérieuse au catalogue de Hades : les jetons de
+session faibles sont un vrai vecteur de prise de compte, et peu d'outils gratuits les mesurent
+proprement.
+
+**La suite**
+
+Continuer le durcissement du projet (tester Hades aussi sur Windows/macOS dans l'intégration continue)
+ou ajouter la prochaine détection prévue : la découverte des WebSockets et l'indicateur de détournement
+(CSWSH).
+
 ## 2026-12-06 — journée « solidité » : Hades devient un vrai projet installable, testé et qui se surveille lui-même
 
 Aujourd'hui je n'ai pas ajouté de nouvelle détection de faille : j'ai travaillé sur la **plomberie** du
