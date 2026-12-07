@@ -1,0 +1,2034 @@
+"""test_recon — WebScan unit tests.
+
+Part of the split of the former monolithic tests/test_modules.py.
+"""
+
+from __future__ import annotations
+
+import json  # noqa: F401
+import os  # noqa: F401
+import sys  # noqa: F401
+from datetime import datetime, timedelta, timezone  # noqa: F401
+from unittest.mock import MagicMock  # noqa: F401
+from urllib.parse import parse_qs, urlparse  # noqa: F401
+
+import httpx  # noqa: F401
+import pytest  # noqa: F401
+from _support import (  # noqa: F401
+    _GOBUSTER_OUT,
+    _MOCK_EPSS,
+    _MOCK_KEV,
+    _MOCK_NVD,
+    _NMAP_XML,
+    _NS,
+    _REAL_AWS_META,
+    _REFLECTED_PAGE,
+    MockTransport,
+    _All404,
+    _att,
+    _BoomTransport,
+    _CacheTransport,
+    _cipher,
+    _ciphers,
+    _CountingTransport,
+    _FakeContext,
+    _FakeCrawlEngine,
+    _FakeF,
+    _FakeField,
+    _FakePage,
+    _FakePageEval,
+    _FreshTransport,
+    _functools,
+    _HPPReflect,
+    _html,
+    _inj_engine,
+    _make_finding,
+    _make_jwt,
+    _re_domxss,
+    _RecordTransport,
+    _resp,
+    _rsa_jwks_and_token,
+    main_login_flags_registered,
+)
+
+from scanner.engine import Finding, ScanEngine, Severity  # noqa: F401
+from scanner.output.scorer import calculate_score  # noqa: F401
+
+
+class TestRobotsTxt:
+    def test_login_logout_not_mislabeled_as_log(self, engine_factory, base_url):
+        """The /log → /login substring bug must be fixed: login/logout are login pages."""
+        from scanner.web.robots_txt import run
+
+        robots = "User-agent: *\nDisallow: /user/login/\nDisallow: /user/logout/\n"
+        eng = engine_factory({f"{base_url}/robots.txt": httpx.Response(200, text=robots)})
+        findings = run(eng)
+        login = [f for f in findings if f.raw.get("path") == "/user/login/"]
+        assert login and login[0].raw["label"] == "Login/logout page"
+        # And it must NOT be labelled a log directory anywhere.
+        assert not any(f.raw.get("label") == "Log directory" for f in findings)
+
+    def test_accessible_admin_is_escalated(self, engine_factory, base_url):
+        """A disallowed /admin that is actually reachable (200) is escalated to Medium."""
+        from scanner.web.robots_txt import run
+
+        eng = engine_factory(
+            {
+                f"{base_url}/robots.txt": httpx.Response(200, text="User-agent: *\nDisallow: /admin\n"),
+                f"{base_url}/admin": httpx.Response(200, text="admin login"),
+            }
+        )
+        findings = run(eng)
+        admin = [f for f in findings if f.raw.get("path") == "/admin"]
+        assert admin and admin[0].severity == Severity.MEDIUM  # LOW base → escalated
+        assert "accessible" in admin[0].description.lower()
+
+    def test_stale_entry_is_downgraded(self, engine_factory, base_url):
+        """A disallowed path returning 404 is a stale entry (Low)."""
+        from scanner.web.robots_txt import run
+
+        eng = engine_factory(
+            {
+                f"{base_url}/robots.txt": httpx.Response(200, text="User-agent: *\nDisallow: /admin\n"),
+            }
+        )  # /admin → 404 default
+        findings = run(eng)
+        admin = [f for f in findings if f.raw.get("path") == "/admin"]
+        assert admin and admin[0].severity == Severity.LOW
+        assert "stale" in admin[0].description.lower()
+
+    def test_wildcard_extension_leak(self, engine_factory, base_url):
+        from scanner.web.robots_txt import run
+
+        eng = engine_factory(
+            {
+                f"{base_url}/robots.txt": httpx.Response(200, text="User-agent: *\nDisallow: /*.sql$\n"),
+            }
+        )
+        findings = run(eng)
+        assert any(f.severity == Severity.MEDIUM and "sql" in f.title.lower() for f in findings)
+
+    def test_sitemaps_surfaced(self, engine_factory, base_url):
+        from scanner.web.robots_txt import run
+
+        robots = "User-agent: *\nDisallow: /x\nSitemap: https://example.com/sitemap.xml\n"
+        eng = engine_factory({f"{base_url}/robots.txt": httpx.Response(200, text=robots)})
+        findings = run(eng)
+        assert any("sitemap" in f.title.lower() for f in findings)
+
+    def test_missing_robots_is_info(self, engine_factory, base_url):
+        from scanner.web.robots_txt import run
+
+        eng = engine_factory({f"{base_url}/robots.txt": httpx.Response(404, text="")})
+        findings = run(eng)
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+
+    def test_non_sensitive_disallow_no_medium(self, engine_factory, base_url):
+        from scanner.web.robots_txt import run
+
+        eng = engine_factory(
+            {
+                f"{base_url}/robots.txt": httpx.Response(
+                    200, text="User-agent: *\nDisallow: /search\nDisallow: /print\n"
+                ),
+            }
+        )
+        findings = run(eng)
+        assert not [f for f in findings if f.severity in (Severity.MEDIUM, Severity.HIGH)]
+
+
+class TestSensitiveFiles:
+    def test_catchall_spa_produces_no_false_positives(self, base_url):
+        """A server that 200s every path with the same HTML must yield no Critical."""
+        from scanner.web.sensitive_files import run
+
+        spa = "<html><body><div id=app>SPA</div></body></html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text=spa, headers={"content-type": "text/html; charset=utf-8"})
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        findings = run(eng)
+        assert not [f for f in findings if f.severity == Severity.CRITICAL], (
+            "Catch-all SPA server must not produce Critical sensitive-file findings"
+        )
+
+    def test_genuine_exposed_file_still_detected(self, base_url):
+        """A real .env (text/plain, key=value) on a 404-ing server stays Critical."""
+        from scanner.web.sensitive_files import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/.env":
+                    return httpx.Response(
+                        200,
+                        text="APP_KEY=base64:xx\nDB_PASSWORD=s3cret\n",
+                        headers={"content-type": "text/plain"},
+                    )
+                return httpx.Response(404, text="Not Found")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        findings = run(eng)
+        env = [f for f in findings if f.raw.get("path") == "/.env"]
+        assert env and env[0].severity == Severity.CRITICAL
+
+    def test_terraform_state_exposed_is_critical(self, base_url):
+        """An exposed terraform.tfstate (secrets in cleartext) is a confirmed CRITICAL leak."""
+        from scanner.web.sensitive_files import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/terraform.tfstate":
+                    return httpx.Response(
+                        200,
+                        text='{"version":4,"terraform_version":"1.6.0","serial":3,"resources":[]}',
+                        headers={"content-type": "application/json"},
+                    )
+                return httpx.Response(404, text="Not Found")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        tf = [f for f in run(eng) if f.raw.get("path") == "/terraform.tfstate"]
+        assert tf and tf[0].severity == Severity.CRITICAL and tf[0].raw["validation"] == "CONFIRMED"
+
+    def test_vscode_sftp_credentials_exposed_is_critical(self, base_url):
+        from scanner.web.sensitive_files import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/.vscode/sftp.json":
+                    return httpx.Response(
+                        200,
+                        text='{"host":"1.2.3.4","username":"deploy","password":"p","remotePath":"/"}',
+                        headers={"content-type": "application/json"},
+                    )
+                return httpx.Response(404, text="Not Found")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        f = [x for x in run(eng) if x.raw.get("path") == "/.vscode/sftp.json"]
+        assert f and f[0].severity == Severity.CRITICAL
+
+    def test_low_value_disclosure_is_not_critical(self, base_url):
+        """An exposed package.json is dependency disclosure (LOW), not a CRITICAL secret leak."""
+        from scanner.web.sensitive_files import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/package.json":
+                    return httpx.Response(
+                        200,
+                        text='{"name":"app","dependencies":{"x":"1"}}',
+                        headers={"content-type": "application/json"},
+                    )
+                return httpx.Response(404, text="Not Found")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        pkg = [f for f in run(eng) if f.raw.get("path") == "/package.json"]
+        assert pkg and pkg[0].severity == Severity.LOW
+
+    def test_blanket_403_collapses_to_single_info(self, base_url):
+        """A server that 403s every path must yield one INFO finding, no Medium spam."""
+        from scanner.web.sensitive_files import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(403, text="Forbidden")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        findings = run(eng)
+        assert not [f for f in findings if f.severity == Severity.MEDIUM]
+        info = [f for f in findings if f.severity == Severity.INFO]
+        assert len(info) == 1 and "deny rule" in info[0].title.lower()
+
+    def test_individual_403_reported_when_not_blanket(self, base_url):
+        """A couple of specific 403s on a 404-ing server are reported individually."""
+        from scanner.web.sensitive_files import run
+
+        protected = {"/.htpasswd", "/.htaccess"}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path in protected:
+                    return httpx.Response(403, text="Forbidden")
+                return httpx.Response(404, text="Not Found")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        findings = run(eng)
+        medium_paths = {f.raw.get("path") for f in findings if f.severity == Severity.MEDIUM}
+        assert medium_paths == protected
+
+    def test_exposed_git_escalates_to_critical(self, base_url):
+        """A readable /.git/ produces a dedicated 'source code downloadable' Critical."""
+        from scanner.web.sensitive_files import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                p = request.url.path
+                if p == "/.git/HEAD":
+                    return httpx.Response(200, text="ref: refs/heads/main\n", headers={"content-type": "text/plain"})
+                if p == "/.git/config":
+                    return httpx.Response(
+                        200, text="[core]\n\trepositoryformatversion = 0\n", headers={"content-type": "text/plain"}
+                    )
+                return httpx.Response(404, text="Not Found")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        findings = run(eng)
+        assert any("exposed .git" in f.title.lower() and f.severity == Severity.CRITICAL for f in findings)
+
+    def test_empty_htaccess_downgraded_to_low(self, base_url):
+        """A /.htaccess that 200s with an empty body must be LOW, never a CRITICAL exposure."""
+        from scanner.web.sensitive_files import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/.htaccess":
+                    return httpx.Response(200, text="", headers={"content-type": "text/plain"})
+                return httpx.Response(404, text="Not Found")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        findings = run(eng)
+        ht = [f for f in findings if f.raw.get("path") == "/.htaccess"]
+        assert ht, "the empty /.htaccess should still surface as a (low) breadcrumb"
+        assert all(f.severity == Severity.LOW for f in ht)
+        assert not [f for f in ht if f.severity in (Severity.CRITICAL, Severity.HIGH)]
+        assert "empty body" in ht[0].title.lower()
+        assert ht[0].raw.get("confidence") == "low"
+        assert ht[0].raw.get("validation") == "LOW"
+
+    def test_htaccess_with_rules_confirmed(self, base_url):
+        """A /.htaccess whose body matches Apache directives is a confirmed HIGH exposure."""
+        from scanner.web.sensitive_files import run
+
+        body = "RewriteEngine On\nRewriteRule ^old$ /new [R=301,L]\n"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/.htaccess":
+                    return httpx.Response(200, text=body, headers={"content-type": "text/plain"})
+                return httpx.Response(404, text="Not Found")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        findings = run(eng)
+        ht = [f for f in findings if f.raw.get("path") == "/.htaccess"]
+        assert ht and ht[0].severity == Severity.HIGH
+        assert ht[0].raw.get("confidence") == "high"
+        assert ht[0].raw.get("validation") == "CONFIRMED"
+        assert "exposed" in ht[0].title.lower()
+
+    def test_signature_mismatch_needs_manual(self, base_url):
+        """A wp-config.php 200 whose body lacks the expected signature is LOW needs-manual, not CRITICAL."""
+        from scanner.web.sensitive_files import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/wp-config.php":
+                    return httpx.Response(
+                        200, text="placeholder, not php config", headers={"content-type": "text/plain"}
+                    )
+                return httpx.Response(404, text="Not Found")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        findings = run(eng)
+        wp = [f for f in findings if f.raw.get("path") == "/wp-config.php"]
+        assert wp, "an ambiguous 200 should surface as a low breadcrumb"
+        assert all(f.severity == Severity.LOW for f in wp)
+        assert not [f for f in findings if f.severity == Severity.CRITICAL]
+        assert wp[0].raw.get("confidence") == "low"
+        assert wp[0].raw.get("validation") == "NEEDS_MANUAL_VALIDATION"
+        assert "manual validation" in wp[0].title.lower()
+
+
+class TestAdminPanel:
+    def test_catchall_spa_yields_no_panels(self, base_url):
+        """A server that 200s every path with the same shell must find no admin panels."""
+        from scanner.web.admin_panel import run
+
+        shell = "<!doctype html><html><body><div id=__next>Not found</div></body></html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text=shell, headers={"content-type": "text/html"})
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+
+        assert run(eng) == []
+
+    def test_genuine_panels_still_detected(self, base_url):
+        """Distinct /admin and /login pages on a 404-ing server stay flagged."""
+        from scanner.web.admin_panel import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                p = request.url.path
+                if p == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                if p in ("/admin", "/login"):
+                    return httpx.Response(200, text="<html><form><input type=password></form></html>")
+                return httpx.Response(404, text="nope")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+
+        paths = {f.raw["path"] for f in run(eng)}
+        assert "/admin" in paths and "/login" in paths
+
+    def test_generic_200_without_login_is_ignored(self, base_url):
+        """A 200 page with no login form is not an admin panel — skip it (dir_scan's job)."""
+        from scanner.web.admin_panel import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/manage":
+                    return httpx.Response(200, text="<html><body>Welcome to our blog</body></html>")
+                return httpx.Response(404, text="nope")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert run(eng) == []
+
+    def test_http_basic_auth_is_medium(self, base_url):
+        """A 401 with WWW-Authenticate on an admin path is a Medium finding."""
+        from scanner.web.admin_panel import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/admin":
+                    return httpx.Response(401, headers={"www-authenticate": 'Basic realm="Admin"'})
+                return httpx.Response(404, text="nope")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+
+        findings = run(eng)
+        assert any(
+            f.severity == Severity.MEDIUM and f.raw["path"] == "/admin" and f.raw["status_code"] == 401
+            for f in findings
+        )
+
+    def test_redirect_to_login_is_medium(self, base_url):
+        """A 302 to a login page flags the admin path as existing (Medium)."""
+        from scanner.web.admin_panel import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/dashboard":
+                    return httpx.Response(302, headers={"location": "https://example.com/login"})
+                return httpx.Response(404, text="nope")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+
+        findings = run(eng)
+        assert any(f.severity == Severity.MEDIUM and f.raw["path"] == "/dashboard" for f in findings)
+
+
+class TestSitemap:
+    def test_sitemap_found_and_sensitive_path(self, engine_factory, base_url):
+        from scanner.web.sitemap import run
+
+        xml = (
+            '<?xml version="1.0"?><urlset>'
+            '<url><loc>https://example.com/</loc></url>'
+            '<url><loc>https://example.com/admin/login</loc></url>'
+            '</urlset>'
+        )
+        eng = engine_factory(
+            {
+                f"{base_url}/sitemap.xml": httpx.Response(200, text=xml, headers={"content-type": "application/xml"}),
+            }
+        )
+        findings = run(eng)
+        assert any(f.title.startswith("Sitemap Found") for f in findings)
+        assert any("/admin" in f.title and f.severity == Severity.LOW for f in findings)
+
+    def test_sitemap_absent_is_info(self, engine_factory, base_url):
+        from scanner.web.sitemap import run
+
+        eng = engine_factory({base_url: httpx.Response(404, text="")})
+        findings = run(eng)
+        assert len(findings) == 1 and findings[0].title == "Sitemap Not Found"
+
+
+class TestDnsCheck:
+    def test_base_domain_strips_www_prefix_not_characters(self):
+        from scanner.recon.dns_check import _base_domain
+
+        assert _base_domain("www.example.com") == "example.com"
+        # Regression: lstrip('www.') used to mangle any host starting with w/./… .
+        assert _base_domain("web.example.com") == "web.example.com"
+        assert _base_domain("west.foo.com") == "west.foo.com"
+
+    def test_spf_plus_all_is_high(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: ["v=spf1 include:_spf.x.com +all"])
+        f = dns_check._check_spf("example.com")
+        assert f.severity == Severity.HIGH and f.raw["all_qualifier"] == "+all"
+
+    def test_spf_soft_fail_is_info(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: ["v=spf1 include:_spf.x.com ~all"])
+        assert dns_check._check_spf("example.com").severity == Severity.INFO
+
+    def test_dmarc_p_none_is_medium(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: ["v=DMARC1; p=none; rua=mailto:x@example.com"])
+        f = dns_check._check_dmarc("example.com")
+        assert f.severity == Severity.MEDIUM and f.raw["policy"] == "none"
+
+    def test_dmarc_p_reject_is_info(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: ["v=DMARC1; p=reject"])
+        f = dns_check._check_dmarc("example.com")
+        assert f.severity == Severity.INFO and f.raw["policy"] == "reject"
+
+    def _patch_resolve(self, monkeypatch, answers):
+        """Patch dns.resolver.resolve so each (rdtype → iterable|exception) is served."""
+        from scanner.recon import dns_check
+
+        def fake_resolve(name, rdtype, lifetime=10):
+            val = answers.get(rdtype)
+            if isinstance(val, Exception):
+                raise val
+            if val is None:
+                raise dns_check.dns.resolver.NoAnswer()
+            return val
+
+        monkeypatch.setattr(dns_check.dns.resolver, "resolve", fake_resolve)
+
+    def test_caa_present_lists_issuers_info(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        class _CAA:
+            def __init__(self, flags, tag, value):
+                self.flags, self.tag, self.value = flags, tag.encode(), value.encode()
+
+        self._patch_resolve(monkeypatch, {"CAA": [_CAA(0, "issue", "letsencrypt.org")]})
+        f = dns_check._check_caa("example.com")
+        assert f.severity == Severity.INFO and f.raw["issuers"] == ["letsencrypt.org"]
+
+    def test_caa_missing_is_low(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        self._patch_resolve(monkeypatch, {"CAA": None})
+        f = dns_check._check_caa("example.com")
+        assert f.severity == Severity.LOW and f.raw["caa"] is None
+
+    def test_dnssec_signed_is_info(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        self._patch_resolve(monkeypatch, {"DNSKEY": [object(), object()]})
+        f = dns_check._check_dnssec("example.com")
+        assert f.severity == Severity.INFO and f.raw["dnssec"] is True and f.raw["dnskey_count"] == 2
+
+    def test_dnssec_unsigned_is_low(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        self._patch_resolve(monkeypatch, {"DNSKEY": None})
+        f = dns_check._check_dnssec("example.com")
+        assert f.severity == Severity.LOW and f.raw["dnssec"] is False
+
+    def test_dnssec_nxdomain_tolerated(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        self._patch_resolve(monkeypatch, {"DNSKEY": dns_check.dns.resolver.NXDOMAIN()})
+        # A lookup error must not raise; it is treated as unsigned (LOW).
+        assert dns_check._check_dnssec("example.com").severity == Severity.LOW
+
+    def test_zone_transfer_allowed_is_high(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        class _Name:
+            def __init__(self, t):
+                self._t = t
+
+            def to_text(self):
+                return self._t
+
+        class _Zone:
+            nodes = {_Name("@"): 1, _Name("www"): 1, _Name("internal-admin"): 1}
+
+        monkeypatch.setattr(dns_check, "_nameservers", lambda d: ["ns1.example.com"])
+        monkeypatch.setattr(dns_check.dns.resolver, "resolve", lambda *a, **k: ["10.0.0.1"])
+        monkeypatch.setattr(dns_check.dns.query, "xfr", lambda *a, **k: iter([]))
+        monkeypatch.setattr(dns_check.dns.zone, "from_xfr", lambda xfr: _Zone())
+        f = dns_check._check_zone_transfer("example.com")
+        assert f.severity == Severity.HIGH and f.raw["record_count"] == 3
+        assert f.raw["axfr"] == "ns1.example.com"
+
+    def test_zone_transfer_refused_is_info(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        def _boom(*a, **k):
+            raise Exception("REFUSED")
+
+        monkeypatch.setattr(dns_check, "_nameservers", lambda d: ["ns1.example.com"])
+        monkeypatch.setattr(dns_check.dns.resolver, "resolve", lambda *a, **k: ["10.0.0.1"])
+        monkeypatch.setattr(dns_check.dns.query, "xfr", _boom)
+        f = dns_check._check_zone_transfer("example.com")
+        assert f.severity == Severity.INFO and f.raw["axfr"] is False
+
+    def test_zone_transfer_no_nameservers_not_tested(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_nameservers", lambda d: [])
+        f = dns_check._check_zone_transfer("example.com")
+        assert f.severity == Severity.INFO and f.raw["axfr"] is None
+
+
+class TestRedirectChain:
+    def _eng(self, start, transport):
+        eng = ScanEngine(start, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
+        return eng
+
+    def test_https_to_http_downgrade_is_medium(self):
+        from scanner.web.redirect_chain import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.scheme == "https" and req.url.path in ("", "/"):
+                    return httpx.Response(302, headers={"location": "http://example.com/x"})
+                return httpx.Response(200, text="ok")
+
+        findings = run(self._eng("https://example.com", _T()))
+        assert any(f.severity == Severity.MEDIUM and "downgrade" in f.title.lower() for f in findings)
+
+    def test_offdomain_redirect_is_low(self):
+        from scanner.web.redirect_chain import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.host == "example.com":
+                    return httpx.Response(301, headers={"location": "https://other-site.org/"})
+                return httpx.Response(200, text="ok")
+
+        findings = run(self._eng("https://example.com", _T()))
+        assert any(f.severity == Severity.LOW and "domain" in f.title.lower() for f in findings)
+
+    def test_no_redirect_is_info(self):
+        from scanner.web.redirect_chain import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="ok")
+
+        findings = run(self._eng("https://example.com", _T()))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+
+    def test_token_in_cross_domain_redirect_is_medium(self):
+        """A redirect carrying an OAuth code/token to another domain is a Medium leak."""
+        from scanner.web.redirect_chain import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.host == "example.com":
+                    return httpx.Response(
+                        302, headers={"location": "https://partner.org/cb?code=abc123&access_token=zzz"}
+                    )
+                return httpx.Response(200, text="ok")
+
+        findings = run(self._eng("https://example.com", _T()))
+        leak = [f for f in findings if "sensitive data in redirect" in f.title.lower()]
+        assert leak and leak[0].severity == Severity.MEDIUM
+        assert leak[0].raw["cross_domain"] is True and "code" in leak[0].raw["params"]
+
+    def test_token_in_same_domain_redirect_is_low(self):
+        from scanner.web.redirect_chain import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path in ("", "/"):
+                    return httpx.Response(302, headers={"location": "https://example.com/app?session=sek"})
+                return httpx.Response(200, text="ok")
+
+        findings = run(self._eng("https://example.com", _T()))
+        leak = [f for f in findings if "sensitive data in redirect" in f.title.lower()]
+        assert leak and leak[0].severity == Severity.LOW and leak[0].raw["cross_domain"] is False
+
+
+class TestFaviconHash:
+    def test_favicon_hash_computed(self, engine_factory, base_url):
+        from scanner.web.favicon_hash import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(200, text="<html></html>"),
+                f"{base_url}/favicon.ico": httpx.Response(
+                    200, content=b"\x00\x00\x01\x00icondata", headers={"content-type": "image/x-icon"}
+                ),
+            }
+        )
+        findings = run(eng)
+        assert findings[0].title.startswith("Favicon Hash:")
+        assert isinstance(findings[0].raw["favicon_hash"], int)
+
+    def test_html_soft404_is_not_a_favicon(self, engine_factory, base_url):
+        from scanner.web.favicon_hash import run
+
+        # Homepage only; /favicon.ico falls through to the HTML page (soft-404).
+        eng = engine_factory({base_url: httpx.Response(200, text="<html><body>x</body></html>")})
+        findings = run(eng)
+        assert findings[0].title == "Favicon Not Found"
+
+
+class TestDirScan:
+    def _engine(self, base_url, transport, monkeypatch, paths):
+        from scanner.web import dir_scan
+
+        monkeypatch.setattr(dir_scan, "_load_wordlist", lambda eng: list(paths))
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
+        return eng
+
+    def test_excluded_paths_filtered(self, base_url, tmp_path):
+        """Paths owned by other modules (.env, robots.txt, .git) are filtered out."""
+        from scanner.web.dir_scan import _load_wordlist
+
+        wl = tmp_path / "wl.txt"
+        wl.write_text("admin\n.env\nrobots.txt\nbackup\n.git\nsitemap.xml\n", encoding="utf-8")
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.wordlist = str(wl)
+
+        paths = _load_wordlist(eng)
+        assert "/admin" in paths and "/backup" in paths
+        for excluded in ("/.env", "/robots.txt", "/.git", "/sitemap.xml"):
+            assert excluded not in paths
+
+    def test_specialist_owned_paths_excluded(self, base_url, tmp_path):
+        """The expanded wordlist's sensitive-file / backup / VCS-internal / key / dump paths are deferred
+        to the dedicated content-validating modules, not probed as generic MEDIUM dir_scan paths."""
+        from scanner.web.dir_scan import _load_wordlist
+
+        specialist = [
+            ".git/config",
+            ".git/HEAD",
+            ".aws/credentials",
+            ".ssh/id_rsa",
+            "config.php",
+            "settings.php",
+            "secrets.json",
+            "credentials.json",
+            "backup.sql",
+            "dump.sql",
+            "server.key",
+            "private.key",
+            "site.zip",
+            "backup.tar.gz",
+            "debug.log",
+            "db.sqlite3",
+            "adminer.php",
+        ]
+        benign = ["admin", "api", "css", "js", "login", "cart", "dashboard"]
+        wl = tmp_path / "wl.txt"
+        wl.write_text("\n".join(specialist + benign) + "\n", encoding="utf-8")
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.wordlist = str(wl)
+
+        paths = _load_wordlist(eng)
+        for s in specialist:
+            assert ("/" + s) not in paths, f"{s} should be excluded (owned by a dedicated module)"
+        for b in benign:
+            assert ("/" + b) in paths, f"{b} should be kept (benign directory)"
+
+    def test_open_directory_listing_is_high(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/uploads":
+                    return httpx.Response(
+                        200, text="<html><title>Index of /uploads</title><a href='..'>Parent Directory</a></html>"
+                    )
+                return httpx.Response(404, text="nf")
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/uploads", "/admin"])
+        findings = run(eng)
+        assert any(f.severity == Severity.HIGH and "listing" in f.title.lower() for f in findings)
+
+    def test_listing_detected_even_on_wildcard_server(self, base_url, monkeypatch):
+        """On a catch-all 200 server, a genuine listing is still HIGH; the rest suppressed."""
+        from scanner.web.dir_scan import run
+
+        spa = "<html><body>not found</body></html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/uploads":
+                    return httpx.Response(200, text="<title>Index of /uploads</title>")
+                return httpx.Response(200, text=spa)  # wildcard
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/uploads", "/admin"])
+        findings = run(eng)
+        assert any(f.severity == Severity.HIGH and f.raw["path"] == "/uploads" for f in findings)
+        assert not any(f.raw.get("path") == "/admin" for f in findings)
+
+    def test_blanket_403_collapses(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(403, text="Forbidden")
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/admin", "/backup", "/api"])
+        findings = run(eng)
+        assert not [f for f in findings if f.severity == Severity.LOW]
+        info = [f for f in findings if f.severity == Severity.INFO]
+        assert len(info) == 1 and "deny rule" in info[0].title.lower()
+
+    def test_401_is_low_and_present(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/manager":
+                    return httpx.Response(401, text="Auth required")
+                return httpx.Response(404, text="nf")
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/manager"])
+        findings = run(eng)
+        assert any(
+            f.severity == Severity.LOW and f.raw["path"] == "/manager" and f.raw["status_code"] == 401 for f in findings
+        )
+
+    def test_blanket_5xx_collapses(self, base_url, monkeypatch):
+        """A server that 500s every path (incl. random baseline) collapses to one INFO."""
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(500, text="Internal Server Error")
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/admin", "/api", "/config"])
+        findings = run(eng)
+        assert len(findings) == 1
+        assert findings[0].severity == Severity.INFO
+        assert "every unknown path" in findings[0].title.lower()
+        assert "error_paths" in findings[0].raw
+
+
+class TestHttpMethods:
+    def _eng(self, transport, profile="full"):
+        eng = ScanEngine("https://example.com", profile=profile, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
+        return eng
+
+    def test_confirmed_put_upload_is_critical(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def __init__(self):
+                self.store: dict[str, bytes] = {}
+
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,POST,PUT,DELETE,OPTIONS"})
+                if req.method == "PUT":
+                    self.store[req.url.path] = req.content
+                    return httpx.Response(201)
+                if req.method == "GET":
+                    if req.url.path in self.store:
+                        return httpx.Response(200, content=self.store[req.url.path])
+                    return httpx.Response(404)
+                if req.method == "DELETE":
+                    self.store.pop(req.url.path, None)
+                    return httpx.Response(204)
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        crit = [f for f in findings if f.severity == Severity.CRITICAL]
+        assert crit and crit[0].raw["method"] == "PUT" and crit[0].raw["verified"] is True
+
+    def test_advertised_put_not_exploitable_is_low(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,PUT,DELETE,OPTIONS"})
+                if req.method == "PUT":
+                    return httpx.Response(403)  # advertised but blocked
+                return httpx.Response(200, text="home")
+
+        findings = run(self._eng(_T()))
+        put = [f for f in findings if f.raw.get("method") == "PUT"]
+        assert put and put[0].severity == Severity.LOW  # NOT high/critical
+        # DELETE is advertised-only → Medium, never tested
+        delete = [f for f in findings if f.raw.get("method") == "DELETE"]
+        assert delete and delete[0].severity == Severity.MEDIUM
+
+    def test_trace_xst_confirmed_is_medium(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,OPTIONS,TRACE"})
+                if req.method == "TRACE":
+                    echo = req.headers.get("x-hades-trace", "")
+                    return httpx.Response(200, text=f"TRACE / HTTP/1.1\nX-Hades-Trace: {echo}")
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        trace = [f for f in findings if f.raw.get("method") == "TRACE"]
+        assert trace and trace[0].severity == Severity.MEDIUM and trace[0].raw["verified"] is True
+
+    def test_passive_profile_skips_put_upload(self):
+        from scanner.web.http_methods import run
+
+        calls = {"put": 0}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,PUT,OPTIONS"})
+                if req.method == "PUT":
+                    calls["put"] += 1
+                    return httpx.Response(201)
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T(), profile="passive"))
+        assert calls["put"] == 0  # no active write in passive mode
+        put = [f for f in findings if f.raw.get("method") == "PUT"]
+        assert put and put[0].severity == Severity.LOW and put[0].raw["confidence"] == "low"
+
+    def test_no_dangerous_methods_is_info(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,POST,HEAD,OPTIONS"})
+                if req.method == "PUT":
+                    return httpx.Response(405)
+                if req.method == "TRACE":
+                    return httpx.Response(405)
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        assert not [f for f in findings if f.severity in (Severity.HIGH, Severity.CRITICAL, Severity.MEDIUM)]
+
+    def test_delete_rejected_on_probe_is_downgraded(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,DELETE,OPTIONS"})
+                if req.method == "DELETE":
+                    return httpx.Response(405)  # advertised declaratively, not actually handled
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        delete = [f for f in findings if f.raw.get("method") == "DELETE"]
+        assert delete and delete[0].severity == Severity.LOW
+        assert "Rejected on Test" in delete[0].title
+
+    def test_delete_routed_on_probe_stays_medium(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,DELETE,OPTIONS"})
+                if req.method == "DELETE":
+                    return httpx.Response(404)  # non-existent path, but DELETE is routed
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        delete = [f for f in findings if f.raw.get("method") == "DELETE"]
+        assert delete and delete[0].severity == Severity.MEDIUM
+        assert delete[0].raw.get("probe_routed") is True
+
+    def test_patch_rejected_on_probe_is_info(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,PATCH,OPTIONS"})
+                if req.method == "PATCH":
+                    return httpx.Response(501)
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        patch = [f for f in findings if f.raw.get("method") == "PATCH"]
+        assert patch and patch[0].severity == Severity.INFO
+        assert "Rejected on Test" in patch[0].title
+
+    def test_delete_patch_not_probed_in_passive_mode(self):
+        from scanner.web.http_methods import run
+
+        calls = {"delete": 0, "patch": 0}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,DELETE,PATCH,OPTIONS"})
+                if req.method == "DELETE":
+                    calls["delete"] += 1
+                    return httpx.Response(405)
+                if req.method == "PATCH":
+                    calls["patch"] += 1
+                    return httpx.Response(405)
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T(), profile="passive"))
+        assert calls == {"delete": 0, "patch": 0}  # no active probe in passive mode
+        delete = [f for f in findings if f.raw.get("method") == "DELETE"]
+        assert delete and delete[0].severity == Severity.MEDIUM
+
+
+class TestBrokenLinks:
+    def _eng(self, base_url, internal, transport):
+        from unittest.mock import MagicMock
+
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(internal_links=set(internal)))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_404_is_broken_low(self, base_url):
+        from scanner.web.broken_links import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404 if req.url.path == "/gone" else 200)
+
+        eng = self._eng(base_url, [f"{base_url}/gone", f"{base_url}/ok"], _T())
+        findings = run(eng)
+        broken = [f for f in findings if f.raw.get("kind") == "broken"]
+        assert broken and broken[0].severity == Severity.LOW and broken[0].raw["status_code"] == 404
+
+    def test_many_403_collapse_to_waf_advisory(self, base_url):
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(403)  # WAF blocks everything
+
+        links = [f"{base_url}/p{i}" for i in range(6)]
+        findings = self._run(base_url, links, _T())
+        assert len(findings) == 1
+        assert "waf" in findings[0].title.lower() or "blocked" in findings[0].title.lower()
+        assert findings[0].severity == Severity.INFO
+        assert not [f for f in findings if f.raw.get("kind") == "broken"]
+
+    def test_few_403_reported_individually(self, base_url):
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(403 if req.url.path == "/secret" else 200)
+
+        findings = self._run(base_url, [f"{base_url}/secret", f"{base_url}/ok"], _T())
+        restricted = [f for f in findings if f.raw.get("kind") == "restricted"]
+        assert restricted and "restricted" in restricted[0].title.lower()
+
+    def test_5xx_is_server_error_info(self, base_url):
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(503 if req.url.path == "/down" else 200)
+
+        findings = self._run(base_url, [f"{base_url}/down"], _T())
+        srv = [f for f in findings if f.raw.get("kind") == "server_error"]
+        assert srv and srv[0].severity == Severity.INFO
+
+    def _run(self, base_url, links, transport):
+        from scanner.web.broken_links import run
+
+        return run(self._eng(base_url, links, transport))
+
+
+class TestPortScan:
+    def test_open_db_port_is_high(self, base_url, monkeypatch):
+        from scanner.recon import port_scan
+
+        monkeypatch.setattr(port_scan, "_resolve", lambda host: "203.0.113.5")
+        monkeypatch.setattr(port_scan, "_is_accept_all", lambda ip, timeout=1.5: False)
+        # MySQL (3306) open with a banner, HTTPS (443) open, everything else closed
+        monkeypatch.setattr(
+            port_scan,
+            "_probe_port",
+            lambda ip, port, timeout=1.5: (
+                (True, "5.7.40-MySQL") if port == 3306 else (True, "") if port == 443 else (False, "")
+            ),
+        )
+
+        findings = port_scan.run(ScanEngine(base_url, rate_delay=0))
+        mysql = [f for f in findings if f.raw.get("port") == 3306]
+        https = [f for f in findings if f.raw.get("port") == 443]
+        assert mysql and mysql[0].severity == Severity.HIGH
+        assert mysql[0].raw["banner"] == "5.7.40-MySQL"
+        assert https and https[0].severity == Severity.INFO
+
+    def test_accept_all_host_collapses(self, base_url, monkeypatch):
+        from scanner.recon import port_scan
+
+        monkeypatch.setattr(port_scan, "_resolve", lambda host: "45.223.20.44")
+        monkeypatch.setattr(port_scan, "_is_accept_all", lambda ip, timeout=1.5: True)
+        # Even if probes would say "open", accept-all must short-circuit.
+        monkeypatch.setattr(port_scan, "_probe_port", lambda ip, port, timeout=1.5: (True, ""))
+
+        findings = port_scan.run(ScanEngine(base_url, rate_delay=0))
+        assert len(findings) == 1
+        assert findings[0].raw.get("accept_all") is True
+        assert findings[0].severity == Severity.INFO
+
+    def test_no_open_ports_is_info(self, base_url, monkeypatch):
+        from scanner.recon import port_scan
+
+        monkeypatch.setattr(port_scan, "_resolve", lambda host: "203.0.113.5")
+        monkeypatch.setattr(port_scan, "_is_accept_all", lambda ip, timeout=1.5: False)
+        monkeypatch.setattr(port_scan, "_probe_port", lambda ip, port, timeout=1.5: (False, ""))
+
+        findings = port_scan.run(ScanEngine(base_url, rate_delay=0))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+
+    def test_resolution_failure_is_info(self, base_url, monkeypatch):
+        from scanner.recon import port_scan
+
+        monkeypatch.setattr(port_scan, "_resolve", lambda host: None)
+        findings = port_scan.run(ScanEngine(base_url, rate_delay=0))
+        assert len(findings) == 1 and "resolution failed" in findings[0].title.lower()
+
+
+class TestSubdomainScan:
+    def _patch(self, monkeypatch, labels, resolve, crtsh=None, fetch=None, cname=None):
+        from scanner.web import subdomain_scan
+
+        monkeypatch.setattr(subdomain_scan, "_load_labels", lambda: labels)
+        monkeypatch.setattr(subdomain_scan, "_resolve", resolve)
+        monkeypatch.setattr(subdomain_scan, "_crtsh", crtsh or (lambda d: set()))
+        monkeypatch.setattr(subdomain_scan, "_fetch_body", fetch or (lambda eng, host: None))
+        monkeypatch.setattr(subdomain_scan, "_cname_targets", cname or (lambda host: set()))
+        return subdomain_scan
+
+    def test_sensitive_subdomain_flagged(self, monkeypatch):
+        def fake_resolve(host):
+            return {"203.0.113.10"} if host.startswith(("www.", "staging.", "blog.")) else None
+
+        mod = self._patch(monkeypatch, ["www", "staging", "blog"], fake_resolve)
+        findings = mod.run(ScanEngine("https://example.com", rate_delay=0))
+        assert any(f.title.startswith("Subdomains Discovered") for f in findings)
+        assert any(f.severity == Severity.LOW and "staging" in f.raw.get("subdomain", "") for f in findings)
+
+    def test_wildcard_dns_suppresses_false_positives(self, monkeypatch):
+        mod = self._patch(monkeypatch, ["a", "b", "c"], lambda host: {"203.0.113.99"})
+        findings = mod.run(ScanEngine("https://example.com", rate_delay=0))
+        assert len(findings) == 1 and "none found" in findings[0].title.lower()
+
+    def test_rotating_wildcard_suppressed(self, monkeypatch):
+        """A CDN wildcard that rotates IPs must still suppress guessed labels (no false sensitives)."""
+        import threading
+
+        calls = {"n": 0}
+        lock = threading.Lock()
+
+        def fake_resolve(host):
+            with lock:
+                i = calls["n"]
+                calls["n"] += 1
+            # First 3 calls are the wildcard probes; alternate the two rotating IPs so the union
+            # covers both. Everything afterwards lands on one of them -> must be suppressed.
+            return {"1.1.1.1"} if i % 2 == 0 else {"2.2.2.2"}
+
+        mod = self._patch(monkeypatch, ["dev", "admin"], fake_resolve)
+        findings = mod.run(ScanEngine("https://example.com", rate_delay=0))
+        assert not any(f.severity == Severity.LOW for f in findings)
+        assert len(findings) == 1 and "none found" in findings[0].title.lower()
+
+    def test_crtsh_passive_discovery(self, monkeypatch):
+        def fake_resolve(host):
+            return {"203.0.113.5"} if host in ("www.example.com", "api.example.com") else None
+
+        mod = self._patch(monkeypatch, ["www"], fake_resolve, crtsh=lambda d: {"api.example.com"})
+        findings = mod.run(ScanEngine("https://example.com", rate_delay=0))
+        disc = [f for f in findings if f.title.startswith("Subdomains Discovered")]
+        assert disc and "api.example.com" in disc[0].raw["subdomains"]
+
+    def test_subdomain_takeover_detected(self, monkeypatch):
+        """Fingerprint + DNS pointing at the service (CNAME → *.amazonaws.com) → High takeover."""
+
+        def fake_resolve(host):
+            return {"203.0.113.7"} if host == "shop.example.com" else None
+
+        mod = self._patch(
+            monkeypatch,
+            ["shop"],
+            fake_resolve,
+            fetch=lambda eng, host: "<html>NoSuchBucket</html>",
+            cname=lambda host: {"shop.example.com.s3.amazonaws.com"} if host == "shop.example.com" else set(),
+        )
+        findings = mod.run(ScanEngine("https://example.com", rate_delay=0))
+        takeover = [f for f in findings if "takeover" in f.title.lower()]
+        assert takeover and takeover[0].severity == Severity.HIGH
+        assert takeover[0].raw["service"] == "AWS S3"
+        assert takeover[0].raw.get("evidence")
+
+    def test_generic_404_without_dns_correlation_is_not_takeover(self, monkeypatch):
+        """An App Engine *.appspot.com 404 (the apac.appspot.com false positive) must NOT be flagged:
+        the page carries a generic 'not found on this server' string but DNS points at Google, not Unbounce."""
+
+        def fake_resolve(host):
+            return {"142.250.75.116"} if host.startswith("apac.") else None
+
+        mod = self._patch(
+            monkeypatch,
+            ["apac"],
+            fake_resolve,
+            fetch=lambda eng, host: "<h1>Error: Not Found</h1>The requested URL was not found on this server.",
+            cname=lambda host: set(),
+        )  # resolves to Google A records, no service CNAME
+        findings = mod.run(ScanEngine("https://appspot.com", rate_delay=0))
+        assert not any("takeover" in f.title.lower() for f in findings)
+
+    def test_takeover_requires_dns_correlation_unbounce(self, monkeypatch):
+        """A real dangling Unbounce sub (CNAME → *.unbouncepages.com + its 404) IS reported — but Medium,
+        because the fingerprint is a generic 404 (verify-manually rather than High)."""
+
+        def fake_resolve(host):
+            return {"1.2.3.4"} if host.startswith("promo.") else None
+
+        mod = self._patch(
+            monkeypatch,
+            ["promo"],
+            fake_resolve,
+            fetch=lambda eng, host: "The requested URL was not found on this server.",
+            cname=lambda host: {"abc123.unbouncepages.com"} if host.startswith("promo.") else set(),
+        )
+        findings = mod.run(ScanEngine("https://victim.com", rate_delay=0))
+        takeover = [f for f in findings if "takeover" in f.title.lower()]
+        assert takeover and takeover[0].raw["service"] == "Unbounce"
+        assert takeover[0].severity == Severity.MEDIUM  # generic fingerprint → verify, not High
+        assert takeover[0].raw.get("evidence")
+
+
+class TestDirListing:
+    def test_open_listing_is_high(self, base_url, monkeypatch):
+        from scanner.web import dir_listing
+
+        monkeypatch.setattr(dir_listing, "_candidates", lambda eng: ["/uploads/"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/uploads/":
+                    return httpx.Response(
+                        200, text="<html><title>Index of /uploads</title><a href='secret.zip'>secret.zip</a></html>"
+                    )
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = dir_listing.run(eng)
+        high = [f for f in findings if f.severity == Severity.HIGH]
+        assert high and "secret.zip" in high[0].raw.get("entries", [])
+
+    def test_no_listing_is_info(self, base_url, monkeypatch):
+        from scanner.web import dir_listing
+
+        monkeypatch.setattr(dir_listing, "_candidates", lambda eng: ["/uploads/"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<html>normal page</html>")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = dir_listing.run(eng)
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+
+
+class TestBackupFiles:
+    def test_zip_archive_is_critical(self, base_url, monkeypatch):
+        from scanner.web import backup_files
+
+        monkeypatch.setattr(backup_files, "_candidates", lambda eng: ["/backup.zip"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/backup.zip":
+                    return httpx.Response(
+                        200, content=b"PK\x03\x04rest-of-zip", headers={"content-type": "application/zip"}
+                    )
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        findings = backup_files.run(eng)
+        assert any(f.severity == Severity.CRITICAL and f.raw["path"] == "/backup.zip" for f in findings)
+
+    def test_sqlite_db_backup_is_critical(self, base_url, monkeypatch):
+        """A downloadable .sqlite3 database (SQLite magic bytes) is a confirmed CRITICAL leak."""
+        from scanner.web import backup_files
+
+        monkeypatch.setattr(backup_files, "_candidates", lambda eng: ["/database.sqlite3"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/database.sqlite3":
+                    return httpx.Response(
+                        200,
+                        content=b"SQLite format 3\x00rest-of-db",
+                        headers={"content-type": "application/octet-stream"},
+                    )
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        findings = backup_files.run(eng)
+        f = [x for x in findings if x.raw.get("path") == "/database.sqlite3"]
+        assert f and f[0].severity == Severity.CRITICAL and "SQLite" in f[0].raw["type"]
+
+    def test_html_soft404_not_flagged(self, base_url, monkeypatch):
+        from scanner.web import backup_files
+
+        monkeypatch.setattr(backup_files, "_candidates", lambda eng: ["/backup.zip"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(
+                    200, text="<!doctype html><html>not found</html>", headers={"content-type": "text/html"}
+                )
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        findings = backup_files.run(eng)
+        assert not [f for f in findings if f.severity == Severity.CRITICAL]
+
+    def test_image_response_not_flagged(self, base_url, monkeypatch):
+        """An image served for a backup path (asset / soft-404) must not be flagged as a backup."""
+        from scanner.web import backup_files
+
+        monkeypatch.setattr(backup_files, "_candidates", lambda eng: ["/backup.zip"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/backup.zip":
+                    return httpx.Response(
+                        200, content=b"\x89PNG\r\n\x1a\nnotazip", headers={"content-type": "image/png"}
+                    )
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        assert not [f for f in backup_files.run(eng) if f.severity == Severity.CRITICAL]
+
+
+class TestScreenshot:
+    def test_capture_success(self, base_url, monkeypatch):
+        from scanner import browser
+        from scanner.web import screenshot
+
+        monkeypatch.setattr(browser, "ensure_chromium", lambda: True)
+        monkeypatch.setattr(screenshot, "_capture", lambda eng, path: None)
+
+        findings = screenshot.run(ScanEngine(base_url, rate_delay=0))
+        assert findings[0].severity == Severity.INFO and "captured" in findings[0].title.lower()
+
+    def test_capture_failure_is_graceful(self, base_url, monkeypatch):
+        from scanner import browser
+        from scanner.web import screenshot
+
+        monkeypatch.setattr(browser, "ensure_chromium", lambda: True)
+
+        def boom(eng, path):
+            raise RuntimeError("page navigation timed out")
+
+        monkeypatch.setattr(screenshot, "_capture", boom)
+        findings = screenshot.run(ScanEngine(base_url, rate_delay=0))
+        assert findings[0].severity == Severity.INFO and "not captured" in findings[0].title.lower()
+
+    def test_browser_unavailable_is_graceful(self, base_url, monkeypatch):
+        """If the browser can't be installed, the scan still continues with a clear note."""
+        from scanner import browser
+        from scanner.web import screenshot
+
+        monkeypatch.setattr(browser, "ensure_chromium", lambda: False)
+
+        findings = screenshot.run(ScanEngine(base_url, rate_delay=0))
+        assert findings[0].severity == Severity.INFO
+        assert "playwright install" in findings[0].description.lower()
+        assert "antivirus" in findings[0].description.lower()
+
+    def test_autoinstall_runs_once_when_missing(self, monkeypatch, tmp_path):
+        """ensure_chromium installs once when the binary is missing, then re-checks."""
+        from scanner import browser
+
+        browser._install_attempted = False
+        missing = str(tmp_path / "nope.exe")
+        present = str(tmp_path / "ok.exe")
+        (tmp_path / "ok.exe").write_text("x")
+        calls = {"install": 0, "path": 0}
+
+        def fake_path():
+            calls["path"] += 1
+            # First call (pre-install) → missing; after install → present
+            return missing if calls["install"] == 0 else present
+
+        def fake_install(*a, **k):
+            calls["install"] += 1
+
+        monkeypatch.setattr(browser, "_browser_path", fake_path)
+        monkeypatch.setattr(browser.subprocess, "run", fake_install)
+        assert browser.ensure_chromium() is True
+        assert calls["install"] == 1
+
+
+class TestNmapScan:
+    def test_parse_open_ports_and_os(self):
+        from scanner.integrations import nmap_scan
+
+        ports, os_guess = nmap_scan._parse(_NMAP_XML)
+        by_port = {p[0]: p for p in ports}
+        assert set(by_port) == {22, 6379}  # the closed 443 is excluded
+        assert by_port[22][2] == "ssh" and "OpenSSH" in by_port[22][3]
+        assert os_guess == "Linux 5.4"
+
+    def test_missing_nmap_is_graceful_info(self, monkeypatch):
+        from scanner.integrations import nmap_scan
+
+        monkeypatch.setattr(nmap_scan, "which", lambda *a: None)
+        findings = nmap_scan.run(ScanEngine("http://host.test", rate_delay=0))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "not installed" in findings[0].title.lower()
+
+    def test_safe_mode_skips(self):
+        from config import SAFE_MODE_RATE_DELAY
+        from scanner.integrations import nmap_scan
+
+        findings = nmap_scan.run(ScanEngine("http://host.test", rate_delay=SAFE_MODE_RATE_DELAY))
+        assert findings[0].severity == Severity.INFO and "safe mode" in findings[0].title.lower()
+
+    def test_run_emits_severity_rated_findings(self, monkeypatch):
+        from scanner.integrations import nmap_scan
+
+        monkeypatch.setattr(nmap_scan, "which", lambda *a: "/usr/bin/nmap")
+        monkeypatch.setattr(nmap_scan, "run_tool", lambda cmd, timeout: (0, _NMAP_XML, ""))
+        findings = nmap_scan.run(ScanEngine("http://host.test", rate_delay=0))
+        redis = [f for f in findings if f.raw.get("port") == 6379]
+        ssh = [f for f in findings if f.raw.get("port") == 22]
+        assert redis and redis[0].severity == Severity.HIGH and "6.0.16" in redis[0].title
+        assert ssh and ssh[0].severity == Severity.LOW
+        assert any("OS Fingerprint" in f.title for f in findings)
+        assert redis[0].raw.get("evidence")
+
+
+class TestGobusterScan:
+    def test_parse_paths(self):
+        from scanner.integrations import gobuster_scan
+
+        paths = gobuster_scan._parse(_GOBUSTER_OUT)
+        by = {p: (s, z) for p, s, z in paths}
+        assert by["/admin"][0] == 301 and by["/images"] == (200, 1234)
+        assert "/server-status" in by and len(paths) == 4
+
+    def test_missing_gobuster_is_graceful_info(self, monkeypatch):
+        from scanner.integrations import gobuster_scan
+
+        monkeypatch.setattr(gobuster_scan, "which", lambda *a: None)
+        findings = gobuster_scan.run(ScanEngine("http://t.test", rate_delay=0))
+        assert len(findings) == 1 and "not installed" in findings[0].title.lower()
+
+    def test_safe_mode_skips(self):
+        from config import SAFE_MODE_RATE_DELAY
+        from scanner.integrations import gobuster_scan
+
+        findings = gobuster_scan.run(ScanEngine("http://t.test", rate_delay=SAFE_MODE_RATE_DELAY))
+        assert "safe mode" in findings[0].title.lower()
+
+    def test_run_summarises_discovered_paths(self, monkeypatch):
+        from scanner.integrations import gobuster_scan
+
+        monkeypatch.setattr(gobuster_scan, "which", lambda *a: "/usr/bin/gobuster")
+        monkeypatch.setattr(gobuster_scan, "run_tool", lambda cmd, timeout: (0, _GOBUSTER_OUT, ""))
+        findings = gobuster_scan.run(ScanEngine("http://t.test", rate_delay=0))
+        assert len(findings) == 1 and findings[0].raw["count"] == 4
+        assert any(p["path"] == "/admin" for p in findings[0].raw["paths"])
+        assert findings[0].raw.get("evidence")
+
+
+class TestCrawler:
+    def _site(self, base_url: str) -> dict[str, httpx.Response]:
+        return {
+            base_url: _html(
+                '<a href="/products?id=1">P</a><a href="/contact">C</a><a href="https://external.com/page">E</a>'
+            ),
+            f"{base_url}/products?id=1": _html('<a href="/products?id=2">P2</a>'),
+            f"{base_url}/products?id=2": _html("end"),
+            f"{base_url}/contact": _html(
+                '<form action="/submit" method="post">'
+                '<input name="email" type="email"><input name="msg"></form>'
+                '<a href="mailto:info@acme-corp.com">mail</a> '
+                'reach us at sales@acme-corp.com '
+                '<img src="/logo@2x.png"> placeholder you@example.com'
+            ),
+        }
+
+    def test_collects_params_forms_emails_links(self, engine_factory, base_url):
+        from scanner.crawler import crawl
+
+        eng = engine_factory(self._site(base_url))
+        result = crawl(eng, max_depth=2, max_pages=50)
+
+        # Parametrised URLs found at depth 0 AND depth 1
+        assert f"{base_url}/products?id=1" in result.parametrised_urls
+        assert f"{base_url}/products?id=2" in result.parametrised_urls
+        # Form extracted from the contact page
+        assert any(f.method == "post" and "msg" in f.fields for f in result.forms)
+        # Both mailto and free-text emails captured
+        assert "info@acme-corp.com" in result.emails
+        assert "sales@acme-corp.com" in result.emails
+        # Asset references and RFC-2606 placeholders are filtered out (not real exposures)
+        assert "logo@2x.png" not in result.emails
+        assert "you@example.com" not in result.emails
+        # External link separated from internal ones
+        assert "https://external.com/page" in result.external_links
+
+    def test_email_filtering(self):
+        from scanner.crawler import _is_real_email
+
+        assert _is_real_email("info@acme-corp.com")
+        assert _is_real_email("a.b+c@sub.example.io")
+        assert not _is_real_email("logo@2x.png")  # retina asset reference
+        assert not _is_real_email("sprite@3x.svg")
+        assert not _is_real_email("app@bundle.min.js")
+        assert not _is_real_email("you@example.com")  # RFC-2606 placeholder
+        assert not _is_real_email("deadbeef@o12.ingest.sentry.io")  # Sentry DSN
+        assert not _is_real_email("notanemail")
+
+    def test_max_pages_is_respected(self, engine_factory, base_url):
+        from scanner.crawler import crawl
+
+        eng = engine_factory(self._site(base_url))
+        result = crawl(eng, max_depth=2, max_pages=1)
+        assert len(result.pages) == 1
+
+    def test_robots_disallow_excludes_path(self, engine_factory, base_url):
+        from scanner.crawler import crawl
+
+        site = self._site(base_url)
+        site[f"{base_url}/robots.txt"] = httpx.Response(200, text="User-agent: *\nDisallow: /products\n")
+        eng = engine_factory(site)  # ignore_robots defaults to False
+        result = crawl(eng, max_depth=2, max_pages=50)
+
+        assert not any("/products" in u for u in result.parametrised_urls)
+        assert not any("/products" in u for u in result.internal_links)
+
+    def test_ignore_robots_includes_path(self, engine_factory, base_url):
+        from scanner.crawler import crawl
+
+        site = self._site(base_url)
+        site[f"{base_url}/robots.txt"] = httpx.Response(200, text="User-agent: *\nDisallow: /products\n")
+        eng = engine_factory(site)
+        eng.ignore_robots = True
+        result = crawl(eng, max_depth=2, max_pages=50)
+
+        assert f"{base_url}/products?id=1" in result.parametrised_urls
+
+
+class TestJsRecon:
+    def test_leaked_aws_key_and_endpoints(self):
+        from scanner.crawler import CrawlResult
+        from scanner.recon import js_recon
+
+        base = "http://js.test"
+        html = '<html><head><script src="/bundle.js"></script></head></html>'
+        js = 'var cfg={awsKey:"AKIAZ7Q4RXBN2VWPL3KD"};fetch("/api/internal/users");axios.get("/admin/config");'
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/bundle.js":
+                    return httpx.Response(200, text=js, headers={"content-type": "application/javascript"})
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine(base, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={base: html}))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        findings = js_recon.run(eng)
+        assert any(f.raw.get("type") == "AWS Access Key ID" and f.severity == Severity.CRITICAL for f in findings)
+        # Secret is redacted, never shown in full.
+        assert all("AKIAZ7Q4RXBN2VWPL3KD" not in f.description for f in findings)
+        eps = next((f for f in findings if f.raw.get("endpoints")), None)
+        assert eps and "/api/internal/users" in eps.raw["endpoints"]
+
+    def test_example_placeholder_is_ignored(self):
+        from scanner.crawler import CrawlResult
+        from scanner.recon import js_recon
+
+        base = "http://js.test"
+        # The classic AWS *example* key must be filtered as a placeholder.
+        html = '<html><script>var k="AKIAIOSFODNN7EXAMPLE";</script></html>'
+        eng = ScanEngine(base, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={base: html}))
+        eng._client = httpx.Client(transport=_All404(), follow_redirects=True, verify=False)
+        assert not [f for f in js_recon.run(eng) if f.raw.get("type") == "AWS Access Key ID"]
+
+
+class TestCloudBuckets:
+    def test_open_s3_bucket_is_critical(self):
+        from scanner.crawler import CrawlResult
+        from scanner.recon import cloud_buckets
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.host == "buckettest.s3.amazonaws.com":
+                    return httpx.Response(
+                        200, text="<ListBucketResult><Contents><Key>dump.sql</Key></Contents></ListBucketResult>"
+                    )
+                return httpx.Response(404, text="<Error><Code>NoSuchBucket</Code></Error>")
+
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={}))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = cloud_buckets.run(eng)
+        hit = [f for f in findings if f.severity == Severity.CRITICAL]
+        assert hit and hit[0].raw["bucket"] == "buckettest" and hit[0].raw["provider"] == "Amazon S3"
+        assert "dump.sql" in hit[0].raw["objects"]
+
+    def test_private_bucket_is_low(self):
+        from scanner.crawler import CrawlResult
+        from scanner.recon import cloud_buckets
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.host == "buckettest.s3.amazonaws.com":
+                    return httpx.Response(403, text="<Error><Code>AccessDenied</Code></Error>")
+                return httpx.Response(404, text="<Error><Code>NoSuchBucket</Code></Error>")
+
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={}))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = cloud_buckets.run(eng)
+        assert any(f.severity == Severity.LOW and f.raw.get("bucket") == "buckettest" for f in findings)
+
+    def test_no_bucket_is_silent(self):
+        from scanner.crawler import CrawlResult
+        from scanner.recon import cloud_buckets
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404, text="<Error><Code>NoSuchBucket</Code></Error>")
+
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={}))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert cloud_buckets.run(eng) == []
+
+
+class TestGitDumper:
+    def _index_blob(self) -> bytes:
+        import struct
+
+        name = b"app.py"
+        entry = b"\x00" * 60 + struct.pack(">H", len(name)) + name
+        total = 62 + len(name)
+        entry += b"\x00" * (((total // 8) + 1) * 8 - total)
+        return b"DIRC" + struct.pack(">II", 2, 1) + entry
+
+    def test_exposed_git_extracts_creds_and_files(self):
+        from scanner.recon import git_dumper
+
+        blob = self._index_blob()
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                p = req.url.path
+                if p == "/.git/HEAD":
+                    return httpx.Response(200, text="ref: refs/heads/main\n")
+                if p == "/.git/config":
+                    return httpx.Response(
+                        200, text='[remote "origin"]\n\turl = https://deploy:s3cretpw@github.com/acme/app.git\n'
+                    )
+                if p == "/.git/logs/HEAD":
+                    return httpx.Response(
+                        200, text=("0" * 40 + " " + "a" * 40 + " Joe <joe@acme.com> 1620000000 +0000\tcommit: init\n")
+                    )
+                if p == "/.git/index":
+                    return httpx.Response(200, content=blob)
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://gd.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = git_dumper.run(eng)
+        assert findings and findings[0].severity == Severity.CRITICAL
+        assert findings[0].raw["leaked_credentials"]
+        assert "app.py" in findings[0].raw["files"]
+        assert "joe@acme.com" in findings[0].raw["emails"]
+
+    def test_no_git_is_silent(self):
+        from scanner.recon import git_dumper
+
+        eng = ScanEngine("http://gd.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_All404(), follow_redirects=False, verify=False)
+        assert git_dumper.run(eng) == []
+
+
+class TestWayback:
+    def test_archived_urls_and_params(self):
+        from scanner.recon import wayback
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.host == "web.archive.org":
+                    body = '[["original"],["http://t.test/p?id=1&q=2"],["http://t.test/admin/backup.sql"]]'
+                    return httpx.Response(200, text=body)
+                return httpx.Response(404)
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = wayback.run(eng)
+        info = next((f for f in findings if f.severity == Severity.INFO), None)
+        assert info and "id" in info.raw["parameters"] and "q" in info.raw["parameters"]
+        assert any(f.severity == Severity.MEDIUM and any("backup.sql" in p for p in f.raw["paths"]) for f in findings)
+
+    def test_no_archive_is_silent(self):
+        from scanner.recon import wayback
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text='[["original"]]')  # header only, no URLs
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert wayback.run(eng) == []
+
+
+class TestWafDetect:
+    @staticmethod
+    def _eng(home_status: int, headers: dict | None = None, probe_status: int | None = None):
+        import scanner.recon.waf_detect as waf
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                if request.url.query and probe_status is not None:  # the malicious probe
+                    return httpx.Response(probe_status, text="blocked")
+                return httpx.Response(home_status, text="<html></html>", headers=headers or {})
+
+        eng = ScanEngine("https://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        return eng, waf
+
+    def test_header_fingerprint(self):
+        eng, waf = self._eng(200, headers={"cf-ray": "abc-123"})
+        assert any("Cloudflare" in f.title for f in waf.run(eng))
+
+    def test_no_waf_is_info_not_low(self):
+        eng, waf = self._eng(200, probe_status=200)
+        f = [x for x in waf.run(eng) if "No WAF" in x.title]
+        assert f and f[0].severity == Severity.INFO
+
+    def test_503_site_not_flagged_as_waf(self):
+        eng, waf = self._eng(503, probe_status=503)  # site down, not a WAF
+        assert not any("Generic WAF" in f.title for f in waf.run(eng))
+
+    def test_payload_block_is_generic_waf(self):
+        eng, waf = self._eng(200, probe_status=406)  # clean 200, malicious 406
+        assert any("Generic WAF" in f.title for f in waf.run(eng))
+
+    def test_cookie_fingerprint_incapsula(self):
+        eng, waf = self._eng(200, headers={"set-cookie": "incap_ses_123=abc; path=/"})
+        assert any("Imperva" in f.title for f in waf.run(eng))
+
+    def test_azure_front_door_fingerprint(self):
+        eng, waf = self._eng(200, headers={"x-azure-ref": "0abc"})
+        assert any("Azure" in f.title for f in waf.run(eng))
+
+    def test_via_cloudfront_fingerprint(self):
+        eng, waf = self._eng(200, headers={"via": "1.1 abc.cloudfront.net (CloudFront)"})
+        assert any("CloudFront" in f.title for f in waf.run(eng))
+
+
+class TestEmailExposure:
+    def _eng(self, url, emails=None, pages=None):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(emails=set(emails or []), pages=pages or {}))
+        return eng
+
+    def test_no_emails_returns_single_info(self):
+        from scanner.web.email_exposure import run
+
+        findings = run(self._eng("https://example.com", emails=[], pages={"https://example.com/": "<html></html>"}))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "None Found" in findings[0].title and findings[0].raw["pages_crawled"] == 1
+
+    def test_on_domain_email_is_low(self):
+        from scanner.web.email_exposure import run
+
+        findings = run(self._eng("https://example.com", emails=["ceo@example.com"]))
+        f = findings[0]
+        assert f.severity == Severity.LOW and f.raw["on_domain"] is True
+        assert "on-domain" in f.title and f.raw["domain"] == "example.com"
+
+    def test_subdomain_email_counts_as_on_domain(self):
+        from scanner.web.email_exposure import run
+
+        findings = run(self._eng("https://www.example.com", emails=["it@mail.example.com"]))
+        assert findings[0].raw["on_domain"] is True and findings[0].severity == Severity.LOW
+
+    def test_third_party_email_is_info(self):
+        from scanner.web.email_exposure import run
+
+        findings = run(self._eng("https://example.com", emails=["someone@gmail.com"]))
+        f = findings[0]
+        assert f.severity == Severity.INFO and f.raw["on_domain"] is False
+        assert "on-domain" not in f.title
+
+    def test_sorted_and_mixed(self):
+        from scanner.web.email_exposure import run
+
+        findings = run(self._eng("https://example.com", emails=["zed@gmail.com", "admin@example.com"]))
+        # emails are sorted, so admin@example.com comes first
+        assert findings[0].raw["email"] == "admin@example.com"
+        assert {f.raw["on_domain"] for f in findings} == {True, False}
+
+    def test_malformed_address_without_at(self):
+        from scanner.web.email_exposure import run
+
+        findings = run(self._eng("https://example.com", emails=["notanemail"]))
+        assert findings[0].raw["domain"] == "" and findings[0].raw["on_domain"] is False
+
+
+class TestCmsDetect:
+    def _eng(self, home_html="", home_headers=None, paths=None):
+        """home_html/home_headers answer engine.get(); paths maps extra path -> (status, text)."""
+        home_headers = home_headers or {}
+        paths = paths or {}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                p = req.url.path
+                if p in ("", "/"):
+                    return httpx.Response(200, text=home_html, headers=home_headers)
+                if p in paths:
+                    status, text = paths[p]
+                    return httpx.Response(status, text=text)
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("https://example.com", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        return eng
+
+    def test_no_cms_returns_empty(self):
+        from scanner.web.cms_detect import run
+
+        assert run(self._eng(home_html="<html><body>plain site</body></html>")) == []
+
+    def test_request_failure_returns_empty(self):
+        from scanner.web.cms_detect import run
+
+        class _Boom(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("down")
+
+        eng = ScanEngine("https://example.com", rate_delay=0)
+        eng._client = httpx.Client(transport=_Boom(), follow_redirects=True, verify=False)
+        assert run(eng) == []
+
+    def test_wordpress_with_version_and_readme(self, monkeypatch):
+        from scanner.vulns import cve_mapping
+        from scanner.web import cms_detect
+
+        calls = {}
+        monkeypatch.setattr(cve_mapping, "lookup", lambda name, ver, eng: calls.setdefault("args", (name, ver)) or [])
+        html = (
+            '<html><head><meta name="generator" content="WordPress 6.4.2">'
+            '</head><body>/wp-content/themes/x</body></html>'
+        )
+        eng = self._eng(home_html=html, paths={"/wp-login.php": (200, "login"), "/readme.html": (200, "Version 6.4.2")})
+        findings = cms_detect.run(eng)
+        assert findings[0].raw["cms"] == "WordPress" and findings[0].raw["version"] == "6.4.2"
+        assert "html:wp-paths" in findings[0].raw["signals"]
+        assert calls["args"] == ("WordPress", "6.4.2")
+
+    def test_wordpress_version_from_readme_when_generator_absent(self):
+        from scanner.web.cms_detect import run
+
+        html = '<html><body>powered by /wp-includes/js</body></html>'
+        eng = self._eng(home_html=html, paths={"/readme.html": (200, "Version 5.9")})
+        f = run(eng)[0]
+        assert f.raw["cms"] == "WordPress" and f.raw["version"] == "5.9"
+        assert "path:readme.html" in f.raw["signals"]
+
+    def test_joomla_detected_with_manifest_version(self):
+        from scanner.web.cms_detect import run
+
+        html = '<html><head><meta name="generator" content="Joomla! - Open Source"></head></html>'
+        manifest = "<extension><version>4.3.1</version></extension>"
+        eng = self._eng(
+            home_html=html,
+            paths={"/administrator/": (200, "admin"), "/administrator/manifests/files/joomla.xml": (200, manifest)},
+        )
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Joomla" and f.raw["version"] == "4.3.1"
+
+    def test_drupal_detected_via_header_and_changelog(self):
+        from scanner.web.cms_detect import run
+
+        eng = self._eng(
+            home_html='<html><body>Drupal.settings = {}</body></html>',
+            home_headers={"x-generator": "Drupal 9 (https://drupal.org)", "x-drupal-cache": "HIT"},
+        )
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Drupal" and f.raw["version"] == "9"
+        assert "header:x-drupal-cache" in f.raw["signals"]
+
+    def test_drupal_version_from_changelog(self):
+        from scanner.web.cms_detect import run
+
+        eng = self._eng(
+            home_html='<html><body>/sites/default/files</body></html>',
+            paths={"/CHANGELOG.txt": (200, "Drupal 7.95, 2023-06-07")},
+        )
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Drupal" and f.raw["version"] == "7.95"
+
+    def test_magento_detected_with_version(self):
+        from scanner.web.cms_detect import run
+
+        eng = self._eng(
+            home_html='<html><body>Mage.Cookies()</body></html>', paths={"/magento_version": (200, "2.4.6")}
+        )
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Magento" and f.raw["version"] == "2.4.6"
+
+    def test_shopify_hosted_platform(self):
+        from scanner.web.cms_detect import run
+
+        eng = self._eng(
+            home_html='<html><body>cdn.shopify.com/s/files</body></html>',
+            home_headers={"x-shopify-stage": "production"},
+        )
+        f = run(eng)[0]
+        assert f.raw["cms"] == "Shopify" and "hosted platform" in f.recommendation
+
+    def test_wix_hosted_platform(self):
+        from scanner.web.cms_detect import run
+
+        eng = self._eng(
+            home_html='<html><body>static.wixstatic.com/x</body></html>', home_headers={"x-wix-request-id": "abc"}
+        )
+        assert run(eng)[0].raw["cms"] == "Wix"
+
+    def test_squarespace_via_generator(self):
+        from scanner.web.cms_detect import run
+
+        html = '<html><head><meta name="generator" content="Squarespace"></head></html>'
+        assert run(self._eng(home_html=html))[0].raw["cms"] == "Squarespace"
+
+    def test_ghost_with_version(self):
+        from scanner.web.cms_detect import run
+
+        html = '<html><head><meta name="generator" content="Ghost 5.75"></head><body>/ghost/api/content</body></html>'
+        f = run(self._eng(home_html=html))[0]
+        assert f.raw["cms"] == "Ghost" and f.raw["version"] == "5.75"
+
+    def test_typo3_with_version(self):
+        from scanner.web.cms_detect import run
+
+        html = (
+            '<html><head><meta name="generator" content="TYPO3 11.5 CMS"></head><body>/typo3temp/assets</body></html>'
+        )
+        f = run(self._eng(home_html=html))[0]
+        assert f.raw["cms"] == "TYPO3" and f.raw["version"] == "11.5"
+
+    def test_prestashop_via_powered_by(self):
+        from scanner.web.cms_detect import run
+
+        eng = self._eng(
+            home_html='<html><body>/modules/ps_banner</body></html>', home_headers={"x-powered-by": "PrestaShop 1.7.8"}
+        )
+        f = run(eng)[0]
+        assert f.raw["cms"] == "PrestaShop" and f.raw["version"] == "1.7.8"
+
+    def test_detector_exception_is_skipped(self, monkeypatch):
+        from scanner.web import cms_detect
+
+        # Force the WordPress detector to raise; run() must swallow it and continue.
+        monkeypatch.setitem(
+            cms_detect._DETECTORS, "WordPress", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+        )
+        eng = self._eng(home_html='<html><head><meta name="generator" content="Ghost"></head></html>')
+        assert cms_detect.run(eng)[0].raw["cms"] == "Ghost"
+
+    def test_cve_lookup_failure_is_swallowed(self, monkeypatch):
+        from scanner.vulns import cve_mapping
+        from scanner.web import cms_detect
+
+        monkeypatch.setattr(cve_mapping, "lookup", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("cve down")))
+        html = '<html><head><meta name="generator" content="Ghost 5.1"></head></html>'
+        f = cms_detect.run(self._eng(home_html=html))
+        assert f and f[0].raw["cms"] == "Ghost"
+
+
+class TestDnsCheckTaxonomy:
+    """dns_check findings used to carry no CWE/OWASP tag. The module now has a taxonomy default
+    (email spoofing, CWE-290) with per-finding overrides for differently-natured findings (AXFR =
+    information disclosure, CWE-200)."""
+
+    def test_email_spoofing_finding_gets_default_cwe(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        # Missing SPF → an email-spoofing weakness → the module default CWE-290/A05.
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: [])
+        f = dns_check._check_spf("example.com")
+        assert f.cwe == "CWE-290"
+        assert f.owasp == "A05:2021 Security Misconfiguration"
+        assert f.mitre == ["T1590"]
+
+    def test_dmarc_finding_also_tagged(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: ["v=DMARC1; p=none"])
+        f = dns_check._check_dmarc("example.com")
+        assert f.cwe == "CWE-290" and f.owasp == "A05:2021 Security Misconfiguration"
+
+    def test_axfr_finding_overrides_to_info_disclosure(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        class _Name:
+            def __init__(self, t):
+                self._t = t
+
+            def to_text(self):
+                return self._t
+
+        class _Zone:
+            nodes = {_Name("@"): 1, _Name("internal-admin"): 1}
+
+        monkeypatch.setattr(dns_check, "_nameservers", lambda d: ["ns1.example.com"])
+        monkeypatch.setattr(dns_check.dns.resolver, "resolve", lambda *a, **k: ["10.0.0.1"])
+        monkeypatch.setattr(dns_check.dns.query, "xfr", lambda *a, **k: iter([]))
+        monkeypatch.setattr(dns_check.dns.zone, "from_xfr", lambda xfr: _Zone())
+        f = dns_check._check_zone_transfer("example.com")
+        # AXFR is information disclosure, NOT a spoofing weakness → CWE-200 override.
+        assert f.cwe == "CWE-200"
+        assert f.mitre == ["T1590.002"]
+        assert f.owasp == "A05:2021 Security Misconfiguration"

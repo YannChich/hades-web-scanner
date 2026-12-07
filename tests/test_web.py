@@ -1,0 +1,2612 @@
+"""test_web — WebScan unit tests.
+
+Part of the split of the former monolithic tests/test_modules.py.
+"""
+
+from __future__ import annotations
+
+import json  # noqa: F401
+import os  # noqa: F401
+import sys  # noqa: F401
+from datetime import datetime, timedelta, timezone  # noqa: F401
+from unittest.mock import MagicMock  # noqa: F401
+from urllib.parse import parse_qs, urlparse  # noqa: F401
+
+import httpx  # noqa: F401
+import pytest  # noqa: F401
+from _support import (  # noqa: F401
+    _GOBUSTER_OUT,
+    _MOCK_EPSS,
+    _MOCK_KEV,
+    _MOCK_NVD,
+    _NMAP_XML,
+    _NS,
+    _REAL_AWS_META,
+    _REFLECTED_PAGE,
+    MockTransport,
+    _All404,
+    _att,
+    _BoomTransport,
+    _CacheTransport,
+    _cipher,
+    _ciphers,
+    _CountingTransport,
+    _FakeContext,
+    _FakeCrawlEngine,
+    _FakeF,
+    _FakeField,
+    _FakePage,
+    _FakePageEval,
+    _FreshTransport,
+    _functools,
+    _HPPReflect,
+    _html,
+    _inj_engine,
+    _make_finding,
+    _make_jwt,
+    _re_domxss,
+    _RecordTransport,
+    _resp,
+    _rsa_jwks_and_token,
+    main_login_flags_registered,
+)
+
+from scanner.engine import Finding, ScanEngine, Severity  # noqa: F401
+from scanner.output.scorer import calculate_score  # noqa: F401
+
+
+class TestHeadersCheck:
+    def test_missing_csp_is_medium(self, engine_factory, base_url):
+        """Missing CSP is a hardening gap (defence-in-depth), not a Critical — it is Medium."""
+        from scanner.web.headers_check import run
+
+        # Provide all headers EXCEPT CSP
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "strict-transport-security": "max-age=31536000",
+                        "x-frame-options": "DENY",
+                        "x-content-type-options": "nosniff",
+                        "referrer-policy": "strict-origin-when-cross-origin",
+                        "permissions-policy": "camera=()",
+                    },
+                ),
+            }
+        )
+
+        findings = run(eng)
+
+        assert not [f for f in findings if f.severity == Severity.CRITICAL]
+        csp = [f for f in findings if "content-security-policy" in f.title.lower() and "missing" in f.title.lower()]
+        assert csp and csp[0].severity == Severity.MEDIUM
+
+    def test_csp_unsafe_inline_is_medium(self, engine_factory, base_url):
+        """CSP with 'unsafe-inline' must produce a Medium weakness finding."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'",
+                        "strict-transport-security": "max-age=31536000",
+                        "x-frame-options": "DENY",
+                        "x-content-type-options": "nosniff",
+                        "referrer-policy": "strict-origin-when-cross-origin",
+                        "permissions-policy": "camera=()",
+                    },
+                ),
+            }
+        )
+
+        findings = run(eng)
+
+        medium = [f for f in findings if f.severity == Severity.MEDIUM]
+        assert any("unsafe-inline" in f.title.lower() for f in medium), (
+            "Expected a Medium finding for 'unsafe-inline' in CSP"
+        )
+
+    def test_all_headers_present_no_critical(self, engine_factory, base_url):
+        """A fully-configured response should produce no Critical or High findings."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'",
+                        "strict-transport-security": "max-age=31536000; includeSubDomains",
+                        "x-frame-options": "DENY",
+                        "x-content-type-options": "nosniff",
+                        "referrer-policy": "strict-origin-when-cross-origin",
+                        "permissions-policy": "camera=()",
+                    },
+                ),
+            }
+        )
+
+        findings = run(eng)
+
+        severe = [f for f in findings if f.severity in (Severity.CRITICAL, Severity.HIGH)]
+        assert not severe, f"Unexpected severe findings: {[f.title for f in severe]}"
+
+    def test_csp_missing_directives_flagged(self, engine_factory, base_url):
+        """A minimal CSP still flags missing object-src / base-uri / frame-ancestors."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'",
+                    },
+                ),
+            }
+        )
+        titles = " ".join(f.title.lower() for f in run(eng))
+        assert "object-src" in titles and "base-uri" in titles and "frame-ancestors" in titles
+
+    def test_csp_jsonp_allowlist_is_bypassable(self):
+        """A strict-looking CSP that allowlists a JSONP/AngularJS host is flagged bypassable."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+            "script-src 'self' https://ajax.googleapis.com/ajax/libs/angularjs/1.6.0/angular.min.js"
+        )
+        titles = " ".join(f.title.lower() for f in _check_csp(csp))
+        assert "jsonp" in titles or "angularjs-capable" in titles, (
+            "Expected a bypassable-allowlist finding for an AngularJS CDN in script-src"
+        )
+
+    def test_csp_wildcard_cdn_subdomain_is_bypassable(self):
+        """A *.googleapis.com wildcard covers the bypassable ajax.googleapis.com host → flagged."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = "default-src 'self'; script-src 'self' *.googleapis.com"
+        assert any("allowlists a jsonp" in f.title.lower() for f in _check_csp(csp))
+
+    def test_csp_strict_dynamic_suppresses_allowlist_bypass(self):
+        """'strict-dynamic' makes browsers ignore the host allowlist → no bypass finding."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = (
+            "script-src 'nonce-abc' 'strict-dynamic' https://cdnjs.cloudflare.com; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        )
+        assert not any("jsonp" in f.title.lower() for f in _check_csp(csp))
+
+    def test_csp_trusted_cdn_not_bypassable(self):
+        """A self-hosted allowlist with no JSONP/Angular host must not raise the bypass finding."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+            "script-src 'self' https://assets.example.com"
+        )
+        assert not any("jsonp" in f.title.lower() for f in _check_csp(csp))
+
+    def test_csp_host_of_normalisation(self):
+        """_csp_host_of strips scheme/path/port/wildcard and rejects keywords/scheme sources."""
+        from scanner.web.headers_check import _csp_host_of
+
+        assert _csp_host_of("https://ajax.googleapis.com/x/y") == "ajax.googleapis.com"
+        assert _csp_host_of("*.googleapis.com") == "googleapis.com"
+        assert _csp_host_of("cdn.jsdelivr.net:443") == "cdn.jsdelivr.net"
+        assert _csp_host_of("'self'") is None
+        assert _csp_host_of("https:") is None
+        assert _csp_host_of("data:") is None
+        assert _csp_host_of("*") is None
+
+    def test_hsts_missing_includesubdomains_and_preload(self, engine_factory, base_url):
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'; object-src 'none'; "
+                        "base-uri 'none'; frame-ancestors 'none'",
+                        "strict-transport-security": "max-age=31536000",
+                    },
+                ),
+            }
+        )
+        titles = " ".join(f.title.lower() for f in run(eng))
+        assert "includesubdomains" in titles and "preload" in titles
+
+    def test_csp_report_only_is_not_enforced(self, engine_factory, base_url):
+        """A Report-Only CSP is not enforced → Medium, and must not also be reported as 'Missing'."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy-report-only": "default-src 'self'",
+                        "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
+                        "x-frame-options": "DENY",
+                        "x-content-type-options": "nosniff",
+                    },
+                ),
+            }
+        )
+        findings = run(eng)
+        ro = [f for f in findings if "report-only" in f.title.lower()]
+        assert ro and ro[0].severity == Severity.MEDIUM
+        assert not any("content-security-policy: missing" in f.title.lower() for f in findings)
+
+    def test_csp_scheme_wide_script_src_is_flagged(self, engine_factory, base_url):
+        """script-src with a scheme-wide source (https:) is a Medium CSP weakness."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'; script-src https:",
+                    },
+                ),
+            }
+        )
+        titles = " ".join(f.title.lower() for f in run(eng))
+        assert "scheme-wide" in titles
+
+    def test_csp_missing_form_action_flagged(self, engine_factory, base_url):
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'; object-src 'none'; "
+                        "base-uri 'none'; frame-ancestors 'none'",
+                    },
+                ),
+            }
+        )
+        titles = " ".join(f.title.lower() for f in run(eng))
+        assert "form-action" in titles
+
+    def test_server_version_disclosure_is_low(self, engine_factory, base_url):
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'",
+                        "server": "nginx/1.18.0",
+                        "x-powered-by": "PHP/8.1.2",
+                    },
+                ),
+            }
+        )
+        findings = run(eng)
+        disclosure = [f for f in findings if "disclosure" in f.title.lower()]
+        assert any("server" in f.raw.get("header", "") for f in disclosure)
+        assert any(f.raw.get("header") == "x-powered-by" for f in disclosure)
+        assert all(f.severity == Severity.LOW for f in disclosure)
+
+    def test_xfo_covered_by_csp_frame_ancestors(self, engine_factory, base_url):
+        """Missing X-Frame-Options is only Info when CSP frame-ancestors is set."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+                    },
+                ),
+            }
+        )
+        xfo = [f for f in run(eng) if f.raw.get("header") == "x-frame-options"]
+        assert xfo and all(f.severity == Severity.INFO for f in xfo)
+
+
+class TestSslCheck:
+    def _make_cert(self, days_until_expiry: int) -> MagicMock:
+        now = datetime.now(timezone.utc)
+        cert = MagicMock()
+        cert.not_valid_before_utc = now - timedelta(days=365)
+        cert.not_valid_after_utc = now + timedelta(days=days_until_expiry)
+        return cert
+
+    def test_expired_cert_is_critical(self):
+        """A certificate expired 10 days ago must produce a Critical finding."""
+        from scanner.recon.ssl_check import _check_expiry
+
+        cert = self._make_cert(days_until_expiry=-10)
+        findings = _check_expiry(cert, "example.com")
+
+        assert any(f.severity == Severity.CRITICAL for f in findings), (
+            "Expected Critical finding for expired certificate"
+        )
+
+    def test_expiring_in_3_days_is_high(self):
+        """A certificate expiring in 3 days must produce a High finding."""
+        from scanner.recon.ssl_check import _check_expiry
+
+        cert = self._make_cert(days_until_expiry=3)
+        findings = _check_expiry(cert, "example.com")
+
+        assert any(f.severity == Severity.HIGH for f in findings), (
+            "Expected High finding for certificate expiring in < 7 days"
+        )
+
+    def test_expiring_in_20_days_is_medium(self):
+        """A certificate expiring in 20 days must produce a Medium finding."""
+        from scanner.recon.ssl_check import _check_expiry
+
+        cert = self._make_cert(days_until_expiry=20)
+        findings = _check_expiry(cert, "example.com")
+
+        assert any(f.severity == Severity.MEDIUM for f in findings), (
+            "Expected Medium finding for certificate expiring in < 30 days"
+        )
+
+    def test_valid_cert_only_info(self):
+        """A certificate with 180 days remaining must produce only Info findings."""
+        from scanner.recon.ssl_check import _check_expiry
+
+        cert = self._make_cert(days_until_expiry=180)
+        findings = _check_expiry(cert, "example.com")
+
+        non_info = [f for f in findings if f.severity != Severity.INFO]
+        assert not non_info, f"Unexpected non-Info findings: {[f.title for f in non_info]}"
+
+    def test_plain_http_is_high(self, engine_factory):
+        """An http:// target must produce a High finding (no TLS)."""
+        from scanner.recon.ssl_check import run
+
+        eng = ScanEngine("http://example.com", rate_delay=0)
+        findings = run(eng)
+
+        assert any(f.severity == Severity.HIGH for f in findings)
+        assert any("plain http" in f.title.lower() or "no tls" in f.title.lower() for f in findings)
+
+    @staticmethod
+    def _self_signed(key, sig_hash):
+        from datetime import datetime, timedelta, timezone
+
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+
+        now = datetime.now(timezone.utc)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "example.com")])
+        return (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(1)
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=90))
+            .sign(key, sig_hash)
+        )
+
+    def test_weak_sha1_signature_flagged(self):
+        # OpenSSL refuses to *sign* with SHA-1, so model a received SHA-1 cert with a mock.
+        from scanner.recon.ssl_check import _check_signature_algorithm
+
+        cert = MagicMock()
+        cert.signature_hash_algorithm.name = "sha1"
+        f = _check_signature_algorithm(cert)
+        assert f and f.severity == Severity.MEDIUM and "SHA1" in f.title
+
+    def test_strong_sha256_signature_not_flagged(self):
+        from scanner.recon.ssl_check import _check_signature_algorithm
+
+        cert = MagicMock()
+        cert.signature_hash_algorithm.name = "sha256"
+        assert _check_signature_algorithm(cert) is None
+
+    def test_weak_1024_bit_rsa_key_flagged(self):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        from scanner.recon.ssl_check import _check_key_strength
+
+        cert = self._self_signed(rsa.generate_private_key(public_exponent=65537, key_size=1024), hashes.SHA256())
+        f = _check_key_strength(cert)
+        assert f and f.severity == Severity.HIGH and f.raw["key_size"] == 1024
+
+    def test_strong_2048_bit_rsa_key_not_flagged(self):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        from scanner.recon.ssl_check import _check_key_strength
+
+        cert = self._self_signed(rsa.generate_private_key(public_exponent=65537, key_size=2048), hashes.SHA256())
+        assert _check_key_strength(cert) is None
+
+
+class TestGraphqlDetect:
+    def _eng(self, base_url, transport):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult())
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    @staticmethod
+    def _query_of(req) -> str:
+        import json as _j
+
+        try:
+            return _j.loads(req.content.decode()).get("query", "")
+        except Exception:
+            return ""
+
+    def test_endpoint_and_introspection_detected(self, base_url):
+        from scanner.web.graphql_detect import run
+
+        schema = {
+            "data": {
+                "__schema": {
+                    "queryType": {"name": "Query"},
+                    "types": [{"name": "User", "kind": "OBJECT"}, {"name": "Query", "kind": "OBJECT"}],
+                }
+            }
+        }
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                q = TestGraphqlDetect._query_of(req)
+                if "__schema" in q:
+                    return httpx.Response(200, json=schema)
+                if "__typenamee" in q:
+                    return httpx.Response(200, json={"errors": [{"message": "Cannot query field"}]})
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        assert any(f.severity == Severity.INFO and "Endpoint Found" in f.title for f in findings)
+        med = [f for f in findings if f.severity == Severity.MEDIUM]
+        assert med and "Introspection Enabled" in med[0].title and med[0].raw["verified"] is True
+
+    def test_introspection_disabled_only_reports_endpoint(self, base_url):
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                q = TestGraphqlDetect._query_of(req)
+                if "__schema" in q:
+                    return httpx.Response(200, json={"errors": [{"message": "introspection is disabled"}]})
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        assert any("Endpoint Found" in f.title for f in findings)
+        assert not any(f.severity == Severity.MEDIUM for f in findings)
+
+    def test_field_suggestions_flagged_low(self, base_url):
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                q = TestGraphqlDetect._query_of(req)
+                if "__typenamee" in q:
+                    return httpx.Response(200, json={"errors": [{"message": "Did you mean \"__typename\"?"}]})
+                if "__schema" in q:
+                    return httpx.Response(200, json={"errors": [{"message": "disabled"}]})
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        assert any(f.severity == Severity.LOW and "Field Suggestions" in f.title for f in findings)
+
+    def test_no_graphql_endpoint_returns_info(self, base_url):
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404, text="<html>nope</html>")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert "No Endpoint" in findings[0].title
+
+
+class TestCookieAnalysis:
+    @staticmethod
+    def _run(set_cookies, scheme="https"):
+        import scanner.web.cookie_analysis as ca
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                headers = [("content-type", "text/html")] + [("set-cookie", c) for c in set_cookies]
+                return httpx.Response(200, text="<html></html>", headers=headers)
+
+        eng = ScanEngine(f"{scheme}://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        return ca.run(eng)
+
+    def test_session_cookie_missing_secure_is_high(self):
+        f = [x for x in self._run(["sessionid=abc; Path=/"]) if x.raw.get("issue") == "missing_secure"]
+        assert f and f[0].severity == Severity.HIGH
+
+    def test_tracking_cookie_missing_secure_is_low(self):
+        f = [x for x in self._run(["_ga=GA1.2.3; Path=/"]) if x.raw.get("issue") == "missing_secure"]
+        assert f and f[0].severity == Severity.LOW  # non-session cookie -> not High
+
+    def test_missing_samesite_calibrated_by_session(self):
+        out = self._run(["sessionid=abc; Secure", "_ga=GA1; Secure"])
+        sev = {x.raw["cookie"]: x.severity for x in out if x.raw.get("issue") == "missing_samesite"}
+        assert sev.get("sessionid") == Severity.MEDIUM and sev.get("_ga") == Severity.LOW
+
+    def test_host_prefix_violation_flagged(self):
+        """A __Host- cookie with a Domain / non-root Path is silently rejected by the browser."""
+        out = self._run(["__Host-sid=abc; Secure; Path=/accounts; Domain=t.test"])
+        f = [x for x in out if x.raw.get("issue") == "host_prefix_violated"]
+        assert f and f[0].severity == Severity.MEDIUM
+        assert "Path is not '/'" in f[0].raw["problems"]
+        assert "Domain attribute present (must be absent)" in f[0].raw["problems"]
+
+    def test_host_prefix_compliant_not_flagged(self):
+        out = self._run(["__Host-sid=abc; Secure; Path=/"])
+        assert not [x for x in out if x.raw.get("issue") == "host_prefix_violated"]
+
+    def test_secure_prefix_without_secure_flagged(self):
+        out = self._run(["__Secure-sid=abc; Path=/"])
+        f = [x for x in out if x.raw.get("issue") == "secure_prefix_violated"]
+        assert f and f[0].severity == Severity.MEDIUM
+
+
+class TestClickjacking:
+    def test_framable_login_page_is_high(self, engine_factory, base_url):
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(200, text="<html><form><input type=password></form></html>"),
+            }
+        )
+        findings = run(eng)
+        assert findings[0].severity == Severity.HIGH and "framable" in findings[0].title.lower()
+
+    def test_xfo_deny_is_protected(self, engine_factory, base_url):
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(200, text="<html></html>", headers={"x-frame-options": "DENY"}),
+            }
+        )
+        findings = run(eng)
+        assert findings[0].severity == Severity.INFO and findings[0].raw["protected"] is True
+
+    def test_csp_frame_ancestors_none_is_protected(self, engine_factory, base_url):
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200, text="<html></html>", headers={"content-security-policy": "frame-ancestors 'none'"}
+                ),
+            }
+        )
+        assert run(eng)[0].raw["protected"] is True
+
+    def test_framable_finding_carries_evidence(self, engine_factory, base_url):
+        """A framable verdict must ship a non-empty evidence proof block."""
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(200, text="<html><form><input type=password></form></html>"),
+            }
+        )
+        assert run(eng)[0].raw.get("evidence")
+
+    def test_scheme_wide_frame_ancestors_is_not_protected(self, engine_factory, base_url):
+        """frame-ancestors with a scheme-wide source (https:) lets any HTTPS origin frame → framable."""
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html><form><input type=password></form></html>",
+                    headers={"content-security-policy": "frame-ancestors https:"},
+                ),
+            }
+        )
+        findings = run(eng)
+        assert findings[0].raw["protected"] is False and findings[0].severity == Severity.HIGH
+
+    def test_concrete_frame_ancestors_allowlist_is_protected(self, engine_factory, base_url):
+        """A concrete host allowlist (no wildcard/scheme) genuinely protects."""
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={"content-security-policy": "frame-ancestors 'self' https://trusted.example"},
+                ),
+            }
+        )
+        assert run(eng)[0].raw["protected"] is True
+
+    def test_wildcard_subdomain_frame_ancestors_not_protected(self, engine_factory, base_url):
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200, text="<html></html>", headers={"content-security-policy": "frame-ancestors *.example.com"}
+                ),
+            }
+        )
+        assert run(eng)[0].raw["protected"] is False
+
+
+class TestBlacklistCheck:
+    def test_listed_ip_is_flagged(self, base_url, monkeypatch):
+        from scanner.web import blacklist_check
+
+        monkeypatch.setattr(blacklist_check, "_resolve", lambda h: "203.0.113.7")
+        # Listed on two IP DNSBLs, clean elsewhere.
+        monkeypatch.setattr(
+            blacklist_check, "_is_listed", lambda q: q.startswith("7.113.0.203.") and "spamhaus" in q or "spamcop" in q
+        )
+
+        findings = blacklist_check.run(ScanEngine(base_url, rate_delay=0))
+        assert findings[0].severity in (Severity.MEDIUM, Severity.HIGH)
+        assert "blocklist" in findings[0].title.lower()
+
+    def test_clean_ip_is_info(self, base_url, monkeypatch):
+        from scanner.web import blacklist_check
+
+        monkeypatch.setattr(blacklist_check, "_resolve", lambda h: "203.0.113.7")
+        monkeypatch.setattr(blacklist_check, "_is_listed", lambda q: False)
+
+        findings = blacklist_check.run(ScanEngine(base_url, rate_delay=0))
+        assert len(findings) == 1 and "clean" in findings[0].title.lower()
+
+    def test_dnsbl_error_codes_are_not_listings(self, monkeypatch):
+        import socket
+
+        from scanner.web import blacklist_check
+
+        answers = {
+            "a.bl": "127.0.0.2",  # genuine listing
+            "b.bl": "127.255.255.254",  # Spamhaus "public resolver" error code
+            "c.bl": "127.255.255.252",  # config-error code
+            "d.bl": "9.9.9.9",
+        }  # not a 127.x answer
+
+        def fake_resolve(query: str) -> str:
+            if query in answers:
+                return answers[query]
+            raise OSError("NXDOMAIN")
+
+        monkeypatch.setattr(socket, "gethostbyname", fake_resolve)
+
+        assert blacklist_check._is_listed("a.bl") is True
+        assert blacklist_check._is_listed("b.bl") is False  # error code, not a real listing
+        assert blacklist_check._is_listed("c.bl") is False
+        assert blacklist_check._is_listed("d.bl") is False
+        assert blacklist_check._is_listed("missing.bl") is False
+
+
+class TestCorsCheck:
+    @staticmethod
+    def _run(base_url: str, acao_mode: str, creds: bool):
+        import scanner.web.cors_check as cors
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                origin = request.headers.get("Origin", "")
+                headers = {"content-type": "text/html"}
+                if acao_mode == "reflect":
+                    headers["access-control-allow-origin"] = origin
+                elif acao_mode == "wildcard":
+                    headers["access-control-allow-origin"] = "*"
+                if creds:
+                    headers["access-control-allow-credentials"] = "true"
+                return httpx.Response(200, text="<html></html>", headers=headers)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        return cors.run(eng)
+
+    def test_wildcard_no_creds_is_low(self, base_url):
+        f = [x for x in self._run(base_url, "wildcard", False) if "Wildcard Origin (" in x.title]
+        assert f and f[0].severity == Severity.LOW  # public CDN/API config — not HIGH
+
+    def test_wildcard_with_creds_is_critical(self, base_url):
+        assert any(x.severity == Severity.CRITICAL for x in self._run(base_url, "wildcard", True))
+
+    def test_reflected_no_creds_is_medium(self, base_url):
+        f = [x for x in self._run(base_url, "reflect", False) if "No Credentials" in x.title]
+        assert f and f[0].severity == Severity.MEDIUM  # readable but unauthenticated → not HIGH
+
+    def test_reflected_with_creds_is_critical(self, base_url):
+        assert any(x.severity == Severity.CRITICAL for x in self._run(base_url, "reflect", True))
+
+    def test_prefix_match_allowlist_bypass_detected(self, base_url):
+        """A naive `origin.startswith('https://'+host)` allowlist is bypassed by host.evil.example."""
+        from urllib.parse import urlparse
+
+        import scanner.web.cors_check as cors
+
+        host = urlparse(base_url).netloc
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                origin = request.headers.get("Origin", "")
+                headers = {"content-type": "text/html"}
+                if origin.startswith(f"https://{host}"):  # vulnerable prefix check
+                    headers["access-control-allow-origin"] = origin
+                    headers["access-control-allow-credentials"] = "true"
+                return httpx.Response(200, text="<html></html>", headers=headers)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        out = cors.run(eng)
+        crit = [x for x in out if x.severity == Severity.CRITICAL]
+        assert crit and crit[0].raw["probe_origin"].endswith(".evil.example")
+
+
+class TestHephaestusTls:
+    def test_profile_registered_and_menu(self):
+        from config import PROFILE_MODULES
+
+        assert PROFILE_MODULES["tls_scan"] == ["scanner.tls.hephaestus_tls"]
+
+    def test_host_port_parsing(self):
+        from scanner.tls.hephaestus_tls import _host_port
+
+        assert _host_port("https://example.com") == ("example.com", 443)
+        assert _host_port("https://example.com:8443/x") == ("example.com", 8443)
+        assert _host_port("example.com") == ("example.com", 443)
+
+    def test_protocol_severity_mapping(self):
+        from scanner.tls.hephaestus_tls import _analyze_protocols
+
+        sr = _NS(
+            ssl_3_0_cipher_suites=_ciphers(["DES-CBC3-SHA"]),
+            tls_1_0_cipher_suites=_ciphers(["AES128-SHA"]),
+            tls_1_2_cipher_suites=_ciphers([("ECDHE-RSA-AES128-GCM-SHA256", False, 128, object())]),
+        )
+        findings, supported = _analyze_protocols(sr, "t.test", 443)
+        sev = {f.title: f.severity for f in findings}
+        assert sev.get("SSL 3.0 Enabled") == Severity.HIGH
+        assert sev.get("TLS 1.0 Enabled") == Severity.MEDIUM
+        assert sev.get("TLS 1.3 Not Supported") == Severity.LOW  # 1.2 present, 1.3 absent
+        assert "SSL 3.0" in supported and "TLS 1.2" in supported
+
+    def test_weak_and_anonymous_ciphers(self):
+        from scanner.tls.hephaestus_tls import _analyze_ciphers
+
+        sr = _NS(
+            tls_1_2_cipher_suites=_ciphers(
+                [
+                    ("RC4-MD5", False, 128, None),  # weak
+                    ("ADH-AES128-SHA", True, 128, object()),  # anonymous
+                    ("ECDHE-RSA-AES256-GCM-SHA384", False, 256, object()),
+                ]
+            )
+        )
+        titles = {f.title: f.severity for f in _analyze_ciphers(sr, "t.test", 443)}
+        assert titles.get("Anonymous/NULL Cipher Suites Accepted") == Severity.HIGH
+        assert titles.get("Weak Cipher Suites Accepted") == Severity.MEDIUM
+
+    def test_no_forward_secrecy(self):
+        from scanner.tls.hephaestus_tls import _analyze_ciphers
+
+        sr = _NS(tls_1_2_cipher_suites=_ciphers([("AES256-SHA", False, 256, None)]))  # static RSA only
+        titles = [f.title for f in _analyze_ciphers(sr, "t.test", 443)]
+        assert "No Forward Secrecy" in titles
+
+    def test_forward_secrecy_present_not_flagged(self):
+        from scanner.tls.hephaestus_tls import _analyze_ciphers
+
+        sr = _NS(tls_1_2_cipher_suites=_ciphers([("ECDHE-RSA-AES128-GCM-SHA256", False, 128, object())]))
+        assert "No Forward Secrecy" not in [f.title for f in _analyze_ciphers(sr, "t.test", 443)]
+
+    def test_known_tls_vulnerabilities(self):
+        from scanner.tls.hephaestus_tls import _analyze_vulns
+
+        sr = _NS(
+            heartbleed=_att(_NS(is_vulnerable_to_heartbleed=True)),
+            openssl_ccs_injection=_att(_NS(is_vulnerable_to_ccs_injection=True)),
+            robot=_att(_NS(robot_result=_NS(name="VULNERABLE_STRONG_ORACLE"))),
+            tls_compression=_att(_NS(supports_compression=True)),
+            session_renegotiation=_att(_NS(supports_secure_renegotiation=False)),
+        )
+        sev = {f.title.split(" (")[0]: f.severity for f in _analyze_vulns(sr, "t.test", 443)}
+        assert sev.get("Heartbleed") == Severity.CRITICAL
+        assert sev.get("OpenSSL CCS Injection") == Severity.HIGH
+        assert sev.get("ROBOT Attack Exposure") == Severity.HIGH
+        assert sev.get("TLS Compression Enabled") == Severity.MEDIUM
+        assert sev.get("Insecure Renegotiation Supported") == Severity.MEDIUM
+
+    def test_certificate_findings(self):
+        from scanner.tls.hephaestus_tls import _cert_findings
+
+        # expired (also fails chain validation) + hostname mismatch — must NOT double-report untrusted
+        exp = {
+            "days_left": -5,
+            "expiry": "2020-01-01",
+            "subject": "CN=old",
+            "hostname_match": False,
+            "self_signed": False,
+            "trusted": False,
+            "weak_sig": False,
+        }
+        sev = {f.title: f.severity for f in _cert_findings(exp, "t.test", 443)}
+        assert sev.get("Certificate Expired") == Severity.HIGH
+        assert sev.get("Certificate Hostname Mismatch") == Severity.HIGH
+        assert "Untrusted Certificate Chain" not in sev  # expiry already explains the untrust
+        # genuinely untrusted (unknown CA) but valid dates and not self-signed -> still reported
+        unk = {
+            "days_left": 200,
+            "expiry": "x",
+            "subject": "CN=ok",
+            "hostname_match": True,
+            "self_signed": False,
+            "trusted": False,
+            "weak_sig": False,
+        }
+        assert any(f.title == "Untrusted Certificate Chain" for f in _cert_findings(unk, "t.test", 443))
+        # self-signed
+        ss = {
+            "days_left": 200,
+            "expiry": "x",
+            "subject": "CN=self",
+            "hostname_match": True,
+            "self_signed": True,
+            "trusted": False,
+            "weak_sig": False,
+        }
+        assert any(
+            f.title == "Self-Signed / Untrusted Certificate" and f.severity == Severity.HIGH
+            for f in _cert_findings(ss, "t.test", 443)
+        )
+        # weak signature -> MEDIUM
+        ws = {
+            "days_left": 200,
+            "expiry": "x",
+            "subject": "CN=ok",
+            "hostname_match": True,
+            "self_signed": False,
+            "trusted": True,
+            "weak_sig": True,
+            "sig": "sha1",
+        }
+        assert any(
+            f.title == "Weakly Signed Certificate" and f.severity == Severity.MEDIUM
+            for f in _cert_findings(ws, "t.test", 443)
+        )
+        # all good -> INFO valid chain
+        ok = {
+            "days_left": 200,
+            "expiry": "x",
+            "subject": "CN=ok",
+            "hostname_match": True,
+            "self_signed": False,
+            "trusted": True,
+            "weak_sig": False,
+        }
+        valid = _cert_findings(ok, "t.test", 443)
+        assert valid and valid[0].severity == Severity.INFO
+
+    def test_finding_carries_offensive_schema(self):
+        from scanner.tls.hephaestus_tls import _analyze_vulns
+
+        f = _analyze_vulns(_NS(heartbleed=_att(_NS(is_vulnerable_to_heartbleed=True))), "t.test", 443)[0]
+        assert f.module == "hephaestus_tls" and f.cwe and f.owasp.startswith("A02:2021")
+        assert f.raw["offensive_impact"] and f.raw["evidence"] and f.raw["references"]
+        assert f.raw["affected_component"] == "TLS/SSL endpoint (t.test:443)"
+        assert "T1557" in f.mitre
+
+    def test_run_graceful_when_host_unresolvable(self):
+        from scanner.tls import hephaestus_tls
+
+        eng = _NS(url="https://nonexistent.invalid.host.local")
+        fs = hephaestus_tls.run(eng)
+        assert len(fs) == 1 and fs[0].severity == Severity.INFO and "Skipped" in fs[0].title
+
+
+class TestHostHeader:
+    def _eng(self, base_url, transport):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult())
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_host_reflected_in_body_low(self, base_url):
+        """The injected Host sentinel echoed into the body → LOW cache-poisoning indicator."""
+        from scanner.web.host_header import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                host = req.headers.get("host", "")
+                return httpx.Response(200, text=f"<link rel=canonical href=https://{host}/>")
+
+        findings = run(self._eng(base_url, _T()))
+        hits = [f for f in findings if f.raw.get("vector") == "Host"]
+        assert hits and hits[0].severity == Severity.LOW
+        assert hits[0].raw["reflected_in"] == "response body" and hits[0].raw["verified"] is True
+
+    def test_xforwarded_host_in_location_medium(self, base_url):
+        """X-Forwarded-Host steering a redirect Location → MEDIUM indicator."""
+        from scanner.web.host_header import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                xfh = req.headers.get("x-forwarded-host")
+                if xfh:
+                    return httpx.Response(302, headers={"location": f"https://{xfh}/reset"}, text="")
+                return httpx.Response(200, text="<html>plain</html>")  # Host-override req: no reflection
+
+        findings = run(self._eng(base_url, _T()))
+        hits = [f for f in findings if f.raw.get("vector") == "X-Forwarded-Host"]
+        assert hits and hits[0].severity == Severity.MEDIUM
+        assert hits[0].raw["reflected_in"] == "redirect Location"
+
+    def test_no_reflection_returns_info(self, base_url):
+        from scanner.web.host_header import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="<html>static, no host echo</html>")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert "No Reflection" in findings[0].title
+
+    def test_block_page_echo_not_flagged(self, base_url):
+        """A WAF 403 that echoes the sentinel must not be read as a reflection (anti-FP)."""
+        from scanner.web.host_header import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                host = req.headers.get("host", "")
+                return httpx.Response(403, text=f"Access denied for {host} — request blocked")
+
+        findings = run(self._eng(base_url, _T()))
+        assert all(f.severity == Severity.INFO for f in findings)
+
+
+class TestSecurityTxt:
+    def _eng(self, base_url, transport):
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    @staticmethod
+    def _future(days: int = 90) -> str:
+        return (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    @staticmethod
+    def _past(days: int = 30) -> str:
+        return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _serve(self, body: str, *, canonical: bool = True, legacy: bool = False):
+        parent = self
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                p = req.url.path
+                if p == "/.well-known/security.txt" and canonical:
+                    return httpx.Response(200, text=body, headers={"content-type": "text/plain"})
+                if p == "/security.txt" and legacy:
+                    return httpx.Response(200, text=body, headers={"content-type": "text/plain"})
+                return httpx.Response(404, text="not found")
+
+        return _T()
+
+    def test_absent_returns_info(self, base_url):
+        from scanner.web.security_txt import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert "No security.txt" in findings[0].title and findings[0].raw["present"] is False
+
+    def test_valid_canonical_file_info_only(self, base_url):
+        from scanner.web.security_txt import run
+
+        body = f"Contact: mailto:security@example.com\nExpires: {self._future()}\nPolicy: https://example.com/policy\n"
+        findings = run(self._eng(base_url, self._serve(body)))
+        assert findings[0].severity == Severity.INFO and "Found" in findings[0].title
+        assert findings[0].raw["canonical"] is True and findings[0].raw["contacts"]
+        # A well-formed, current file raises no LOW/MEDIUM posture findings.
+        assert all(f.severity == Severity.INFO for f in findings)
+
+    def test_expired_file_medium(self, base_url):
+        from scanner.web.security_txt import run
+
+        body = f"Contact: mailto:security@example.com\nExpires: {self._past()}\n"
+        findings = run(self._eng(base_url, self._serve(body)))
+        expired = [f for f in findings if "Expired" in f.title]
+        assert expired and expired[0].severity == Severity.MEDIUM and expired[0].raw["expired"] is True
+
+    def test_missing_contact_medium(self, base_url):
+        from scanner.web.security_txt import run
+
+        body = f"Expires: {self._future()}\nPolicy: https://example.com/policy\n"
+        findings = run(self._eng(base_url, self._serve(body)))
+        hit = [f for f in findings if "Missing Mandatory Contact" in f.title]
+        assert hit and hit[0].severity == Severity.MEDIUM
+
+    def test_missing_expires_low(self, base_url):
+        from scanner.web.security_txt import run
+
+        body = "Contact: mailto:security@example.com\n"
+        findings = run(self._eng(base_url, self._serve(body)))
+        hit = [f for f in findings if "Missing Mandatory Expires" in f.title]
+        assert hit and hit[0].severity == Severity.LOW
+
+    def test_expires_too_far_low(self, base_url):
+        from scanner.web.security_txt import run
+
+        body = f"Contact: mailto:security@example.com\nExpires: {self._future(800)}\n"
+        findings = run(self._eng(base_url, self._serve(body)))
+        hit = [f for f in findings if "Too Far" in f.title]
+        assert hit and hit[0].severity == Severity.LOW
+
+    def test_legacy_location_only_low(self, base_url):
+        from scanner.web.security_txt import run
+
+        body = f"Contact: mailto:security@example.com\nExpires: {self._future()}\n"
+        findings = run(self._eng(base_url, self._serve(body, canonical=False, legacy=True)))
+        assert findings[0].raw["canonical"] is False
+        hit = [f for f in findings if "Legacy Location" in f.title]
+        assert hit and hit[0].severity == Severity.LOW
+
+    def test_html_error_page_not_treated_as_file(self, base_url):
+        """A SPA that serves index.html (200) for unknown paths must not be read as a security.txt."""
+        from scanner.web.security_txt import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="<!DOCTYPE html><html><body>app</body></html>")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and findings[0].raw["present"] is False
+
+    def test_malformed_expires_low(self, base_url):
+        from scanner.web.security_txt import run
+
+        body = "Contact: mailto:security@example.com\nExpires: not-a-date\n"
+        findings = run(self._eng(base_url, self._serve(body)))
+        hit = [f for f in findings if "Malformed Expires" in f.title]
+        assert hit and hit[0].severity == Severity.LOW
+
+
+class TestWellKnown:
+    """`.well-known` posture breadth (scanner/web/wellknown.py): change-password / mta-sts / OIDC."""
+
+    def _eng(self, base_url, routes: dict):
+        """routes: path -> (status, text). Any unlisted path returns 404."""
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                st, txt = routes.get(req.url.path, (404, "not found"))
+                return httpx.Response(st, text=txt)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        return eng
+
+    def test_absent_everything_is_silent(self, base_url):
+        from scanner.web.wellknown import run
+
+        assert run(self._eng(base_url, {})) == []
+
+    def test_change_password_present_info(self, base_url):
+        from scanner.web.wellknown import run
+
+        fs = run(self._eng(base_url, {"/.well-known/change-password": (200, "ok")}))
+        assert len(fs) == 1 and fs[0].severity == Severity.INFO
+        assert "change-password" in fs[0].title.lower()
+
+    def test_mta_sts_enforce_is_info(self, base_url):
+        from scanner.web.wellknown import run
+
+        policy = "version: STSv1\nmode: enforce\nmx: mail.example.com\nmax_age: 604800"
+        fs = run(self._eng(base_url, {"/.well-known/mta-sts.txt": (200, policy)}))
+        assert len(fs) == 1 and fs[0].severity == Severity.INFO and fs[0].raw["mode"] == "enforce"
+
+    def test_mta_sts_testing_is_low(self, base_url):
+        from scanner.web.wellknown import run
+
+        policy = "version: STSv1\nmode: testing\nmx: mail.example.com\nmax_age: 604800"
+        fs = run(self._eng(base_url, {"/.well-known/mta-sts.txt": (200, policy)}))
+        assert len(fs) == 1 and fs[0].severity == Severity.LOW and "Not Enforcing" in fs[0].title
+
+    def test_mta_sts_html_error_page_ignored(self, base_url):
+        from scanner.web.wellknown import run
+
+        fs = run(self._eng(base_url, {"/.well-known/mta-sts.txt": (200, "<html><body>404</body></html>")}))
+        assert fs == []
+
+    def test_oidc_discovery_info(self, base_url):
+        from scanner.web.wellknown import run
+
+        doc = (
+            '{"issuer":"https://idp.example.com","authorization_endpoint":"https://idp.example.com/auth",'
+            '"id_token_signing_alg_values_supported":["RS256","ES256"]}'
+        )
+        fs = run(self._eng(base_url, {"/.well-known/openid-configuration": (200, doc)}))
+        assert len(fs) == 1 and fs[0].severity == Severity.INFO
+        assert fs[0].raw["issuer"] == "https://idp.example.com"
+        assert "authorization_endpoint" in fs[0].raw["endpoints"]
+
+    def test_oidc_alg_none_is_medium_verified(self, base_url):
+        from scanner.web.wellknown import run
+
+        doc = '{"issuer":"https://idp.example.com","id_token_signing_alg_values_supported":["RS256","none"]}'
+        fs = run(self._eng(base_url, {"/.well-known/openid-configuration": (200, doc)}))
+        alg = [f for f in fs if "none" in f.title.lower()]
+        assert alg and alg[0].severity == Severity.MEDIUM
+        assert alg[0].verified is True and alg[0].cwe == "CWE-347"
+
+    def test_oidc_non_json_ignored(self, base_url):
+        from scanner.web.wellknown import run
+
+        fs = run(self._eng(base_url, {"/.well-known/openid-configuration": (200, "<html>login</html>")}))
+        assert fs == []
+
+
+class TestCsrfDetect:
+    """csrf_detect reads crawl-discovered forms and flags POST forms with no synchroniser token.
+
+    Detection-only: the module never submits a form. HTTP is mocked to the homepage only (for the
+    SameSite cookie posture); forms are injected via a mocked get_crawl.
+    """
+
+    def _engine(self, base_url, forms, set_cookie=None):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(forms=forms))
+        headers = []
+        for c in set_cookie or []:
+            headers.append(("set-cookie", c))
+        eng.get = MagicMock(
+            return_value=httpx.Response(
+                200, headers=headers, text="<html></html>", request=httpx.Request("GET", base_url)
+            )
+        )
+        return eng
+
+    def _form(self, base_url, fields, method="post", action="/account/update"):
+        from scanner.crawler import Form
+
+        return Form(action=f"{base_url}{action}", method=method, fields=dict(fields), source_url=f"{base_url}/account")
+
+    def test_post_form_without_token_is_low_indicator(self, base_url):
+        from scanner.web.csrf_detect import run
+
+        eng = self._engine(base_url, [self._form(base_url, {"email": "a@b.c", "bio": "x"})])
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap, [f.title for f in fs]
+        assert gap[0].severity is Severity.LOW
+        assert gap[0].cwe == "CWE-352"
+        assert gap[0].owasp.startswith("A01:2021")
+        assert gap[0].raw["action"].endswith("/account/update")
+        assert gap[0].raw.get("evidence")
+        assert gap[0].verified is False  # token-absence is an indicator, not active proof
+
+    @pytest.mark.parametrize(
+        "token",
+        [
+            "csrfmiddlewaretoken",
+            "_token",
+            "authenticity_token",
+            "__RequestVerificationToken",
+            "_wpnonce",
+            "form_key",
+            "X-CSRF-Token",
+        ],
+    )
+    def test_recognised_token_makes_form_clean(self, base_url, token):
+        from scanner.web.csrf_detect import run
+
+        eng = self._engine(base_url, [self._form(base_url, {"email": "a@b.c", token: "deadbeef"})])
+        fs = run(eng)
+        assert not any(f.title.startswith("Missing Anti-CSRF Token") for f in fs)
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["post_forms"] == 1
+
+    def test_get_form_is_not_a_csrf_gap(self, base_url):
+        from scanner.web.csrf_detect import run
+
+        eng = self._engine(base_url, [self._form(base_url, {"q": "x"}, method="get", action="/search")])
+        fs = run(eng)
+        assert not any(f.title.startswith("Missing Anti-CSRF Token") for f in fs)
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["post_forms"] == 0
+
+    def test_samesite_none_session_cookie_upgrades_to_medium(self, base_url):
+        from scanner.web.csrf_detect import run
+
+        eng = self._engine(
+            base_url,
+            [self._form(base_url, {"amount": "100"})],
+            set_cookie=["sessionid=abc; Path=/; Secure; SameSite=None", "theme=dark; SameSite=Lax"],
+        )
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap and gap[0].severity is Severity.MEDIUM
+        assert gap[0].raw["samesite_none_cookies"] == ["sessionid"]
+        # the non-session cookie must not drive the upgrade
+        assert "theme" not in gap[0].raw["samesite_none_cookies"]
+
+    def test_samesite_lax_session_cookie_stays_low(self, base_url):
+        from scanner.web.csrf_detect import run
+
+        eng = self._engine(
+            base_url,
+            [self._form(base_url, {"amount": "100"})],
+            set_cookie=["sessionid=abc; Path=/; Secure; SameSite=Lax"],
+        )
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap and gap[0].severity is Severity.LOW
+        assert gap[0].raw["samesite_none_cookies"] == []
+
+    def test_login_form_flagged_as_login_csrf(self, base_url):
+        from scanner.web.csrf_detect import run
+
+        eng = self._engine(base_url, [self._form(base_url, {"username": "u", "password": "p"}, action="/login")])
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap and gap[0].raw["auth_form"] is True
+        assert "login" in gap[0].title.lower() or "login csrf" in gap[0].description.lower()
+
+    def test_duplicate_action_reported_once(self, base_url):
+        from scanner.web.csrf_detect import run
+
+        f1 = self._form(base_url, {"email": "a@b.c"})
+        f2 = self._form(base_url, {"email": "a@b.c"})  # same action, found on another page
+        eng = self._engine(base_url, [f1, f2])
+        fs = run(eng)
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert len(gap) == 1
+
+    def test_no_forms_returns_info(self, base_url):
+        from scanner.web.csrf_detect import run
+
+        eng = self._engine(base_url, [])
+        fs = run(eng)
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["post_forms"] == 0
+
+    def test_homepage_fetch_failure_is_non_fatal(self, base_url):
+        from scanner.crawler import CrawlResult
+        from scanner.web.csrf_detect import run
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(forms=[self._form(base_url, {"x": "1"})]))
+        eng.get = MagicMock(side_effect=httpx.ConnectError("boom"))
+        fs = run(eng)  # must not raise
+        gap = [f for f in fs if f.title.startswith("Missing Anti-CSRF Token")]
+        assert gap and gap[0].severity is Severity.LOW
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.csrf_detect" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["csrf_detect"]["cwe"] == "CWE-352"
+        assert config.MODULE_SKILL_MAP["csrf_detect"] == ["performing-csrf-attack-simulation"]
+
+
+class TestMixedContent:
+    """mixed_content parses crawl-fetched HTML; it must never issue a request of its own."""
+
+    def _engine(self, pages):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine("https://secure.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages))
+        # A real HTTP call would blow up: the module must stay purely on the crawl.
+        eng.get = MagicMock(side_effect=AssertionError("mixed_content must not make requests"))
+        eng.request = MagicMock(side_effect=AssertionError("mixed_content must not make requests"))
+        return eng
+
+    def test_active_mixed_content_is_medium(self):
+        from scanner.web.mixed_content import run
+
+        html = '<html><head><script src="http://cdn.evil/a.js"></script></head></html>'
+        fs = run(self._engine({"https://secure.test/": html}))
+        active = [f for f in fs if f.raw.get("category") == "active"]
+        assert active and active[0].severity is Severity.MEDIUM
+        assert active[0].cwe == "CWE-319"
+        assert active[0].owasp.startswith("A02:2021")
+        assert "http://cdn.evil/a.js" in active[0].raw["examples"]
+
+    def test_form_over_http_is_high(self):
+        from scanner.web.mixed_content import run
+
+        html = '<form action="http://login.test/submit"><input name="pwd" type="password"></form>'
+        fs = run(self._engine({"https://secure.test/login": html}))
+        form = [f for f in fs if f.raw.get("category") == "form"]
+        assert form and form[0].severity is Severity.HIGH
+
+    def test_passive_mixed_content_is_low(self):
+        from scanner.web.mixed_content import run
+
+        html = '<img src="http://img.test/a.png"><video src="http://v.test/b.mp4"></video>'
+        fs = run(self._engine({"https://secure.test/": html}))
+        passive = [f for f in fs if f.raw.get("category") == "passive"]
+        assert passive and passive[0].severity is Severity.LOW
+        assert passive[0].raw["count"] == 2
+
+    def test_protocol_relative_and_https_are_safe(self):
+        from scanner.web.mixed_content import run
+
+        html = (
+            '<script src="//cdn.test/a.js"></script>'
+            '<script src="https://cdn.test/b.js"></script>'
+            '<img src="/local/c.png">'
+        )
+        fs = run(self._engine({"https://secure.test/": html}))
+        assert not any(f.raw.get("category") in ("active", "passive", "form") for f in fs)
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["https_pages"] == 1
+
+    def test_http_page_is_ignored(self):
+        from scanner.web.mixed_content import run
+
+        # resources on an HTTP page carry no mixed-content risk (no secure context to downgrade)
+        html = '<script src="http://cdn.test/a.js"></script>'
+        fs = run(self._engine({"http://plain.test/": html}))
+        assert fs and fs[0].severity is Severity.INFO
+        assert fs[0].raw["https_pages"] == 0
+
+    def test_link_non_subresource_rel_ignored(self):
+        from scanner.web.mixed_content import run
+
+        # <link rel="dns-prefetch"/"canonical"> is not a sub-resource load -> not mixed content
+        html = '<link rel="canonical" href="http://secure.test/"><link rel="dns-prefetch" href="http://cdn.test">'
+        fs = run(self._engine({"https://secure.test/": html}))
+        assert not any(f.raw.get("category") == "active" for f in fs)
+
+    def test_examples_capped(self):
+        from scanner.web.mixed_content import run
+
+        imgs = "".join(f'<img src="http://img.test/{i}.png">' for i in range(20))
+        fs = run(self._engine({"https://secure.test/": f"<html>{imgs}</html>"}))
+        passive = [f for f in fs if f.raw.get("category") == "passive"][0]
+        assert passive.raw["count"] == 20
+        assert len(passive.raw["examples"]) == 8  # _MAX_EXAMPLES
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.mixed_content" in config.PROFILE_MODULES["passive"]
+        assert "scanner.web.mixed_content" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["mixed_content"]["cwe"] == "CWE-319"
+
+
+class TestDebugEndpoints:
+    def _eng(self, base_url, transport):
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
+        return eng
+
+    def _single(self, base_url, path, text, headers=None, status=200, home="<html>home</html>"):
+        """Engine that serves *text* at exactly *path* and a plain homepage everywhere else."""
+        want_path, want_text, want_headers, want_status = path, text, headers or {}, status
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == want_path:
+                    return httpx.Response(want_status, text=want_text, headers=want_headers)
+                if req.url.path == "/":
+                    return httpx.Response(200, text=home)
+                return httpx.Response(404, text="nope")
+
+        return self._eng(base_url, _T())
+
+    def _services(self, findings):
+        return {f.raw.get("service") for f in findings if f.raw.get("service")}
+
+    # ── Spring Boot Actuator surfaces ──
+    def test_actuator_base_is_low(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/actuator",
+            '{"_links":{"self":{"href":"/actuator"},"health":{"href":"/actuator/health"}}}',
+            {"content-type": "application/json"},
+        )
+        f = [x for x in run(eng) if x.raw.get("service") == "Spring Boot Actuator"]
+        assert f and f[0].severity == Severity.LOW
+
+    def test_actuator_beans_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/actuator/beans",
+            '{"beans":{"myBean":{"scope":"singleton","type":"com.x.Y","dependencies":[]}}}',
+            {"content-type": "application/json"},
+        )
+        f = [x for x in run(eng) if "beans" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_actuator_health_is_info(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/actuator/health",
+            '{"status":"UP","components":{"db":{"status":"UP"}}}',
+            {"content-type": "application/json"},
+        )
+        f = [x for x in run(eng) if "health" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.INFO
+
+    def test_actuator_httpexchanges_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/actuator/httpexchanges",
+            '{"exchanges":[{"timeTaken":"PT0.1S","request":{"uri":"/x","headers":{}}}]}',
+            {"content-type": "application/json"},
+        )
+        f = [x for x in run(eng) if "httpexchanges" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.HIGH
+
+    def test_actuator_configprops_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/actuator/configprops",
+            '{"contexts":{"app":{"beans":{"x":{"configurationProperties":{}}}}}}',
+            {"content-type": "application/json"},
+        )
+        f = [x for x in run(eng) if "configprops" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_legacy_env_at_root_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url, "/env", '{"propertySources":[{"name":"applicationConfig"}]}', {"content-type": "application/json"}
+        )
+        f = [x for x in run(eng) if x.raw.get("endpoint") == "/env"]
+        assert f and f[0].severity == Severity.HIGH
+
+    # ── Jolokia (JMX over HTTP) ──
+    def test_jolokia_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/jolokia",
+            '{"request":{"type":"version"},"value":{"agent":"1.6.2"},"status":200}',
+            {"content-type": "application/json"},
+        )
+        f = [x for x in run(eng) if "jolokia" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.HIGH
+
+    # ── Symfony / Go ──
+    def test_symfony_profiler_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url, "/_profiler", "<html><title>Symfony Profiler</title><div class='sf-toolbar'></div></html>"
+        )
+        f = [x for x in run(eng) if "symfony" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.HIGH
+
+    def test_go_pprof_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/debug/pprof/",
+            "<html>/debug/pprof/<br>Types of profiles available:<a href='heap'>heap</a> goroutine</html>",
+        )
+        f = [x for x in run(eng) if "pprof" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_go_expvar_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/debug/vars",
+            '{"cmdline":["/app"],"memstats":{"Alloc":123,"GC":{}}}',
+            {"content-type": "application/json"},
+        )
+        f = [x for x in run(eng) if "expvar" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    # ── Rails / Laravel ──
+    def test_rails_routes_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url, "/rails/info/routes", "<table><tr><th>Helper</th><th>HTTP Verb</th><th>Path</th></tr></table>"
+        )
+        f = [x for x in run(eng) if "rails" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_laravel_telescope_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url, "/telescope/requests", '{"entries":[],"telescope":true}', {"content-type": "application/json"}
+        )
+        f = [x for x in run(eng) if "telescope" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.HIGH
+
+    def test_laravel_debugbar_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/_debugbar/open",
+            '{"phpdebugbar":{"id":"abc"},"messages":[]}',
+            {"content-type": "application/json"},
+        )
+        f = [x for x in run(eng) if "debugbar" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_actuator_loggers_is_low(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/actuator/loggers",
+            '{"levels":["OFF","ERROR"],"loggers":{"ROOT":{"configuredLevel":"INFO"}}}',
+            {"content-type": "application/json"},
+        )
+        f = [x for x in run(eng) if "loggers" in x.raw.get("service", "").lower()]
+        assert f and f[0].severity == Severity.LOW
+
+    def test_clean_target_reports_none(self, base_url):
+        """A target that 404s every probe path (and a plain homepage) exposes nothing."""
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="not found")
+
+        findings = run(self._eng(base_url, _T()))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "None Exposed" in findings[0].title
+
+    # ── False-positive guards ──
+    def test_phpinfo_signature_requires_more_than_version_string(self, base_url):
+        """A page that merely says 'PHP Version 8.1' (a changelog/footer) is NOT phpinfo()."""
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url, "/info.php", "<html><body>Changelog: upgraded to PHP Version 8.1 last week.</body></html>"
+        )
+        assert not [f for f in run(eng) if f.raw.get("service") == "phpinfo()"]
+
+    def test_waf_block_page_with_signature_is_not_flagged(self, base_url):
+        """A WAF 403 block page that happens to echo a signature word must not be a finding."""
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url,
+            "/actuator/env",
+            "<html>Request blocked. Generated by cloudfront. propertySources</html>",
+            status=403,
+        )
+        assert not [f for f in run(eng) if f.raw.get("endpoint") == "/actuator/env"]
+
+    def test_heapdump_via_hprof_disposition_is_critical(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        eng = self._single(
+            base_url, "/actuator/heapdump", "", {"content-disposition": 'attachment; filename="heapdump.hprof"'}
+        )
+        hd = [f for f in run(eng) if "heapdump" in f.title.lower()]
+        assert hd and hd[0].severity == Severity.CRITICAL
+
+    def test_actuator_env_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/actuator/env":
+                    return httpx.Response(
+                        200,
+                        text='{"propertySources":[{"name":"systemEnvironment"}]}',
+                        headers={"content-type": "application/json"},
+                    )
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        env = [f for f in findings if "/env" in f.title]
+        assert env and env[0].severity == Severity.HIGH
+        assert env[0].cwe == "CWE-215"
+
+    def test_heapdump_is_critical_via_head(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/actuator/heapdump":
+                    # HEAD returns octet-stream with no body (must never be downloaded).
+                    return httpx.Response(200, headers={"content-type": "application/octet-stream"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        hd = [f for f in findings if "heapdump" in f.title.lower()]
+        assert hd and hd[0].severity == Severity.CRITICAL
+
+    def test_phpinfo_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path in ("/phpinfo.php", "/info.php", "/phpinfo"):
+                    return httpx.Response(200, text="<html><title>phpinfo()</title>PHP Version 8.1.2</html>")
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        php = [f for f in findings if f.raw.get("service") == "phpinfo()"]
+        assert php and php[0].severity == Severity.HIGH
+        assert len(php) == 1  # deduped across the several phpinfo paths
+
+    def test_werkzeug_debugger_is_critical(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                # Any unknown path triggers the Werkzeug interactive debugger page.
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(500, text="<html><title>Werkzeug Debugger</title>Traceback</html>")
+
+        findings = run(self._eng(base_url, _T()))
+        wz = [f for f in findings if "werkzeug" in f.title.lower()]
+        assert wz and wz[0].severity == Severity.CRITICAL
+
+    def test_django_debug_page_is_high(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(
+                    404,
+                    text=(
+                        "<html>Page not found (404). Using the URLconf defined in myproj.urls. "
+                        "You're seeing this error because you have DEBUG = True. Request Method: GET</html>"
+                    ),
+                )
+
+        findings = run(self._eng(base_url, _T()))
+        dj = [f for f in findings if "django" in f.title.lower()]
+        assert dj and dj[0].severity == Severity.HIGH
+
+    def test_catch_all_homepage_is_not_flagged(self, base_url):
+        """A server that returns the homepage for every path (soft-404 router) must not fingerprint
+        any debug endpoint."""
+        from scanner.web.debug_endpoints import run
+
+        home = "<html><body>" + ("welcome " * 100) + "</body></html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text=home)
+
+        findings = run(self._eng(base_url, _T()))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "None Exposed" in findings[0].title
+
+    def test_prometheus_metrics_is_medium(self, base_url):
+        from scanner.web.debug_endpoints import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/metrics":
+                    return httpx.Response(
+                        200,
+                        text="# HELP http_requests_total Total\n# TYPE http_requests_total counter\nhttp_requests_total 5",
+                        headers={"content-type": "text/plain"},
+                    )
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        assert any(
+            f.raw.get("service", "").startswith("Prometheus") and f.severity == Severity.MEDIUM for f in findings
+        )
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.debug_endpoints" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["debug_endpoints"]["cwe"] == "CWE-215"
+
+
+class TestOpenapiDiscovery:
+    def _eng(self, base_url, transport):
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=False, verify=False)
+        return eng
+
+    _SPEC = {
+        "openapi": "3.0.1",
+        "info": {"title": "Acme API", "version": "1.0"},
+        "servers": [{"url": "/api/v1"}],
+        "paths": {
+            "/users": {"get": {}, "post": {}},
+            "/users/{id}": {"get": {}, "delete": {}},
+            "/admin/reset": {"post": {}},
+            "/health": {"get": {}},
+        },
+    }
+
+    def test_spec_is_parsed_and_enumerated(self, base_url):
+        from scanner.web.openapi_discovery import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/openapi.json":
+                    return httpx.Response(
+                        200, text=json.dumps(TestOpenapiDiscovery._SPEC), headers={"content-type": "application/json"}
+                    )
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        spec = [f for f in findings if f.raw.get("spec_url") == "/openapi.json"]
+        assert spec and spec[0].severity == Severity.LOW
+        f = spec[0]
+        assert f.raw["operation_count"] == 6  # 2 + 2 + 1 + 1
+        assert f.raw["write_operations"] == 3  # post, delete, post
+        assert "/admin/reset" in f.raw["admin_endpoints"]
+        assert f.raw["api_title"] == "Acme API"
+        assert any("POST /users" in e for e in f.raw["endpoints"])
+
+    def test_non_spec_json_is_not_flagged(self, base_url):
+        """A plain JSON API response (not an OpenAPI doc) at a spec path must not be flagged."""
+        from scanner.web.openapi_discovery import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path in ("/openapi.json", "/swagger.json", "/api-docs"):
+                    return httpx.Response(
+                        200, text='{"message":"not a spec","data":[]}', headers={"content-type": "application/json"}
+                    )
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and findings[0].severity == Severity.INFO
+        assert "None Found" in findings[0].title
+
+    def test_duplicate_spec_served_at_several_paths_reported_once(self, base_url):
+        from scanner.web.openapi_discovery import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                # The same spec is served at both /openapi.json and /swagger.json.
+                if req.url.path in ("/openapi.json", "/swagger.json"):
+                    return httpx.Response(
+                        200, text=json.dumps(TestOpenapiDiscovery._SPEC), headers={"content-type": "application/json"}
+                    )
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        specs = [f for f in findings if f.raw.get("spec_url")]
+        assert len(specs) == 1  # deduped by endpoint signature
+
+    def test_swagger_ui_only_is_info(self, base_url):
+        """A Swagger-UI page with no parseable spec is an INFO note, not a LOW finding."""
+        from scanner.web.openapi_discovery import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/swagger-ui.html":
+                    return httpx.Response(200, text="<html><div id='swagger-ui'></div></html>")
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and findings[0].severity == Severity.INFO
+        assert "Documentation UI" in findings[0].title
+
+    def test_swagger2_host_basepath_and_unauth_operations(self, base_url):
+        """Swagger 2.0: base is host+basePath; operations with no security scheme are counted."""
+        from scanner.web.openapi_discovery import run
+
+        spec = {
+            "swagger": "2.0",
+            "info": {"title": "Legacy API"},
+            "host": "api.corp",
+            "basePath": "/v1",
+            "paths": {"/pay": {"post": {}}, "/me": {"get": {}}},
+        }
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/v2/api-docs":
+                    return httpx.Response(200, text=json.dumps(spec), headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url")][0]
+        assert f.raw["base"] == "api.corp/v1"
+        assert f.raw["security_schemes"] == 0
+        assert f.raw["unauthenticated_operations"] == 2
+        assert "no security scheme" in f.description.lower()
+
+    def test_operations_with_security_scheme_are_not_all_unauth(self, base_url):
+        """When a global security requirement is set, operations are not counted as unauthenticated."""
+        from scanner.web.openapi_discovery import run
+
+        spec = {
+            "openapi": "3.0.0",
+            "info": {"title": "Secured API"},
+            "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}},
+            "security": [{"bearer": []}],
+            "paths": {"/orders": {"get": {}}, "/public": {"get": {"security": []}}},
+        }
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/openapi.json":
+                    return httpx.Response(200, text=json.dumps(spec), headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url")][0]
+        assert f.raw["security_schemes"] == 1
+        assert f.raw["unauthenticated_operations"] == 1  # only the security:[] opt-out one
+
+    def test_swagger_resources_listing_is_followed(self, base_url):
+        """A Springfox /swagger-resources listing points at the real spec, which is then parsed."""
+        from scanner.web.openapi_discovery import run
+
+        spec = {"openapi": "3.0.0", "info": {"title": "Followed API"}, "paths": {"/a": {"get": {}}}}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/swagger-resources":
+                    return httpx.Response(
+                        200,
+                        text=json.dumps(
+                            [{"name": "default", "location": "/v3/api-docs/custom", "url": "/v3/api-docs/custom"}]
+                        ),
+                        headers={"content-type": "application/json"},
+                    )
+                if req.url.path == "/v3/api-docs/custom":
+                    return httpx.Response(200, text=json.dumps(spec), headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url") == "/v3/api-docs/custom"]
+        assert f and f[0].raw["api_title"] == "Followed API"
+
+    def test_yaml_spec_is_parsed(self, base_url):
+        """A YAML OpenAPI spec is parsed when PyYAML is available (skipped otherwise)."""
+        pytest.importorskip("yaml")
+        from scanner.web.openapi_discovery import run
+
+        yaml_spec = (
+            "openapi: 3.0.0\ninfo:\n  title: YAML API\npaths:\n  /things:\n    get: {}\n"
+            "  /things/{id}:\n    delete: {}\n"
+        )
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/openapi.yaml":
+                    return httpx.Response(200, text=yaml_spec, headers={"content-type": "application/yaml"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url") == "/openapi.yaml"]
+        assert f and f[0].raw["operation_count"] == 2 and f[0].raw["write_operations"] == 1
+
+    def test_large_api_endpoint_list_is_capped(self, base_url):
+        from scanner.web.openapi_discovery import run
+
+        paths = {f"/res{i}": {"get": {}} for i in range(100)}
+        spec = {"openapi": "3.0.0", "info": {"title": "Big API"}, "paths": paths}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/openapi.json":
+                    return httpx.Response(200, text=json.dumps(spec), headers={"content-type": "application/json"})
+                if req.url.path == "/":
+                    return httpx.Response(200, text="<html>home</html>")
+                return httpx.Response(404, text="nope")
+
+        f = [x for x in run(self._eng(base_url, _T())) if x.raw.get("spec_url")][0]
+        assert f.raw["operation_count"] == 100
+        assert len(f.raw["endpoints"]) == 40  # _MAX_LIST
+        assert any("and 60 more" in str(e) for e in f.raw["evidence"])
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.openapi_discovery" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["openapi_discovery"]["cwe"] == "CWE-200"
+
+
+class TestErrorDisclosure:
+    def _run(self, pages):
+        from scanner.web.error_disclosure import run
+
+        return run(_FakeCrawlEngine(pages))
+
+    def test_python_traceback_is_medium(self):
+        html = (
+            'Traceback (most recent call last):\n'
+            '  File "/app/views.py", line 42, in index\n'
+            '    raise ValueError(x)\nValueError: boom'
+        )
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "python"]
+        assert hit and hit[0].severity is Severity.MEDIUM
+        assert hit[0].cwe == "CWE-209"
+
+    def test_werkzeug_debugger_is_high(self):
+        html = (
+            "<title>Werkzeug Debugger</title> werkzeug.debug The debugger caught an exception in your WSGI application."
+        )
+        fs = self._run({"https://t/boom": html})
+        assert fs[0].raw["category"] == "werkzeug" and fs[0].severity is Severity.HIGH
+
+    def test_dotnet_ysod_is_medium(self):
+        html = "Server Error in '/' Application. Stack Trace: System.NullReferenceException: Object reference not set."
+        fs = self._run({"https://t/x.aspx": html})
+        assert any(f.raw.get("category") == "dotnet" and f.severity is Severity.MEDIUM for f in fs)
+
+    def test_java_stack_trace_detected(self):
+        html = (
+            "java.lang.NullPointerException\n"
+            "\tat com.example.Foo.bar(Foo.java:21)\n"
+            "\tat org.apache.catalina.core.StandardWrapper.service(StandardWrapper.java:100)"
+        )
+        fs = self._run({"https://t/app": html})
+        assert any(f.raw.get("category") == "java" for f in fs)
+
+    def test_php_warning_is_low(self):
+        html = "<b>Warning</b>: mysqli_connect() failed in /var/www/html/db.php on line 12"
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "php"]
+        assert hit and hit[0].severity is Severity.LOW
+
+    def test_sql_error_detected(self):
+        html = (
+            "You have an error in your SQL syntax; check the manual. SQLSTATE[42000]: Syntax error or access violation"
+        )
+        fs = self._run({"https://t/search?q=1": html})
+        assert any(f.raw.get("category") == "sql" for f in fs)
+
+    def test_generic_error_page_not_flagged(self):
+        """A styled, generic 'something went wrong' page has no stack trace — must not false-positive."""
+        html = "<html><h1>Oops, something went wrong</h1><p>Please try again later.</p></html>"
+        fs = self._run({"https://t/": html})
+        assert len(fs) == 1 and fs[0].severity is Severity.INFO
+
+    def test_single_keyword_does_not_fire(self):
+        """One lone marker ('Exception:') is below the co-occurrence threshold — no finding."""
+        html = "<p>An Exception: was logged. Contact support.</p>"
+        fs = self._run({"https://t/": html})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_snippet_is_captured_and_bounded(self):
+        html = 'Traceback (most recent call last):\n  File "/secret/app.py", line 9, in f\nKeyError: k'
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "python"][0]
+        leak = [e for e in hit.raw["evidence"] if e.startswith("leak:")]
+        assert leak and "Traceback" in leak[0]
+
+    def test_clean_pages_is_info(self):
+        fs = self._run({"https://t/": "<html><body>Welcome home</body></html>"})
+        assert fs[0].severity is Severity.INFO and "None Detected" in fs[0].title
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.error_disclosure" in config.PROFILE_MODULES["passive"]
+        assert "scanner.web.error_disclosure" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["error_disclosure"]["cwe"] == "CWE-209"
+
+
+class TestSRICheck:
+    def _run(self, pages):
+        from scanner.web.sri_check import run
+
+        return run(_FakeCrawlEngine(pages))
+
+    def test_third_party_script_without_sri_is_medium(self):
+        html = '<script src="https://cdn.example.net/jquery.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "script"]
+        assert hit and hit[0].severity is Severity.MEDIUM
+        assert hit[0].cwe == "CWE-353"
+        assert "cdn.example.net/jquery.min.js" in hit[0].raw["examples"][0]
+
+    def test_protocol_relative_third_party_flagged(self):
+        html = '<script src="//cdn.other.com/a.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert any(f.raw.get("category") == "script" for f in fs)
+
+    def test_same_origin_script_not_flagged(self):
+        html = '<script src="https://t/local.js"></script><script src="/also-local.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_script_with_integrity_not_flagged(self):
+        html = '<script src="https://cdn.example.net/x.js" integrity="sha384-abc" crossorigin="anonymous"></script>'
+        fs = self._run({"https://t/": html})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_third_party_stylesheet_is_low(self):
+        html = '<link rel="stylesheet" href="https://fonts.vendor.com/style.css">'
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "stylesheet"]
+        assert hit and hit[0].severity is Severity.LOW
+
+    def test_data_uri_and_inline_ignored(self):
+        html = (
+            '<script>var x=1;</script>'
+            '<script src="data:text/javascript,alert(1)"></script>'
+            '<link rel="icon" href="https://cdn.x.com/favicon.ico">'
+        )
+        fs = self._run({"https://t/": html})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_same_cdn_from_many_pages_deduped(self):
+        html = '<script src="https://cdn.example.net/app.js"></script>'
+        fs = self._run({"https://t/a": html, "https://t/b": html, "https://t/c": html})
+        hit = [f for f in fs if f.raw.get("category") == "script"][0]
+        assert hit.raw["count"] == 1 and hit.raw["pages"] == 3
+
+    def test_clean_is_info(self):
+        fs = self._run({"https://t/": "<html><body>hi</body></html>"})
+        assert fs[0].severity is Severity.INFO and "No Missing SRI" in fs[0].title
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.sri_check" in config.PROFILE_MODULES["passive"]
+        assert config.FINDING_TAXONOMY["sri_check"]["cwe"] == "CWE-353"
+        assert config.FINDING_TAXONOMY["sri_check"]["owasp"].startswith("A08")
+
+
+class TestSecretsScan:
+    # A realistic 36-char GitHub token body and a 40-char AWS secret body (not the docs example).
+    _GH = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    _AWS_SECRET = "wJalrXUtnFEMI/K7MDENGbPxRfiCYzEXAMPLEKEY"[:-7] + "zQ3xT9Lm"  # 40 chars, high entropy
+
+    def _run(self, pages):
+        from scanner.web.secrets_scan import run
+
+        return run(_FakeCrawlEngine(pages))
+
+    def test_github_token_is_critical(self):
+        fs = self._run({"https://t/app.js": f'const t="{self._GH}";'})
+        hit = [f for f in fs if f.raw.get("provider") == "GitHub Token"]
+        assert hit and hit[0].severity is Severity.CRITICAL
+        assert hit[0].cwe == "CWE-798"
+        assert self._GH not in hit[0].raw["secret"]  # redacted, never the full value
+
+    def test_aws_access_key_id_is_high(self):
+        fs = self._run({"https://t/": 'AWS_KEY = "AKIA1234567890ABCDEF"'})
+        assert any(f.raw.get("provider") == "AWS Access Key ID" and f.severity is Severity.HIGH for f in fs)
+
+    def test_aws_docs_example_key_not_flagged(self):
+        fs = self._run({"https://t/": "AKIAIOSFODNN7EXAMPLE"})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_placeholder_value_not_flagged(self):
+        fs = self._run({"https://t/": 'api_key = "your_api_key_here"'})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_low_entropy_generic_value_not_flagged(self):
+        fs = self._run({"https://t/": 'password = "aaaaaaaaaaaaaaaa"'})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_pem_private_key_is_critical(self):
+        fs = self._run({"https://t/key": "-----BEGIN RSA PRIVATE KEY-----\nMIIEx...\n-----END"})
+        assert any(f.raw.get("provider") == "Private Key (PEM)" and f.severity is Severity.CRITICAL for f in fs)
+
+    def test_shopify_access_token_is_critical(self):
+        tok = "shpat_" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+        fs = self._run({"https://t/app.js": f'SHOP="{tok}"'})
+        hit = [f for f in fs if f.raw.get("provider") == "Shopify Access Token"]
+        assert hit and hit[0].severity is Severity.CRITICAL and tok not in hit[0].raw["secret"]
+
+    def test_google_oauth_client_secret_is_high(self):
+        tok = "GOCSPX-" + "aB3dE5gH7jK9mN1pQ3sU5wX7zB9d"
+        fs = self._run({"https://t/": f'client_secret="{tok}"'})
+        assert any(f.raw.get("provider") == "Google OAuth Client Secret" and f.severity is Severity.HIGH for f in fs)
+
+    def test_google_access_token_ya29_is_high(self):
+        tok = "ya29." + "A0b1C2d3E4f5G6h7I8j9K0l1M2n3O4p5Q6r7S8t9U0v1W2"
+        fs = self._run({"https://t/": f'access_token="{tok}"'})
+        assert any(f.raw.get("provider") == "Google OAuth Access Token" and f.severity is Severity.HIGH for f in fs)
+
+    def test_mailchimp_key_is_high(self):
+        # Built from fragments so the contiguous key shape never appears in source (push protection).
+        tok = "a1b2c3d4e5f6a7b8" + "c9d0e1f2a3b4c5d6" + "-us7"
+        fs = self._run({"https://t/": f'MC="{tok}"'})
+        assert any(f.raw.get("provider") == "Mailchimp API Key" for f in fs)
+
+    def test_postman_key_is_high(self):
+        tok = "PMAK-" + "a1b2c3d4e5f6a7b8c9d0e1f2" + "-" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7"
+        fs = self._run({"https://t/": f'PM="{tok}"'})
+        assert any(f.raw.get("provider") == "Postman API Key" for f in fs)
+
+    def test_telegram_bot_token_is_medium(self):
+        tok = "123456789:AA" + "GhJkLmNoPqRsTuVwXyZ0123456789abcd_e"
+        fs = self._run({"https://t/": f'BOT="{tok}"'})
+        assert any(f.raw.get("provider") == "Telegram Bot Token" and f.severity is Severity.MEDIUM for f in fs)
+
+    def test_new_providers_dont_touch_aiza_ai_key(self):
+        """The non-AI Google secrets must not steal llm_recon's AIza keys."""
+        fs = self._run({"https://t/": 'K="AIzaSyA1234567890abcdefghijklmnopqrst0"'})
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_stripe_live_key_is_critical(self):
+        fs = self._run({"https://t/": 'k="sk_live_' + "A1b2C3d4E5f6G7h8I9j0K1l2" + '"'})
+        assert any(f.raw.get("provider") == "Stripe Live Secret Key" for f in fs)
+
+    def test_generic_high_entropy_secret_is_medium(self):
+        fs = self._run({"https://t/": 'client_secret = "x7Qf9Lz2Rm4Tn8Vp1Wc6Yd3"'})
+        hit = [f for f in fs if f.raw.get("provider") == "Generic Hard-coded Secret"]
+        assert hit and hit[0].severity is Severity.MEDIUM
+
+    def test_same_secret_across_pages_deduped(self):
+        page = f'const t="{self._GH}";'
+        fs = self._run({"https://t/a": page, "https://t/b": page})
+        hit = [f for f in fs if f.raw.get("provider") == "GitHub Token"][0]
+        assert hit.raw["pages"] == 2
+
+    def test_does_not_flag_ai_keys_owned_by_llm_recon(self):
+        """sk-ant / sk-proj / AIza belong to llm_recon — secrets_scan must not double-report them."""
+        fs = self._run(
+            {"https://t/": 'A="sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV"; B="AIzaSyA1234567890abcdefghijklmnopqrst0"'}
+        )
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_clean_is_info(self):
+        fs = self._run({"https://t/": "<html>nothing secret here</html>"})
+        assert fs[0].severity is Severity.INFO and "None Detected" in fs[0].title
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.secrets_scan" in config.PROFILE_MODULES["passive"]
+        assert config.FINDING_TAXONOMY["secrets_scan"]["cwe"] == "CWE-798"
+
+    # ── gated sourcemap pass ──
+    def _active_engine(self, pages, transport, profile="full", rate_delay=0):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine("https://t", profile=profile, rate_delay=rate_delay)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_sourcemap_reveals_secret_in_active_mode(self):
+        from scanner.web import secrets_scan
+
+        gh = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+        sm = json.dumps({"version": 3, "sources": ["app.ts"], "sourcesContent": [f'const token = "{gh}";']})
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if str(request.url).endswith(".js.map"):
+                    return httpx.Response(200, text=sm)
+                return httpx.Response(404, text="nope")
+
+        eng = self._active_engine({"https://t/bundle.js": "var a=1;//minified"}, _T())
+        fs = secrets_scan.run(eng)
+        hit = [f for f in fs if f.raw.get("provider") == "GitHub Token"]
+        assert hit and any("sourcemap" in e for e in hit[0].raw["examples"])
+
+    def test_sourcemap_not_fetched_in_passive_profile(self):
+        from scanner.web import secrets_scan
+
+        gh = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+        sm = json.dumps({"sourcesContent": [f'const token = "{gh}";']})
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text=sm)
+
+        eng = self._active_engine({"https://t/bundle.js": "var a=1;"}, _T(), profile="passive")
+        fs = secrets_scan.run(eng)
+        assert all(f.severity is Severity.INFO for f in fs)  # passive never fetched the map
+
+    def test_sourcemap_pass_tolerates_non_json(self):
+        from scanner.web import secrets_scan
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<html>not a sourcemap</html>")
+
+        eng = self._active_engine({"https://t/bundle.js": "var a=1;"}, _T())
+        fs = secrets_scan.run(eng)  # must not raise
+        assert fs and fs[0].severity is Severity.INFO
+
+
+class TestHPP:
+    def _engine(self, transport, params):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine("http://hpp.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=params))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def _run(self, policy, param="id"):
+        url = f"http://hpp.test/p?{param}=1"
+        eng = self._engine(_HPPReflect(param, policy), [url])
+        from scanner.web import hpp_detect
+
+        return hpp_detect.run(eng)
+
+    def test_concat_is_low_indicator(self):
+        fs = self._run("concat")
+        hit = [f for f in fs if f.raw.get("behaviour") == "concat"]
+        assert hit and hit[0].severity is Severity.LOW and hit[0].verified
+
+    def test_both_is_low_indicator(self):
+        fs = self._run("both")
+        hit = [f for f in fs if f.raw.get("behaviour") == "both"]
+        assert hit and hit[0].severity is Severity.LOW
+
+    def test_last_wins_is_info(self):
+        fs = self._run("last")
+        hit = [f for f in fs if f.raw.get("behaviour") == "last"]
+        assert hit and hit[0].severity is Severity.INFO
+
+    def test_first_wins_is_info(self):
+        fs = self._run("first")
+        hit = [f for f in fs if f.raw.get("behaviour") == "first"]
+        assert hit and hit[0].severity is Severity.INFO
+
+    def test_no_reflection_is_clean_info(self):
+        fs = self._run("none")
+        assert len(fs) == 1 and fs[0].severity is Severity.INFO
+        assert "No Reflected" in fs[0].title
+
+    def test_no_params_is_info(self):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine("http://hpp.test", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[]))
+        eng._client = httpx.Client(transport=_HPPReflect("x", "none"), verify=False)
+        from scanner.web import hpp_detect
+
+        fs = hpp_detect.run(eng)
+        assert len(fs) == 1 and "No Parameters" in fs[0].title
+
+    def test_safe_mode_skips(self):
+        from config import SAFE_MODE_RATE_DELAY
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine("http://hpp.test", rate_delay=SAFE_MODE_RATE_DELAY)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=["http://hpp.test/p?id=1"]))
+        eng._client = httpx.Client(transport=_HPPReflect("id", "concat"), verify=False)
+        from scanner.web import hpp_detect
+
+        fs = hpp_detect.run(eng)
+        assert len(fs) == 1 and fs[0].raw.get("reason") == "safe_mode"
+
+    def test_param_cap_respected(self):
+        # 20 distinct params, only _MAX_PARAMS (12) should be probed.
+        from scanner.web import hpp_detect
+
+        url = "http://hpp.test/p?" + "&".join(f"q{i}=1" for i in range(20))
+        eng = self._engine(_HPPReflect("none", "none"), [url])
+        targets = hpp_detect._discover(eng)
+        assert len(targets) == hpp_detect._MAX_PARAMS
+
+    def test_benign_params_folded_into_single_summary(self):
+        # Several params all last-wins → one INFO summary, not one finding per param.
+        from scanner.web import hpp_detect
+
+        class _AllLast(httpx.BaseTransport):
+            def handle_request(self, request):
+                from urllib.parse import parse_qsl, urlparse
+
+                q = parse_qsl(urlparse(str(request.url)).query, keep_blank_values=True)
+                # reflect the *last* value of whichever param has a duplicate
+                dup = [k for k in {k for k, _ in q} if [kk for kk, _ in q].count(k) >= 2]
+                shown = [v for k, v in q if k == dup[0]][-1] if dup else ""
+                return httpx.Response(200, text=f"<html>{shown}</html>")
+
+        url = "http://hpp.test/p?a=1&b=2&c=3"
+        eng = self._engine(_AllLast(), [url])
+        fs = hpp_detect.run(eng)
+        summaries = [f for f in fs if "Duplicate-Parameter Handling Observed" in f.title]
+        assert len(summaries) == 1
+        assert sorted(summaries[0].raw["params"]) == ["a", "b", "c"]
+        assert summaries[0].severity is Severity.INFO
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.hpp_detect" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["hpp_detect"]["cwe"] == "CWE-235"
+
+
+class TestCacheAudit:
+    def _engine(self, transport, profile="full", rate_delay=0, pages=None):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine("http://cache.test", profile=profile, rate_delay=rate_delay)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages or {}))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_cacheable_session_cookie_is_medium(self):
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"set-cookie": "sessionid=abc; Path=/", "cache-control": "public, max-age=600"})
+        fs = cache_audit.run(self._engine(t))
+        hit = [f for f in fs if "Served Cacheable" in f.title]
+        assert hit and hit[0].severity is Severity.MEDIUM and hit[0].verified
+
+    def test_no_store_session_cookie_is_clean(self):
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"set-cookie": "sessionid=abc", "cache-control": "no-store"})
+        fs = cache_audit.run(self._engine(t))
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_private_session_cookie_is_clean(self):
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"set-cookie": "sessionid=abc", "cache-control": "private"})
+        fs = cache_audit.run(self._engine(t))
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_cacheable_without_session_cookie_not_flagged(self):
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"cache-control": "public, max-age=3600"})  # no cookie
+        fs = cache_audit.run(self._engine(t))
+        assert all(f.severity is Severity.INFO for f in fs)
+
+    def test_cache_deception_indicator(self):
+        from scanner.web import cache_audit
+
+        body = "<html>account dashboard for alice with secrets</html>"
+        t = _CacheTransport({"set-cookie": "sessionid=abc"}, root_body=body, css_body=body, css_ctype="text/html")
+        fs = cache_audit.run(self._engine(t))
+        hit = [f for f in fs if "Deception" in f.title]
+        assert hit and hit[0].severity is Severity.MEDIUM
+
+    def test_deception_not_flagged_when_css_is_real_stylesheet(self):
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"set-cookie": "sessionid=abc"}, css_body="body{color:red}", css_ctype="text/css")
+        fs = cache_audit.run(self._engine(t))
+        assert not [f for f in fs if "Deception" in f.title]
+
+    def test_deception_not_flagged_on_soft_404(self):
+        from scanner.web import cache_audit
+
+        t = _CacheTransport(
+            {"set-cookie": "sessionid=abc"},
+            root_body="<html>account dashboard for alice</html>",
+            css_body="<html>404 totally different error page here</html>",
+        )
+        fs = cache_audit.run(self._engine(t))
+        assert not [f for f in fs if "Deception" in f.title]
+
+    def test_deception_probe_skipped_in_passive(self):
+        from scanner.web import cache_audit
+
+        body = "<html>account dashboard for alice</html>"
+        t = _CacheTransport({"set-cookie": "sessionid=abc"}, root_body=body, css_body=body)
+        # passive profile → gated probe must not run
+        fs = cache_audit.run(self._engine(t, profile="passive"))
+        assert not [f for f in fs if "Deception" in f.title]
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.cache_audit" in config.PROFILE_MODULES["passive"]
+        assert config.FINDING_TAXONOMY["cache_audit"]["cwe"] == "CWE-525"
+
+
+class TestCrossdomainPolicy:
+    def _eng(self, base_url, transport):
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def _serve(self, crossdomain=None, clientaccess=None):
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                p = req.url.path
+                if p == "/crossdomain.xml" and crossdomain is not None:
+                    return httpx.Response(200, text=crossdomain, headers={"content-type": "text/xml"})
+                if p == "/clientaccesspolicy.xml" and clientaccess is not None:
+                    return httpx.Response(200, text=clientaccess, headers={"content-type": "text/xml"})
+                return httpx.Response(404, text="not found")
+
+        return _T()
+
+    def test_absent_returns_nothing(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        assert run(self._eng(base_url, self._serve())) == []
+
+    def test_html_error_page_is_not_a_policy(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        # A 200 that returns an HTML landing page (no policy root element) must not be parsed.
+        xml = "<!doctype html><html><body>Page not found</body></html>"
+        assert run(self._eng(base_url, self._serve(crossdomain=xml))) == []
+
+    def test_wildcard_flash_policy_is_medium_verified(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        xml = '<?xml version="1.0"?><cross-domain-policy><allow-access-from domain="*"/></cross-domain-policy>'
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        hit = [f for f in findings if f.severity == Severity.MEDIUM]
+        assert hit, "wildcard allow-access-from must be flagged"
+        assert hit[0].raw["verified"] is True
+        assert hit[0].cwe == "CWE-942"
+        assert hit[0].raw["wildcard_domains"] == ["*"]
+        assert hit[0].raw["proof_url"].endswith("/crossdomain.xml")
+
+    def test_scoped_flash_policy_is_info_only(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        xml = (
+            '<cross-domain-policy>'
+            '<allow-access-from domain="assets.example.com"/>'
+            '<allow-access-from domain="*.trusted.com"/></cross-domain-policy>'
+        )
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert "assets.example.com" in findings[0].raw["scoped_domains"]
+        # "*.trusted.com" is a scoped wildcard subdomain, NOT the dangerous bare "*".
+        assert "*" not in findings[0].raw["scoped_domains"]
+
+    def test_site_control_all_is_flagged(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        xml = (
+            '<cross-domain-policy>'
+            '<site-control permitted-cross-domain-policies="all"/>'
+            '<allow-access-from domain="only.example.com"/></cross-domain-policy>'
+        )
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        assert any(f.raw.get("site_control") == "all" and f.severity == Severity.MEDIUM for f in findings)
+
+    def test_master_only_site_control_not_flagged(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        xml = (
+            '<cross-domain-policy>'
+            '<site-control permitted-cross-domain-policies="master-only"/>'
+            '<allow-access-from domain="only.example.com"/></cross-domain-policy>'
+        )
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        assert all(f.raw.get("site_control") != "all" for f in findings)
+        assert findings and findings[0].severity == Severity.INFO
+
+    def test_wildcard_request_headers_flagged(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        xml = (
+            '<cross-domain-policy>'
+            '<allow-access-from domain="only.example.com"/>'
+            '<allow-http-request-headers-from domain="*" headers="*"/>'
+            '</cross-domain-policy>'
+        )
+        findings = run(self._eng(base_url, self._serve(crossdomain=xml)))
+        assert any(f.raw.get("wildcard_headers") and f.severity == Severity.MEDIUM for f in findings)
+
+    def test_wildcard_silverlight_policy_flagged(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        xml = (
+            '<?xml version="1.0"?><access-policy><cross-domain-access><policy>'
+            '<allow-from><domain uri="*"/></allow-from>'
+            '<grant-to><resource path="/" include-subpaths="true"/></grant-to>'
+            '</policy></cross-domain-access></access-policy>'
+        )
+        findings = run(self._eng(base_url, self._serve(clientaccess=xml)))
+        hit = [f for f in findings if f.severity == Severity.MEDIUM]
+        assert hit and hit[0].raw["policy"] == "clientaccesspolicy.xml"
+        assert hit[0].raw["verified"] is True and hit[0].cwe == "CWE-942"
+
+    def test_scoped_silverlight_policy_is_info(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        xml = (
+            '<access-policy><cross-domain-access><policy><allow-from>'
+            '<domain uri="https://trusted.example.com"/></allow-from>'
+            '<grant-to><resource path="/"/></grant-to></policy>'
+            '</cross-domain-access></access-policy>'
+        )
+        findings = run(self._eng(base_url, self._serve(clientaccess=xml)))
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+
+    def test_both_files_wildcard_yields_two_findings(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        cd = '<cross-domain-policy><allow-access-from domain="*"/></cross-domain-policy>'
+        ca = (
+            '<access-policy><cross-domain-access><policy><allow-from>'
+            '<domain uri="*"/></allow-from></policy></cross-domain-access></access-policy>'
+        )
+        findings = run(self._eng(base_url, self._serve(crossdomain=cd, clientaccess=ca)))
+        policies = {f.raw.get("policy") for f in findings if f.severity == Severity.MEDIUM}
+        assert policies == {"crossdomain.xml", "clientaccesspolicy.xml"}
+
+    def test_network_error_is_swallowed(self, base_url):
+        from scanner.web.crossdomain_policy import run
+
+        class _Boom(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("down")
+
+        assert run(self._eng(base_url, _Boom())) == []
