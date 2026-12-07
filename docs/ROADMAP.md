@@ -57,11 +57,16 @@
   config — it is a security tool, so `subprocess`/`requests` findings need allowlisting not blanket
   suppression), `gitleaks` (secret scanning) and a `.github/dependabot.yml`. Consider a CodeQL
   workflow. High-signal, high-credibility, low effort.
-- [ ] **Split the monolithic test file.** `tests/test_modules.py` is ~12k lines / 900+ tests in one
+- [x] **Split the monolithic test file.** `tests/test_modules.py` is ~12k lines / 900+ tests in one
   file. Break it into a package mirroring the source layout (`tests/vulns/`, `tests/web/`,
   `tests/recon/`, `tests/output/`, `tests/cve/`, …), moving tests verbatim. Pure reorg — the whole
   suite stays green, no assertions change. Do it in one commit (or a small series) so history stays
-  clean.
+  clean. *(Shipped 2026-12-07 as a **flat** themed layout — `tests/test_{vulns,web,recon,output,
+  engine,intel,framework}.py` + shared `conftest.py` fixtures and `_support.py` helpers — rather than
+  nested sub-packages, because a flat `tests/` keeps the shared-helper import story trivial under
+  pytest's prepend import mode. Surfaced and fixed a latent bug: two duplicate class names
+  (`TestDomXss`, `_FakePage`) that the single file silently shadowed; un-shadowing grew the suite
+  954 → 965, all green.)*
 - [ ] **CI OS matrix — verify the cross-platform claim.** The README promises Windows/macOS/Linux but
   CI only runs `ubuntu-latest`. Add `windows-latest` and `macos-latest` to the test matrix (can be a
   reduced Python-version set to save minutes) so the claim is actually tested.
@@ -258,6 +263,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-07 — **Engineering-hardening sprint, item 8: split the monolithic test file.** Broke the
+  ~12k-line `tests/test_modules.py` into area-themed modules (`test_vulns`, `test_web`, `test_recon`,
+  `test_output`, `test_engine`, `test_intel`, `test_framework`) with shared fixtures in `conftest.py`
+  and shared helpers (mock transports, fakes, fixture constants) in `_support.py`. Tests moved
+  verbatim; ruff/mypy/coverage gates all stay green. Un-shadowed two duplicate class names the single
+  file dropped (`TestDomXss` → `TestDomXssVectors`, `_FakePage` → `_FakePageEval`): suite 954 → 965.
 - 2026-12-06 — **Engineering-hardening sprint, items 6–7: SECURITY.md + community health files.** Added a
   responsible-disclosure policy (`SECURITY.md`: private GitHub advisory reporting, supported versions,
   triage SLAs, scope separating flaws in Hades from its target findings) and the community health set:
