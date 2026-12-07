@@ -2610,3 +2610,133 @@ class TestCrossdomainPolicy:
                 raise httpx.ConnectError("down")
 
         assert run(self._eng(base_url, _Boom())) == []
+
+
+class _SeqCookieTransport(httpx.BaseTransport):
+    """Issues a Set-Cookie from a fixed list of values, one per request (cycling if exhausted).
+
+    Ignores any cookie the client sends, so session_analysis's jar-clearing + re-sampling sees a
+    fresh server-issued identifier each time.
+    """
+
+    def __init__(self, name: str, values: list[str], *, set_cookie: bool = True) -> None:
+        self.name = name
+        self.values = values
+        self.set_cookie = set_cookie
+        self.calls = 0
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        headers = []
+        if self.set_cookie and self.values:
+            v = self.values[self.calls % len(self.values)]
+            headers.append(("set-cookie", f"{self.name}={v}; Path=/"))
+        self.calls += 1
+        return httpx.Response(200, headers=headers, text="ok")
+
+
+def _session_engine(engine_factory, base_url, transport):
+    eng = engine_factory({})
+    eng._anon_client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+    return eng
+
+
+class TestSessionAnalysis:
+    def test_sequential_identifier_flagged_predictable(self, engine_factory, base_url):
+        from scanner.web import session_analysis
+
+        t = _SeqCookieTransport("sessionid", [f"SESS{1000 + i}" for i in range(6)])
+        findings = session_analysis.run(_session_engine(engine_factory, base_url, t))
+        assert len(findings) == 1
+        f = findings[0]
+        assert "Predictable Session Identifier" in f.title
+        assert f.severity == Severity.MEDIUM
+        assert f.raw["issue"] == "sequential"
+
+    def test_timestamp_identifier_flagged_predictable(self, engine_factory, base_url):
+        from scanner.web import session_analysis
+
+        t = _SeqCookieTransport("SESSION", [str(1700000000000 + i * 40) for i in range(6)])
+        findings = session_analysis.run(_session_engine(engine_factory, base_url, t))
+        assert findings[0].raw["issue"] == "sequential"
+
+    def test_low_entropy_identifier_flagged(self, engine_factory, base_url):
+        from scanner.web import session_analysis
+
+        # Four fixed, non-monotonic digit tokens -> tiny alphabet, low effective bits.
+        t = _SeqCookieTransport("sid", ["3391", "1072", "8450", "2208", "9913", "0641"])
+        findings = session_analysis.run(_session_engine(engine_factory, base_url, t))
+        assert len(findings) == 1
+        f = findings[0]
+        assert "Low-Entropy Session Identifier" in f.title
+        assert f.severity == Severity.MEDIUM
+        assert f.raw["bits"] < 64
+
+    def test_strong_identifier_is_info_ok(self, engine_factory, base_url):
+        import secrets
+
+        from scanner.web import session_analysis
+
+        t = _SeqCookieTransport("sessionid", [secrets.token_hex(16) for _ in range(6)])
+        findings = session_analysis.run(_session_engine(engine_factory, base_url, t))
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.severity == Severity.INFO
+        assert "Entropy: OK" in f.title
+        assert f.raw["bits"] >= 128
+
+    def test_non_rotating_identifier_flagged_fixation(self, engine_factory, base_url):
+        from scanner.web import session_analysis
+
+        t = _SeqCookieTransport("JSESSIONID", ["ABCDEF0123456789ABCDEF0123456789"])
+        findings = session_analysis.run(_session_engine(engine_factory, base_url, t))
+        assert len(findings) == 1
+        f = findings[0]
+        assert "Does Not Rotate" in f.title
+        assert f.severity == Severity.LOW
+        assert f.cwe == "CWE-384"
+
+    def test_no_session_cookie_is_info(self, engine_factory, base_url):
+        from scanner.web import session_analysis
+
+        t = _SeqCookieTransport("sessionid", [], set_cookie=False)
+        findings = session_analysis.run(_session_engine(engine_factory, base_url, t))
+        assert len(findings) == 1
+        assert findings[0].raw["issue"] == "no_session_cookie"
+        assert findings[0].severity == Severity.INFO
+
+    def test_non_session_named_cookie_ignored(self, engine_factory, base_url):
+        from scanner.web import session_analysis
+
+        t = _SeqCookieTransport("theme", ["dark", "light", "dark", "blue", "red", "green"])
+        findings = session_analysis.run(_session_engine(engine_factory, base_url, t))
+        # 'theme' does not match the session-name heuristic -> treated as no session cookie.
+        assert findings[0].raw["issue"] == "no_session_cookie"
+
+    def test_safe_mode_skips_module(self, engine_factory, base_url, monkeypatch):
+        from scanner.web import session_analysis
+
+        t = _SeqCookieTransport("sessionid", [f"SESS{i}" for i in range(6)])
+        eng = _session_engine(engine_factory, base_url, t)
+        monkeypatch.setattr(eng, "is_safe_mode", lambda: True)
+        assert session_analysis.run(eng) == []
+        assert t.calls == 0  # no requests issued in safe mode
+
+    def test_taxonomy_defaults_applied(self, engine_factory, base_url):
+        from scanner.web import session_analysis
+
+        t = _SeqCookieTransport("sid", ["1234", "5678", "9012", "3456", "7890", "2468"])
+        f = session_analysis.run(_session_engine(engine_factory, base_url, t))[0]
+        assert f.cwe == "CWE-330"
+        assert f.owasp.startswith("A07:2021")
+        assert "T1539" in f.mitre
+
+    def test_pure_helpers(self):
+        from scanner.web import session_analysis as sa
+
+        assert sa._is_session_name("PHPSESSID")
+        assert not sa._is_session_name("theme")
+        assert sa._decode_int("1024") == 1024
+        assert sa._decode_int("ff") == 255
+        assert sa._varying_portions(["pre_1_x", "pre_2_x", "pre_3_x"]) == ["1", "2", "3"]
+        ok, _ = sa._looks_sequential(["id-10", "id-11", "id-12", "id-13"])
+        assert ok
