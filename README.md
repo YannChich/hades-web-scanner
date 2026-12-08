@@ -586,7 +586,8 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 &middot; `auth_bypass` &middot; `idor_detect` (IDOR / BOLA &mdash; access control) &middot;
 `bruteforce` (opt-in) &middot; `cve_mapping` &middot;
 `java4shell_detect` (CVE-2026-114938 &mdash; version-based) &middot;
-`php2shell_detect` (CVE-2026-109618 &mdash; version-based) &middot; `default_creds`
+`php2shell_detect` (CVE-2026-109618 &mdash; version-based) &middot; `default_creds` &middot;
+`user_enum` (username/account-enumeration oracle on login &amp; password-reset forms &mdash; CWE-204)
 
 </details>
 

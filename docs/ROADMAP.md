@@ -115,10 +115,13 @@ natively for Hades' Python CLI architecture — no code is copied.
   passive discovery (bare URLs + `new WebSocket(...)` constructors, relative paths resolved against
   the page scheme) always runs; the CSWSH handshake probe (handshake only, verified via a recomputed
   `Sec-WebSocket-Accept`, never a frame) is gated out of safe mode. 11 tests.)*
-- [ ] **Track-1 — Username / account enumeration indicator** (`scanner/vulns/user_enum.py`): compare
+- [x] **Track-1 — Username / account enumeration indicator** (`scanner/vulns/user_enum.py`): compare
   login and password-reset responses for a known-absent vs a plausible account (status, body length,
   timing) and flag a reliable differential that discloses valid usernames (WSTG-IDNT-04, CWE-204).
-  Detection-only, tiny request budget, safe-mode skipped.
+  Detection-only, tiny request budget, safe-mode skipped. *(Shipped 2026-12-08: random non-existent
+  control vs common candidates (admin/administrator/test), differential must reproduce + the two
+  controls must agree first, submitted identity stripped before length comparison so a username echo
+  can't false-positive; never submits a real password. 7 tests.)*
 - [ ] **Track-2 — HTTP request-smuggling *indicator*** (`scanner/vulns/smuggle_detect.py`): a
   conservative, detection-first CL.TE / TE.CL timing probe (reframed from "attack framework" to a
   verification check) that flags a desync *signal* only; the active confirmation that actually splits a
@@ -274,6 +277,17 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-08 — **Track-1: username/account-enumeration oracle detector (`user_enum`).** New
+  detection-first vuln module (CWE-204 / A07, WSTG-IDNT-04). Discovers login and password-reset forms
+  in the crawl and, outside safe mode on a capped budget, submits benign invalid credentials — a random
+  non-existent identity (control) vs common candidates (admin/administrator/test) — and flags an
+  enumeration oracle only when a candidate's response differs reliably from the control (status or
+  length) AND reproduces on a second submission AND the two controls agreed first. The submitted
+  identity is stripped from the body before comparison, so a page that merely echoes the username can't
+  false-positive; the login probe always carries a random throwaway password (no account is ever
+  authenticated) and reset probes send no password at all. Wired into the vuln profile, taxonomy and
+  RedTeam map (module count 84 → 85); 7 tests; suite 988 → 995 green.
 
 - 2026-12-08 — **Track-1: WebSocket discovery + CSWSH indicator (`websocket_detect`).** New
   detection-first web module (CWE-346 / A05 / T1590→T1190). Stage 1 (passive, always): parses crawled
