@@ -17,12 +17,21 @@ concurrency:
 
 jobs:
   test:
-    name: test (py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }} py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # Verify the README's cross-platform claim (Windows / macOS / Linux). Linux runs the full
+      # supported Python range with the coverage gate; Windows and macOS run a single representative
+      # version (3.12) to prove the suite is OS-portable without burning the full matrix of minutes.
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.10", "3.11", "3.12"]
+        include:
+          - os: windows-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.12"
 
     steps:
       - name: Checkout
@@ -48,10 +57,17 @@ jobs:
       - name: Run tests (with coverage gate)
         # Coverage config lives in pyproject.toml ([tool.coverage.*]).
         # --cov-fail-under is a ratchet: raise it as coverage climbs, never lower it.
+        # The gate + coverage artifact run on Linux only (the canonical coverage baseline);
+        # Windows/macOS run the plain suite below to prove OS portability.
+        if: matrix.os == 'ubuntu-latest'
         run: pytest -q --cov --cov-report=term-missing --cov-report=xml --cov-fail-under=78
 
+      - name: Run tests (portability)
+        if: matrix.os != 'ubuntu-latest'
+        run: pytest -q
+
       - name: Upload coverage report
-        if: always()
+        if: ${{ always() && matrix.os == 'ubuntu-latest' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-xml-py${{ matrix.python-version }}
