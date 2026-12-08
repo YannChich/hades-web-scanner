@@ -74,6 +74,42 @@ jobs:
           path: coverage.xml
           if-no-files-found: ignore
 
+  # Optional heavy extras (playwright + sslyze). The main `test` job mocks all HTTP and never
+  # installs these, so the DOM-XSS/screenshot (playwright) and TLS-audit (sslyze) code paths are
+  # otherwise never imported or exercised in CI and could rot unnoticed. This job installs the
+  # `full` extras + a real Chromium, so the playwright-gated tests (which `importorskip` and skip
+  # when absent) actually run, and `check_imports` loads every module with the extras present.
+  extras:
+    name: optional extras (playwright + sslyze)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install core + optional extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install ".[full]"
+
+      - name: Install Playwright Chromium (+ OS libs)
+        run: python -m playwright install --with-deps chromium
+
+      - name: Module import check (with extras present)
+        run: python tools/check_imports.py
+
+      - name: Run suite (exercises the playwright/sslyze-gated paths)
+        # With the extras installed, the tests that `importorskip('playwright'...)` / sslyze now
+        # run instead of skipping, so a regression in those modules fails CI here.
+        run: pytest -q
+
   # Lint + format + type-check. `ruff check` is blocking (the tree is clean).
   # `ruff format --check` and `mypy` are introduced NON-blocking (a one-time format
   # pass and the initial ~87 mypy findings are tracked separately) — flip each to
