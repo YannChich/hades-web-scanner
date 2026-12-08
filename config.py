@@ -128,6 +128,7 @@ _WEB_ACTIVE: list[str] = [
     "scanner.web.openapi_discovery",
     "scanner.web.hpp_detect",
     "scanner.web.proto_pollution",
+    "scanner.web.websocket_detect",
 ]
 
 _VULNS: list[str] = [
@@ -292,6 +293,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "graphql_detect":    {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "host_header":       {"cwe": "CWE-644", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "csrf_detect":       {"cwe": "CWE-352", "owasp": "A01:2021 Broken Access Control",              "mitre": ["T1190"]},
+    "websocket_detect":  {"cwe": "CWE-346", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "debug_endpoints":   {"cwe": "CWE-215", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "openapi_discovery": {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1592"]},
     # security.txt posture has no single CWE (it is a disclosure-process maturity signal, not a
@@ -472,6 +474,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "cors_check":        ["nuclei"],
     "crossdomain_policy":["nuclei"],
     "csrf_detect":       ["nuclei"],
+    "websocket_detect":  ["nuclei"],
     "clickjacking":      ["nuclei"],
     "headers_check":     ["nuclei"],
     "security_txt":      ["nuclei"],
