@@ -67,16 +67,20 @@
   pytest's prepend import mode. Surfaced and fixed a latent bug: two duplicate class names
   (`TestDomXss`, `_FakePage`) that the single file silently shadowed; un-shadowing grew the suite
   954 → 965, all green.)*
-- [ ] **CI OS matrix — verify the cross-platform claim.** The README promises Windows/macOS/Linux but
+- [x] **CI OS matrix — verify the cross-platform claim.** The README promises Windows/macOS/Linux but
   CI only runs `ubuntu-latest`. Add `windows-latest` and `macos-latest` to the test matrix (can be a
-  reduced Python-version set to save minutes) so the claim is actually tested.
-- [ ] **Exercise the optional extras in CI.** `playwright` and `sslyze` code paths are never run in CI
+  reduced Python-version set to save minutes) so the claim is actually tested. *(Shipped 2026-12-08:
+  Linux keeps the full 3.10–3.12 range with the coverage gate + artifact; Windows and macOS run
+  3.12 with the plain suite to prove OS portability without the full matrix of minutes.)*
+- [x] **Exercise the optional extras in CI.** `playwright` and `sslyze` code paths are never run in CI
   (the suite mocks HTTP). Add a dedicated job that installs the extras (`playwright install chromium`
   + `sslyze`), runs `check_imports` and the tests that touch those paths, so DOM-XSS/screenshot and
-  TLS-audit modules can't rot unnoticed.
-- [ ] **Build + smoke-test the Docker image in CI.** `docker/Dockerfile` is never built in CI. Add a
+  TLS-audit modules can't rot unnoticed. *(Shipped 2026-12-08: new `extras` job installs `.[full]` +
+  real Chromium, so the playwright-gated tests that `importorskip` today actually run.)*
+- [x] **Build + smoke-test the Docker image in CI.** `docker/Dockerfile` is never built in CI. Add a
   job that runs `docker build` and a `hades --help` (or `--version`) smoke run on each PR so the
-  container stays valid.
+  container stays valid. *(Shipped 2026-12-08: `docker` job builds with Buildx + gha cache and runs
+  `--version`/`--help` smoke commands through the entrypoint.)*
 - [x] **`SECURITY.md` — responsible-disclosure policy.** For an offensive/red-team tool this is
   expected: how to report a vulnerability in Hades itself, supported versions, contact. Short file.
 - [ ] **Slim the README.** 765 lines / ~48 KB is too long to land a first-time reader. Trim to a tight
@@ -267,6 +271,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-08 — **Engineering-hardening sprint: CI OS matrix + optional-extras job + Docker smoke.** Three
+  CI items cleared. (1) The `test` job gained `windows-latest` and `macos-latest` (Python 3.12) alongside
+  the Linux 3.10–3.12 range so the README's cross-platform claim is actually tested; Linux still owns the
+  coverage gate + artifact. (2) New `extras` job installs `.[full]` (playwright + sslyze) and a real
+  Chromium, so the DOM-XSS/screenshot and TLS-audit paths — which the mocked suite `importorskip`s and
+  normally skips — now run in CI. (3) New `docker` job builds `docker/Dockerfile` with Buildx + gha layer
+  cache and smoke-tests `--version`/`--help` through the entrypoint, so the container can't silently rot.
+  No scan behaviour change.
 
 - 2026-12-07 — **Track-1: session-identifier quality analysis (`session_analysis`).** New
   detection-only module sampling several fresh anonymous responses and flagging predictable/sequential
