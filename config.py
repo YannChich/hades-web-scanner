@@ -148,6 +148,7 @@ _VULNS: list[str] = [
     "scanner.vulns.auth_bypass",
     "scanner.vulns.idor_detect",
     "scanner.vulns.bruteforce",
+    "scanner.vulns.user_enum",
     "scanner.vulns.cve_mapping",
     "scanner.vulns.java4shell_detect",
     "scanner.vulns.php2shell_detect",
@@ -275,6 +276,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "auth_bypass":       {"cwe": "CWE-287", "owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1212"]},
     "idor_detect":       {"cwe": "CWE-639", "owasp": "A01:2021 Broken Access Control",              "mitre": ["T1190"]},
     "bruteforce":        {"cwe": "CWE-307", "owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1110"]},
+    "user_enum":         {"cwe": "CWE-204", "owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1589.002"]},
     "default_creds":     {"cwe": "CWE-1392","owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1078.001"]},
     "cve_mapping":       {"cwe": "CWE-1035","owasp": "A06:2021 Vulnerable and Outdated Components",  "mitre": ["T1190"]},
     "java4shell_detect": {"cwe": "CWE-787", "owasp": "A06:2021 Vulnerable and Outdated Components",  "mitre": ["T1190"]},
@@ -495,6 +497,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "default_creds":   ["Hydra"],
     "auth_bypass":     ["nuclei"],
     "idor_detect":     ["nuclei"],
+    "user_enum":       ["Hydra", "nuclei"],
     # ── AI / LLM (external red-team tools — not in the RedTeam-Tools catalogue) ──
     "llm_recon":       ["garak", "PyRIT", "promptfoo", "promptmap", "nuclei"],
     # ── Active exploitation engagement ──
