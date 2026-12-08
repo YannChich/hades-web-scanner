@@ -4228,3 +4228,36 @@ class TestUserEnum:
         assert hits and hits[0].raw["kind"] == "reset"
         assert hits[0].raw["difference"] == "response length"
         assert saw_password["any"] is False      # reset probe must never carry a password
+
+    def test_get_method_login_oracle(self, base_url):
+        """A GET-method login form is probed via query string; oracle still detected."""
+        from scanner.vulns import user_enum
+
+        outer = self
+        methods = set()
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                methods.add(req.method)
+                user = outer._submitted_user(req)
+                return httpx.Response(200 if user == "admin" else 404, text="r")
+
+        html = ('<form action="/login" method="get">'
+                '<input name="username" type="text">'
+                '<input name="password" type="password"></form>')
+        eng = self._eng(base_url, {"https://example.com/": html}, transport=_T())
+        findings = user_enum.run(eng)
+        assert methods == {"GET"}
+        assert any(f.severity == Severity.MEDIUM for f in findings)
+
+    def test_offhost_form_action_skipped(self, base_url):
+        """A form posting to a different host is not treated as the target's auth flow."""
+        from scanner.vulns import user_enum
+
+        html = ('<form action="https://evil.example.net/login" method="post">'
+                '<input name="username" type="text">'
+                '<input name="password" type="password"></form>')
+        eng = self._eng(base_url, {"https://example.com/": html}, rate_delay=0,
+                        transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        findings = user_enum.run(eng)
+        assert findings[0].title.endswith("No Auth Forms Found")
