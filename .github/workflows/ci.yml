@@ -110,6 +110,37 @@ jobs:
         # run instead of skipping, so a regression in those modules fails CI here.
         run: pytest -q
 
+  # Build + smoke-test the Docker image. docker/Dockerfile is otherwise never built in CI, so a
+  # broken base image, dependency or COPY could ship unnoticed. Build the image and run a
+  # non-network smoke command (`--version`, then `--help`) through the `python main.py` entrypoint
+  # so the container is proven to at least start and parse args on every push/PR.
+  docker:
+    name: docker build + smoke test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          tags: hades:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test (--version)
+        run: docker run --rm hades:ci --version
+
+      - name: Smoke test (--help)
+        run: docker run --rm hades:ci --help
+
   # Lint + format + type-check. `ruff check` is blocking (the tree is clean).
   # `ruff format --check` and `mypy` are introduced NON-blocking (a one-time format
   # pass and the initial ~87 mypy findings are tracked separately) — flip each to
