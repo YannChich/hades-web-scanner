@@ -4089,3 +4089,142 @@ class TestVulnMiscBehaviour:
         assert steps and steps[0]["step"] == 1
         assert all("commix" in s["command"] for s in steps)
         assert "<injectable request>" in steps[0]["command"]
+
+
+class TestUserEnum:
+    """user_enum — username/account-enumeration oracle on login/reset forms."""
+
+    _LOGIN_HTML = (
+        '<form action="/login" method="post">'
+        '<input name="username" type="text">'
+        '<input name="password" type="password">'
+        '</form>'
+    )
+    _RESET_HTML = (
+        '<form action="/forgot" method="post">'
+        '<input name="email" type="email">'
+        '</form>'
+    )
+
+    def _eng(self, base_url, pages, transport=None, rate_delay=0):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(base_url, rate_delay=rate_delay)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages))
+        if transport is not None:
+            eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def _submitted_user(self, req):
+        """Pull the identity value out of a POST body / GET query."""
+        if req.content:
+            q = parse_qs(req.content.decode())
+        else:
+            q = parse_qs(urlparse(str(req.url)).query)
+        for key in ("username", "email"):
+            if key in q:
+                return q[key][0]
+        return ""
+
+    def test_no_auth_forms_info(self, base_url):
+        from scanner.vulns import user_enum
+
+        eng = self._eng(base_url, {"https://example.com/": "<p>no forms</p>"}, rate_delay=5)
+        findings = user_enum.run(eng)
+        assert findings[0].severity == Severity.INFO
+        assert "No Auth Forms" in findings[0].title
+
+    def test_safe_mode_not_probed(self, base_url):
+        from scanner.vulns import user_enum
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, rate_delay=5)
+        findings = user_enum.run(eng)
+        assert findings[0].severity == Severity.INFO
+        assert "Safe Mode" in findings[0].title
+
+    def test_oracle_detected_by_status(self, base_url):
+        """admin → 200, everyone else → 401: a stable status-code oracle → MEDIUM verified."""
+        from scanner.vulns import user_enum
+
+        outer = self
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                user = outer._submitted_user(req)
+                if user == "admin":
+                    return httpx.Response(200, text="wrong password for that account")
+                return httpx.Response(401, text="no such user")
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        hits = [f for f in findings if "Oracle" in f.title]
+        assert hits and hits[0].severity == Severity.MEDIUM
+        assert hits[0].verified is True and hits[0].cwe == "CWE-204"
+        assert hits[0].raw["candidate"] == "admin" and hits[0].raw["difference"] == "status code"
+
+    def test_no_oracle_when_uniform(self, base_url):
+        """Identical response for every identity → no oracle (INFO)."""
+        from scanner.vulns import user_enum
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(401, text="invalid username or password")
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        assert not any(f.severity == Severity.MEDIUM for f in findings)
+        assert any("No Oracle" in f.title for f in findings)
+
+    def test_username_echo_not_flagged(self, base_url):
+        """A page that merely echoes the submitted username back is not an oracle (identity stripped)."""
+        from scanner.vulns import user_enum
+
+        outer = self
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                user = outer._submitted_user(req)
+                # Body differs ONLY by the echoed username — stripping it makes all responses equal.
+                return httpx.Response(401, text=f"login failed for {user}")
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        assert not any(f.severity == Severity.MEDIUM for f in findings)
+
+    def test_unstable_controls_skipped(self, base_url):
+        """When the two non-existent controls already disagree, the form is too dynamic → skipped."""
+        from scanner.vulns import user_enum
+
+        sizes = iter(range(0, 10000, 500))
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="x" * next(sizes))
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        assert not any(f.severity == Severity.MEDIUM for f in findings)
+
+    def test_reset_form_oracle_by_length(self, base_url):
+        """Password-reset form: admin@host gets a longer body → length oracle, no password sent."""
+        from scanner.vulns import user_enum
+
+        outer = self
+        saw_password = {"any": False}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                body = req.content.decode() if req.content else ""
+                if "password" in body.lower():
+                    saw_password["any"] = True
+                user = outer._submitted_user(req)
+                if user.startswith("admin@"):
+                    return httpx.Response(200, text="we have sent reset instructions to your inbox now")
+                return httpx.Response(200, text="ok")
+
+        eng = self._eng(base_url, {"https://example.com/": self._RESET_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        hits = [f for f in findings if "Oracle" in f.title]
+        assert hits and hits[0].raw["kind"] == "reset"
+        assert hits[0].raw["difference"] == "response length"
+        assert saw_password["any"] is False      # reset probe must never carry a password
