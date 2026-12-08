@@ -4,6 +4,59 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-08 — solidité de la « chaîne de fabrication » + deux nouvelles détections
+
+Journée équilibrée : d'abord trois améliorations de la « machine à vérifier le code » (la CI), puis deux
+vraies nouvelles capacités de détection utiles à un pentester, chacune avec ses tests.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **La CI teste maintenant Hades sur Windows et macOS, pas seulement sur Linux.** La CI, c'est le robot
+  qui relance tous les tests automatiquement à chaque modification. Jusqu'ici il ne testait que Linux,
+  alors que le mode d'emploi promet que Hades marche aussi sur Windows et Mac. Désormais le robot le
+  vérifie vraiment : si une modification cassait Hades sur Windows, on le saurait tout de suite.
+- **La CI teste aussi les options « lourdes » optionnelles (navigateur automatisé + audit TLS).** Ces
+  deux morceaux n'étaient jamais essayés automatiquement et pouvaient « rouiller » sans qu'on le voie.
+  J'ai ajouté une étape qui les installe pour de vrai (dont un vrai Chromium) et lance les tests qui
+  s'en servent.
+- **La CI construit et teste l'image Docker à chaque modification.** Docker permet d'emballer Hades pour
+  qu'il tourne partout pareil. L'« emballage » (le Dockerfile) n'était jamais vérifié ; maintenant le
+  robot le construit et lance un petit test (afficher la version, afficher l'aide) pour s'assurer qu'il
+  démarre.
+- **Nouvelle détection : les WebSockets et le « détournement entre sites » (CSWSH).** Hades repère
+  maintenant les adresses `ws://`/`wss://` dans les pages et vérifie, prudemment, si le serveur accepte
+  une connexion venue d'un site étranger. Si oui, un site malveillant visité par la victime pourrait
+  ouvrir une connexion temps-réel « au nom » de la victime. Hades s'arrête à la poignée de main : il
+  n'envoie jamais de message, il détecte seulement le défaut.
+- **Nouvelle détection : la « fuite de noms de comptes » (énumération d'utilisateurs).** Sur un
+  formulaire de connexion ou de « mot de passe oublié », un site mal réglé répond différemment selon que
+  le compte existe ou non — ce qui permet à un attaquant de dresser la liste des vrais comptes. Hades
+  envoie quelques essais inoffensifs (jamais un vrai mot de passe) et ne signale un problème que si la
+  différence est **fiable et reproductible**, pour éviter les fausses alertes.
+
+**Les mots nouveaux**
+
+- **CI (intégration continue)** : un robot qui relance automatiquement tous les tests à chaque
+  changement, pour attraper une régression avant qu'elle n'arrive dans le projet.
+- **WebSocket** : une connexion qui reste ouverte entre le navigateur et le serveur pour échanger des
+  messages en temps réel (chat, notifications, jeux…).
+- **CSWSH (Cross-Site WebSocket Hijacking)** : détournement d'une WebSocket authentifiée par un site
+  tiers, quand le serveur ne vérifie pas d'où vient la connexion.
+- **Énumération d'utilisateurs** : déduire quels comptes existent en observant que le site ne répond pas
+  pareil pour un compte réel et pour un compte bidon.
+
+**Pourquoi ça compte**
+
+Les trois chantiers CI rendent le projet plus fiable : on ne découvrira plus par surprise qu'une partie
+de Hades est cassée sur une plateforme ou dans Docker. Les deux nouvelles détections élargissent la
+couverture vers deux failles classiques et crédibles (OWASP), tout en restant « détection seulement ».
+
+**La suite**
+
+Prochaine tâche prévue : l'indicateur de « HTTP request smuggling » (détection prudente d'un signal de
+désynchronisation), ou l'allègement du README (trop long pour un premier lecteur).
+
+
 ## 2026-12-07 — grand rangement des tests + une nouvelle détection (qualité des « jetons de session »)
 
 Deux chantiers aujourd'hui : d'abord un gros rangement interne pour que le projet reste maintenable, puis
