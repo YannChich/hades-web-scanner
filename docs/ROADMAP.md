@@ -108,10 +108,13 @@ natively for Hades' Python CLI architecture — no code is copied.
   timestamp counters, <64-bit effective entropy, and non-rotating ids (CWE-384 fixation). Entropy is
   the keyspace rate with a Shannon-skew floor; 10 unit tests. In the active web profile, skipped in
   safe mode.)*
-- [ ] **Track-1 — WebSocket discovery + CSWSH indicator** (`scanner/web/websocket_detect.py`): find
+- [x] **Track-1 — WebSocket discovery + CSWSH indicator** (`scanner/web/websocket_detect.py`): find
   `ws://`/`wss://` endpoints referenced in crawled HTML/JS, open the handshake with a foreign `Origin`
   and flag the server accepting it without validation (cross-site WebSocket hijacking indicator,
-  CWE-346). Detection-only; never sends application messages.
+  CWE-346). Detection-only; never sends application messages. *(Shipped 2026-12-08: two stages —
+  passive discovery (bare URLs + `new WebSocket(...)` constructors, relative paths resolved against
+  the page scheme) always runs; the CSWSH handshake probe (handshake only, verified via a recomputed
+  `Sec-WebSocket-Accept`, never a frame) is gated out of safe mode. 11 tests.)*
 - [ ] **Track-1 — Username / account enumeration indicator** (`scanner/vulns/user_enum.py`): compare
   login and password-reset responses for a known-absent vs a plausible account (status, body length,
   timing) and flag a reliable differential that discloses valid usernames (WSTG-IDNT-04, CWE-204).
@@ -271,6 +274,17 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-08 — **Track-1: WebSocket discovery + CSWSH indicator (`websocket_detect`).** New
+  detection-first web module (CWE-346 / A05 / T1590→T1190). Stage 1 (passive, always): parses crawled
+  HTML/JS for `ws://`/`wss://` references and `new WebSocket(...)` constructors (relative paths
+  resolved against the page's scheme, deduped) and reports the endpoints as attack surface. Stage 2
+  (active, safe-mode-gated): sends the handshake *only* with a deliberately foreign `Origin` and flags
+  a cross-site WebSocket hijacking indicator (MEDIUM, verified) when the server completes the upgrade
+  (101 + a recomputed, matching `Sec-WebSocket-Accept`) instead of rejecting it; a rejected handshake
+  is INFO "origin appears validated". Hades never sends a WebSocket frame — it stops at the handshake,
+  keeping it a detection tool, not an attack framework. Wired into the web-active profile, taxonomy
+  and nuclei map (module count 83 → 84); 11 tests; suite 977 → 988 green.
 
 - 2026-12-08 — **Engineering-hardening sprint: CI OS matrix + optional-extras job + Docker smoke.** Three
   CI items cleared. (1) The `test` job gained `windows-latest` and `macos-latest` (Python 3.12) alongside
