@@ -4459,3 +4459,74 @@ class TestSmuggleDetect:
                                           "clte": 10.0, "tecl": 0.3}))
         out = smuggle_detect.run(_FakeSmuggleEngine(exploit=True))
         assert all("Indicator" not in f.title for f in out)
+
+
+class TestSmuggleDetectSocket:
+    """Exercise the real `_send_raw` I/O seam against a loopback TCP server (no mocking) so the actual
+    timing/hang measurement is proven, not just the decision logic above."""
+
+    @staticmethod
+    def _server(behavior: str):
+        """One-shot loopback server. 'fast' replies immediately; 'hang' accepts but never responds."""
+        import socket as _socket
+        import threading
+        import time as _time
+
+        srv = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        srv.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        def serve():
+            try:
+                conn, _ = srv.accept()
+                try:
+                    conn.recv(4096)
+                    if behavior == "fast":
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    else:
+                        _time.sleep(2.0)   # hold the socket open without answering
+                finally:
+                    conn.close()
+            except OSError:
+                pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        return srv, port
+
+    def test_send_raw_fast_response(self):
+        from scanner.vulns import smuggle_detect
+
+        srv, port = self._server("fast")
+        try:
+            tgt = smuggle_detect._Target("127.0.0.1", port, False, "/")
+            elapsed = smuggle_detect._send_raw(tgt, smuggle_detect._build_request(tgt, "baseline"), 2.0)
+            assert elapsed is not None and elapsed < 1.0
+        finally:
+            srv.close()
+
+    def test_send_raw_hang_hits_timeout(self):
+        from scanner.vulns import smuggle_detect
+
+        srv, port = self._server("hang")
+        try:
+            tgt = smuggle_detect._Target("127.0.0.1", port, False, "/")
+            elapsed = smuggle_detect._send_raw(tgt, smuggle_detect._build_request(tgt, "clte"), 0.5)
+            # No response before the read timeout → capped at the timeout (a "hang").
+            assert elapsed == 0.5
+        finally:
+            srv.close()
+
+    def test_send_raw_connection_refused_is_none(self):
+        import socket as _socket
+
+        from scanner.vulns import smuggle_detect
+
+        # Grab a free port then close it, so nothing is listening → connection refused → no signal.
+        s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        tgt = smuggle_detect._Target("127.0.0.1", port, False, "/")
+        assert smuggle_detect._send_raw(tgt, b"GET / HTTP/1.1\r\n\r\n", 1.0) is None
