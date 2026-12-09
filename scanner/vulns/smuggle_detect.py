@@ -145,7 +145,7 @@ def _send_raw(target: _Target, payload: bytes, read_timeout: float) -> float | N
         start = time.monotonic()
         try:
             sock.recv(1)
-        except (socket.timeout, TimeoutError):
+        except TimeoutError:                         # socket.timeout is an alias since 3.10
             return read_timeout                      # never answered → a hang, capped at the timeout
         return time.monotonic() - start
     except OSError as exc:
@@ -271,7 +271,7 @@ def run(engine: ScanEngine) -> list[Finding]:
              "confidence": "medium"})]
 
     exploit = getattr(engine, "exploit", False)
-    for variant, label, probe_times in signalled:
+    for _variant, label, probe_times in signalled:
         hang = max(t for t in probe_times if t is not None)
         evidence_lines = [
             ev.note(f"variant: {label} (ambiguous Content-Length + Transfer-Encoding)"),
@@ -311,5 +311,5 @@ def run(engine: ScanEngine) -> list[Finding]:
             raw))
 
     logger.info(f"smuggle_detect: {len(signalled)} desync indicator(s) "
-                f"({', '.join(l for _, l, _ in signalled)}); baseline ~{baseline:.2f}s")
+                f"({', '.join(lbl for _, lbl, _ in signalled)}); baseline ~{baseline:.2f}s")
     return findings
