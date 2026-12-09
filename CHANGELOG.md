@@ -7,6 +7,25 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **HTTP request-smuggling (desync) indicator** (`scanner/vulns/smuggle_detect.py`). A detection-first,
+  **timing-only** CL.TE / TE.CL probe (CWE-444 / A05, MITRE T1190): it times a well-formed request
+  against two deliberately-ambiguous Content-Length + Transfer-Encoding payloads sent on an isolated,
+  immediately-closed `Connection: close` socket. A reproducible hang while the baseline stays fast flags
+  a desync (HIGH) — so a slow or unresponsive target can't false-positive. It **never splits a request
+  or poisons a shared queue**; request-splitting confirmation is deliberately not implemented (that
+  would make Hades an attack framework). Gated out of safe/passive mode and skipped when a proxy is
+  configured; wired into the `full` vuln profile, taxonomy and tool map. `--exploit` adds a stricter
+  timing-only confirmation round (extra repetitions + a fast control between them) that upgrades the
+  indicator to `verified`.
+
+### Changed
+- **README slimmed** from 767 to ~205 lines. The deep per-feature / per-flag / per-module content moved
+  into `docs/FEATURES.md` (full feature set + report-badge guide), `docs/USAGE.md` (install, every flag,
+  scan profiles, external-tool integrations, example output) and `docs/MODULES.md` (module catalogue +
+  red-team profiles + cross-referenced integrations); the README now opens with the overview, quick
+  start, one screenshot and a Documentation table linking all three. Content was moved, nothing deleted.
+
+### Added (earlier)
 - **External tool integrations** (`scanner/integrations/`). Hades optionally drives **Nmap** (`-sV`
   service/version + OS on the resolved host) and **Gobuster** (fast content discovery) when they're
   installed, degrading gracefully to a single INFO install-hint when they're not — offered as
