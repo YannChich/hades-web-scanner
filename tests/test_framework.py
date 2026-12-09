@@ -213,7 +213,7 @@ class TestVerificationStatus:
             raw={"verified": True, "verification": "true/false pages differ"},
         )
         path = generate_json([f], "http://t", 10, output_path=str(tmp_path))
-        data = json.loads(open(path).read())
+        data = json.loads(open(path, encoding="utf-8").read())
         finding = data["findings"][0]
         assert finding["verified"] is True
         assert finding["verification"] == "true/false pages differ"
@@ -229,9 +229,9 @@ class TestVerificationStatus:
             raw={"verified": True, "verification": "boolean split"},
         )
         unverified = Finding(module="headers_check", title="Missing HSTS", description="d", severity=Severity.LOW)
-        html = open(generate_html([verified], "http://t", 10, output_path=str(tmp_path))).read()
+        html = open(generate_html([verified], "http://t", 10, output_path=str(tmp_path)), encoding="utf-8").read()
         assert '<span class="v-badge"' in html and "boolean split" in html
-        html2 = open(generate_html([unverified], "http://t", 90, output_path=str(tmp_path))).read()
+        html2 = open(generate_html([unverified], "http://t", 90, output_path=str(tmp_path)), encoding="utf-8").read()
         assert '<span class="v-badge"' not in html2  # CSS defines .v-badge; no span is rendered
 
     def test_console_shows_verified_marker(self):
