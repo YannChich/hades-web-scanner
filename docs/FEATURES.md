@@ -24,7 +24,7 @@ evidence**, and every piece of evidence comes with the next move.
 ## Features
 
 **Detection engine**
-- 56 modules across reconnaissance, web/misconfiguration analysis and active vulnerability detection.
+- 57 modules across reconnaissance, web/misconfiguration analysis and active vulnerability detection.
 - Shared, rate-limited crawler feeds every module the same parameters, forms, links and emails.
 - Anti-noise baselines (catch-all 200, blanket 403/5xx, accept-all ports, soft-404) keep results accurate.
 - **Evidence-grade findings:** every actionable finding carries a structured proof block — the exact

@@ -36,11 +36,12 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 `secrets_scan` (exposed cloud/SaaS credentials &amp; private keys) &middot;
 `websocket_detect` (WebSocket endpoint discovery + cross-site WebSocket hijacking / CSWSH indicator)
 
-## Vulnerability Detection (20)
+## Vulnerability Detection (21)
 
 `sqli_detect` &middot; `nosqli_detect` &middot; `xss_detect` &middot; `command_injection` &middot;
 `ssti_detect` &middot; `lfi_detect` &middot; `open_redirect` &middot;
 `crlf_detect` (CRLF injection / HTTP response-splitting) &middot;
+`smuggle_detect` (HTTP request-smuggling CL.TE/TE.CL desync indicator &mdash; timing-only, CWE-444) &middot;
 `ssi_detect` (Server-Side Includes injection &mdash; CWE-97) &middot; `ssrf_detect` &middot;
 `xxe_detect` &middot; `deser_detect` (insecure-deserialization indicators) &middot; `jwt_attacks`
 &middot; `auth_bypass` &middot; `idor_detect` (IDOR / BOLA &mdash; access control) &middot;

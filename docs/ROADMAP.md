@@ -126,10 +126,17 @@ natively for Hades' Python CLI architecture — no code is copied.
   control vs common candidates (admin/administrator/test), differential must reproduce + the two
   controls must agree first, submitted identity stripped before length comparison so a username echo
   can't false-positive; never submits a real password. 7 tests.)*
-- [ ] **Track-2 — HTTP request-smuggling *indicator*** (`scanner/vulns/smuggle_detect.py`): a
+- [x] **Track-2 — HTTP request-smuggling *indicator*** (`scanner/vulns/smuggle_detect.py`): a
   conservative, detection-first CL.TE / TE.CL timing probe (reframed from "attack framework" to a
   verification check) that flags a desync *signal* only; the active confirmation that actually splits a
   request stays behind `--exploit` and authorised-use banners. No queue poisoning is ever performed.
+  *(Shipped 2026-12-09: timing-only CL.TE and TE.CL probes sent on an isolated `Connection: close`
+  socket that is closed immediately — nothing is ever smuggled onto a reusable connection. A desync is
+  flagged (HIGH, CWE-444) only when the hang reproduces across every attempt and a well-formed baseline
+  stays fast, so a slow/unresponsive target can't false-positive; probes are gated out of safe mode and
+  skipped when a proxy is configured. Request-splitting confirmation is deliberately NOT implemented —
+  that would make Hades an attack framework; `--exploit` only runs a stricter timing-only round (more
+  reps + a fast control between them) to upgrade the indicator to `verified`. 15 tests.)*
 - [x] **Track-3 — `dns_check` taxonomy + CAA/DNSSEC severity tuning**: give `dns_check` a
   `FINDING_TAXONOMY` entry (it currently has none, so its findings carry no CWE/OWASP tag) and let the
   per-finding CWE vary (email-spoofing vs CWE-200 info-disclosure for AXFR). Pure accuracy win.
@@ -282,6 +289,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-09 — **Track-2: HTTP request-smuggling (desync) indicator (`smuggle_detect`).** New
+  detection-first vuln module (CWE-444 / A05, MITRE T1190). Times a well-formed request against two
+  deliberately-ambiguous CL/TE payloads (CL.TE and TE.CL) on an isolated, immediately-closed socket; a
+  reproducible hang while the baseline stays fast flags a desync (HIGH). Timing-only — never splits a
+  request or poisons a queue. Gated out of safe mode, skipped behind a proxy; wired into the `full`
+  vuln profile, taxonomy and tool map. `--exploit` adds a stricter timing-only confirmation round that
+  upgrades the indicator to `verified`. 15 tests; suite 997 → 1012 green.
 - 2026-12-09 — **README slimmed (hardening sprint).** Trimmed the README 767 → 205 lines by moving the
   deep content into `docs/`: `docs/FEATURES.md` (full feature set + report-badge guide), `docs/USAGE.md`
   (install, every flag, scan profiles, external-tool integrations, example output) and `docs/MODULES.md`
