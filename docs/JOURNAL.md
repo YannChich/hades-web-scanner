@@ -4,6 +4,65 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-09 — un mode d'emploi plus clair + une nouvelle détection (« smuggling »)
+
+Journée en deux temps : d'abord j'ai rendu la page d'accueil du projet beaucoup plus lisible, puis j'ai
+ajouté une nouvelle détection sérieuse et prudente, avec tous ses tests.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **J'ai raccourci le mode d'emploi (le README) de 767 à ~205 lignes.** Avant, la première page du
+  projet était un pavé de 48 Ko qui décourageait un nouvel arrivant. Je n'ai rien supprimé : j'ai
+  déplacé les détails dans trois fiches dédiées (`docs/FEATURES.md` pour toutes les fonctionnalités,
+  `docs/USAGE.md` pour l'installation et chaque option, `docs/MODULES.md` pour la liste des modules). Le
+  README va maintenant à l'essentiel (c'est quoi, comment l'installer, une capture d'écran) et renvoie
+  vers ces fiches. Un visiteur comprend Hades en 30 secondes.
+- **Nouvelle détection : le « smuggling » de requêtes HTTP (désynchronisation).** C'est une faille où
+  deux serveurs placés l'un derrière l'autre (par ex. un « videur » à l'entrée et le vrai serveur
+  derrière) ne sont pas d'accord sur l'endroit où une requête se termine. Un attaquant peut en profiter
+  pour « glisser » le début d'une requête en douce et empoisonner la réponse envoyée à un autre
+  visiteur. Hades sait maintenant repérer ce défaut.
+- **Comment Hades le détecte sans rien casser : uniquement avec un chronomètre.** Il envoie une requête
+  volontairement ambiguë et mesure si le serveur « se fige » en attendant la suite. S'il se fige à chaque
+  fois alors qu'une requête normale répond vite, c'est le signe d'une désynchronisation (signalé en
+  **HIGH**). Point important : Hades ne « glisse » jamais vraiment de requête et ne gêne jamais les
+  autres visiteurs — il ouvre une connexion isolée, mesure le temps, puis la ferme aussitôt.
+- **Zéro fausse alerte par prudence.** Le problème n'est signalé que si le « figeage » se répète à tous
+  les essais ET qu'une requête normale reste rapide. Un site simplement lent ou en panne ne déclenche
+  donc jamais d'alerte à tort. La détection est aussi désactivée en mode « discret/passif » et ignorée
+  si on passe par un proxy (le chronomètre n'aurait plus de sens).
+- **La vérification plus poussée reste optionnelle et volontairement limitée.** Avec l'option
+  `--exploit`, Hades refait une série de mesures plus stricte pour monter en confiance (le résultat passe
+  « vérifié »), mais il reste sur du chronométrage : il ne fabrique jamais d'attaque réelle. C'est un
+  choix assumé — Hades est un outil de **détection**, pas une boîte à outils d'attaque.
+- **18 tests pour cette nouvelle détection.** 15 pour la logique de décision (quand signaler, quand se
+  taire, les garde-fous) et 3 qui lancent un vrai petit serveur local pour vérifier que le chronométrage
+  fonctionne pour de bon. Tout est au vert : la suite de tests passe de 997 à 1015.
+
+**Les mots nouveaux**
+
+- **Request smuggling (ou désynchronisation / « desync »)** : une faille où deux serveurs en cascade ne
+  s'accordent pas sur la fin d'une requête, ce qui permet d'en glisser une seconde en cachette.
+- **CL.TE / TE.CL** : les deux façons classiques dont ce désaccord se produit, selon lequel des deux
+  serveurs fait confiance à l'en-tête `Content-Length` (CL) et lequel fait confiance à
+  `Transfer-Encoding` (TE).
+- **CWE-444** : le numéro de référence officiel de ce type de faille (« interprétation incohérente des
+  requêtes HTTP »).
+- **README** : le fichier d'accueil d'un projet, la première chose qu'on lit en arrivant.
+
+**Pourquoi ça compte**
+
+Un README clair fait qu'un pentester (ou un recruteur) comprend tout de suite ce que fait Hades et lui
+donne envie de l'essayer. Et le smuggling est une faille grave mais redoutée à tester, car une détection
+maladroite peut perturber un vrai site : la version de Hades, uniquement basée sur le chronomètre et sans
+jamais rien « glisser », est justement ce qu'un professionnel prudent attend sur une cible autorisée.
+
+**La suite**
+
+Reprendre la rotation des trois axes : soit affiner la nouvelle détection (par ex. ajouter la variante
+« TE.TE » avec en-tête masqué), soit, côté hygiène du dépôt, préparer les versions officielles (étiquettes
+de version + pages de « release » GitHub).
+
 ## 2026-12-08 — solidité de la « chaîne de fabrication » + deux nouvelles détections
 
 Journée équilibrée : d'abord trois améliorations de la « machine à vérifier le code » (la CI), puis deux
