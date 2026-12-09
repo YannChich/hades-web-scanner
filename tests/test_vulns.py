@@ -4261,3 +4261,201 @@ class TestUserEnum:
                         transport=httpx.MockTransport(lambda r: httpx.Response(200)))
         findings = user_enum.run(eng)
         assert findings[0].title.endswith("No Auth Forms Found")
+
+
+# ---------------------------------------------------------------------------
+# smuggle_detect — HTTP request-smuggling (CL.TE/TE.CL) timing indicator
+# ---------------------------------------------------------------------------
+
+class _FakeSmuggleEngine:
+    """Minimal engine stub — smuggle_detect only reads url / is_safe_mode / proxy / exploit."""
+
+    def __init__(self, url="http://smug.example.com/", safe=False, proxy=None, exploit=False):
+        self.url = url
+        self.proxy = proxy
+        self.exploit = exploit
+        self._safe = safe
+
+    def is_safe_mode(self):
+        return self._safe
+
+
+def _variant_of(payload: bytes) -> str:
+    if b"Content-Length: 4" in payload:
+        return "clte"
+    if b"Content-Length: 6" in payload:
+        return "tecl"
+    return "baseline"
+
+
+def _fake_sender(timings):
+    """Build a fake _send_raw. `timings` maps a variant to a fixed float, None, or a list of values
+    consumed in order (the last value repeats once the list is exhausted)."""
+    seqs = {k: (list(v) if isinstance(v, list) else None) for k, v in timings.items()}
+
+    def send(target, payload, read_timeout):
+        v = _variant_of(payload)
+        val = timings[v]
+        if isinstance(val, list):
+            lst = seqs[v]
+            return lst.pop(0) if len(lst) > 1 else lst[0]
+        return val
+
+    return send
+
+
+class TestSmuggleDetect:
+    def test_target_parsing(self):
+        from scanner.vulns import smuggle_detect
+
+        t = smuggle_detect._target(_FakeSmuggleEngine(url="https://host.tld/app"))
+        assert t.host == "host.tld" and t.port == 443 and t.tls is True and t.path == "/app"
+
+        t2 = smuggle_detect._target(_FakeSmuggleEngine(url="http://host.tld:8080"))
+        assert t2.port == 8080 and t2.tls is False and t2.path == "/"
+
+        # Non-http scheme → not a raw-socket target.
+        assert smuggle_detect._target(_FakeSmuggleEngine(url="redis://host.tld:6379")) is None
+
+    def test_build_request_bytes(self):
+        from scanner.vulns import smuggle_detect
+
+        tgt = smuggle_detect._Target("h.tld", 443, True, "/")
+        clte = smuggle_detect._build_request(tgt, "clte")
+        tecl = smuggle_detect._build_request(tgt, "tecl")
+        base = smuggle_detect._build_request(tgt, "baseline")
+
+        # Both desync variants carry BOTH length headers (the ambiguity); baseline carries only TE.
+        assert b"Content-Length: 4" in clte and b"Transfer-Encoding: chunked" in clte
+        assert b"Content-Length: 6" in tecl and b"Transfer-Encoding: chunked" in tecl
+        assert b"Content-Length" not in base and b"0\r\n\r\n" in base
+        # Isolated socket — never reused.
+        for p in (clte, tecl, base):
+            assert b"Connection: close" in p
+        with pytest.raises(ValueError):
+            smuggle_detect._build_request(tgt, "bogus")
+
+    def test_is_hang_guards(self):
+        from scanner.vulns import smuggle_detect
+
+        # A real hang: close to the read timeout and far slower than baseline.
+        assert smuggle_detect._is_hang(10.0, baseline=0.2, read_timeout=10.0) is True
+        # Fast response is never a hang.
+        assert smuggle_detect._is_hang(0.3, baseline=0.2, read_timeout=10.0) is False
+        # Uniformly slow target (baseline already high) must not trip the relative guard.
+        assert smuggle_detect._is_hang(10.0, baseline=7.0, read_timeout=10.0) is False
+        # None (connection error) is never a hang.
+        assert smuggle_detect._is_hang(None, baseline=0.2, read_timeout=10.0) is False
+
+    def test_evaluate_requires_all_reps(self):
+        from scanner.vulns import smuggle_detect
+
+        assert smuggle_detect._evaluate(0.2, [10.0, 10.0], 10.0) is True
+        assert smuggle_detect._evaluate(0.2, [10.0, 0.3], 10.0) is False   # one fluke → no signal
+        assert smuggle_detect._evaluate(0.2, [], 10.0) is False
+
+    def test_non_http_returns_nothing(self):
+        from scanner.vulns import smuggle_detect
+
+        assert smuggle_detect.run(_FakeSmuggleEngine(url="ftp://host.tld")) == []
+
+    def test_safe_mode_skips(self):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        out = smuggle_detect.run(_FakeSmuggleEngine(safe=True))
+        assert len(out) == 1 and out[0].severity == Severity.INFO
+        assert out[0].raw["skipped"] == "safe_mode"
+
+    def test_proxy_skips(self):
+        from scanner.vulns import smuggle_detect
+
+        out = smuggle_detect.run(_FakeSmuggleEngine(proxy="http://127.0.0.1:8080"))
+        assert out[0].raw["skipped"] == "proxy"
+
+    def test_no_baseline_response(self, monkeypatch):
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": None, "clte": None, "tecl": None}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        assert out[0].raw["skipped"] == "no_baseline"
+
+    def test_slow_baseline_skips(self, monkeypatch):
+        from scanner.vulns import smuggle_detect
+
+        # Even a valid request is near the timeout → can't distinguish a desync from latency.
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 7.5, "clte": 10.0, "tecl": 10.0}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        assert out[0].raw["skipped"] == "slow_baseline"
+
+    def test_clean_server_no_signal(self, monkeypatch):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": 0.3, "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        assert len(out) == 1 and out[0].severity == Severity.INFO
+        assert "No Desync Signal" in out[0].title
+
+    def test_clte_desync_detected(self, monkeypatch):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": 10.0, "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine(exploit=False))
+        hi = [f for f in out if f.severity == Severity.HIGH]
+        assert len(hi) == 1
+        f = hi[0]
+        assert "CL.TE" in f.title
+        assert f.cwe == "CWE-444"
+        assert f.verified is False            # detection-first: a timing indicator, not proof
+        assert "nuclei" in f.redteam_tools
+        assert any("hung" in line for line in f.raw["evidence"])
+
+    def test_both_variants_detected(self, monkeypatch):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": 10.0, "tecl": 10.0}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        hi = [f for f in out if f.severity == Severity.HIGH]
+        assert len(hi) == 2
+        assert {"HTTP Request Smuggling Indicator (CL.TE)",
+                "HTTP Request Smuggling Indicator (TE.CL)"} == {f.title for f in hi}
+
+    def test_flaky_hang_not_reported(self, monkeypatch):
+        from scanner.vulns import smuggle_detect
+
+        # Hangs once then answers fast — not reproducible, so no signal (default 2 reps).
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": [10.0, 0.3], "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        assert all("Indicator" not in f.title for f in out)
+
+    def test_exploit_marks_verified(self, monkeypatch):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": 10.0, "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine(exploit=True))
+        f = [f for f in out if f.severity == Severity.HIGH][0]
+        assert f.verified is True
+        assert f.raw["confidence"] == "high"
+        assert "no request splitting" in f.verification
+
+    def test_exploit_control_hang_suppresses(self, monkeypatch):
+        from scanner.vulns import smuggle_detect
+
+        # Baseline is fast for the two measurement calls, then the in-loop control also hangs → the
+        # target started stalling on everything, so the clte hang is treated as unreliable.
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": [0.1, 0.1, 8.0, 8.0],
+                                          "clte": 10.0, "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine(exploit=True))
+        assert all("Indicator" not in f.title for f in out)
