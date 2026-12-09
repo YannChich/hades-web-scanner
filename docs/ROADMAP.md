@@ -83,9 +83,13 @@
   `--version`/`--help` smoke commands through the entrypoint.)*
 - [x] **`SECURITY.md` — responsible-disclosure policy.** For an offensive/red-team tool this is
   expected: how to report a vulnerability in Hades itself, supported versions, contact. Short file.
-- [ ] **Slim the README.** 765 lines / ~48 KB is too long to land a first-time reader. Trim to a tight
+- [x] **Slim the README.** 765 lines / ~48 KB is too long to land a first-time reader. Trim to a tight
   overview (what it is, install, quick start, one screenshot, safety/authorised-use note) and move the
-  deep per-flag/per-module content into `docs/`. Content moves, nothing is deleted.
+  deep per-flag/per-module content into `docs/`. Content moves, nothing is deleted. *(Shipped 2026-12-09:
+  README trimmed 767 → 205 lines; the full Features/Report-badge content moved to `docs/FEATURES.md`,
+  install + every flag + profiles + external tools + example output to `docs/USAGE.md`, and the module
+  catalogue + red-team profiles + cross-referenced integrations to `docs/MODULES.md`, with a
+  Documentation table in the README linking all three. Nothing deleted.)*
 - [ ] **Release process — tags + GitHub Releases.** Once packaging lands, cut SemVer git tags and
   GitHub Releases from the `CHANGELOG.md` entries, so there are versioned, citable releases rather than
   a moving `main`.
@@ -278,6 +282,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-09 — **README slimmed (hardening sprint).** Trimmed the README 767 → 205 lines by moving the
+  deep content into `docs/`: `docs/FEATURES.md` (full feature set + report-badge guide), `docs/USAGE.md`
+  (install, every flag, scan profiles, external-tool integrations, example output) and `docs/MODULES.md`
+  (module catalogue + red-team profiles + cross-referenced integrations). README now opens with the
+  overview, quick start, one screenshot and a Documentation table; nothing was deleted.
 - 2026-12-08 — **Track-1: username/account-enumeration oracle detector (`user_enum`).** New
   detection-first vuln module (CWE-204 / A07, WSTG-IDNT-04). Discovers login and password-reset forms
   in the crawl and, outside safe mode on a capped budget, submits benign invalid credentials — a random
