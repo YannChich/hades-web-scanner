@@ -2132,6 +2132,97 @@ class TestSRICheck:
         assert config.FINDING_TAXONOMY["sri_check"]["owasp"].startswith("A08")
 
 
+class TestJsLibs:
+    def _run(self, pages):
+        from scanner.web.js_libs import run
+
+        return run(_FakeCrawlEngine(pages))
+
+    def _vuln(self, fs):
+        return [f for f in fs if f.raw.get("library")]
+
+    def test_old_jquery_flagged_medium_with_cve(self):
+        html = '<script src="https://code.jquery.com/jquery-3.4.1.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].severity is Severity.MEDIUM
+        assert hit[0].raw["library"] == "jQuery" and hit[0].raw["version"] == "3.4.1"
+        assert "CVE-2020-11022" in hit[0].raw["cve"]
+        assert hit[0].cwe == "CWE-1104"
+
+    def test_current_jquery_not_flagged(self):
+        html = '<script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+        assert fs[0].severity is Severity.INFO and "No Known-Vulnerable" in fs[0].title
+
+    def test_wordpress_ver_query_param_parsed(self):
+        html = '<script src="/wp-includes/js/jquery/jquery.min.js?ver=1.12.4"></script>'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["version"] == "1.12.4"
+
+    def test_angularjs_cdn_path_parsed_and_flagged(self):
+        html = '<script src="https://ajax.googleapis.com/ajax/libs/angularjs/1.6.9/angular.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["library"] == "AngularJS" and hit[0].raw["version"] == "1.6.9"
+
+    def test_handlebars_old_is_high_rce(self):
+        html = '<script src="/js/handlebars-4.7.6.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].severity is Severity.HIGH and hit[0].raw["library"] == "Handlebars"
+
+    def test_bootstrap_patched_4x_not_flagged(self):
+        html = '<script src="/vendor/bootstrap-4.6.0.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
+    def test_bootstrap_vulnerable_4x_flagged(self):
+        html = '<script src="/vendor/bootstrap-4.3.0.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["library"] == "Bootstrap" and hit[0].raw["version"] == "4.3.0"
+
+    def test_jquery_migrate_not_misattributed(self):
+        # jquery-migrate / jquery.validate must not be read as jQuery itself.
+        html = (
+            '<script src="/js/jquery-migrate-3.0.0.min.js"></script>'
+            '<script src="/js/jquery.validate.min.js"></script>'
+        )
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
+    def test_unknown_version_not_flagged(self):
+        # No readable version → no finding (low false-positive stance).
+        html = '<script src="/js/jquery.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
+    def test_same_lib_version_deduped_across_pages(self):
+        html = '<script src="/js/lodash-4.17.10.js"></script>'
+        fs = self._run({"https://t/a": html, "https://t/b": html})
+        hit = self._vuln(fs)
+        assert len(hit) == 1 and hit[0].raw["pages"] == 2
+
+    def test_version_compare_padding(self):
+        from scanner.web.js_libs import _lt
+
+        assert _lt("1.6.9", "1.8.0")
+        assert _lt("3.4", "3.5.0")
+        assert not _lt("4.6.0", "4.3.1")
+        assert not _lt("3.5.0", "3.5.0")  # equal is not "below"
+
+    def test_registered_in_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.js_libs" in config.PROFILE_MODULES["passive"]
+        assert "scanner.web.js_libs" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["js_libs"]["cwe"] == "CWE-1104"
+        assert config.FINDING_TAXONOMY["js_libs"]["owasp"].startswith("A06")
+
+
 class TestSecretsScan:
     # A realistic 36-char GitHub token body and a 40-char AWS secret body (not the docs example).
     _GH = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
