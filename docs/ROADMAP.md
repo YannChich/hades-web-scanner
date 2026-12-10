@@ -172,6 +172,30 @@ natively for Hades' Python CLI architecture — no code is copied.
   either finished (its findings checkpointed) or not. No mid-module persistence touches the
   threaded loop; the pool still runs unchanged, only the pending set is filtered.)*
 
+> **Fresh backlog (added 2026-12-10, force-de-proposition).** With the engineering-hardening sprint's
+> last item (release process) shipped and `js_libs` landed, these are the next high-value, in-scope,
+> detection-first gaps. Pick from these to keep the three-track rotation going.
+
+- [ ] **Track-1/3 — `js_libs` breadth.** Extend the retire.js-style detector to more widely-deployed
+  libraries with clean CVE ranges (Vue 2 EOL, DOMPurify sanitiser-bypass ranges, Underscore, Select2,
+  TinyMCE XSS, Axios SSRF <0.21.1, jQuery Validation, swfobject). Also read Bootstrap's version from a
+  `<link rel=stylesheet>` CSS URL (not just the JS `<script>`). Keep the confident-version-only, low-FP
+  stance and one CVE per range.
+- [ ] **Track-1 — Component inventory / SBOM-lite export.** Collate the technologies + versions that
+  `tech_stack`, `js_libs`, `cms_detect` and the CVE modules already detect into a single CycloneDX-style
+  component list in the JSON report (and a short "Components" panel in HTML). Pure aggregation of
+  existing findings — no new probing — but a big credibility + downstream-tooling win (feeds SCA/CI).
+- [ ] **Track-3 — `cookie_analysis` hardening.** Flag a session cookie set `SameSite=None` without
+  `Secure`, a `__Host-`/`__Secure-` prefixed cookie that violates its prefix contract (wrong `Path`/
+  `Domain`/missing `Secure`), and overly-broad `Domain` scoping. Accuracy win on an existing passive
+  module, with regression tests for each shape.
+- [ ] **Track-1 — `Permissions-Policy` / `Referrer-Policy` posture** (if not already covered by
+  `headers_check`): report a missing or over-permissive `Referrer-Policy` (leaks full URLs cross-origin)
+  and a missing `Permissions-Policy` (no restriction on camera/mic/geolocation/FLoC). Passive, LOW/INFO.
+- [ ] **Track-2 — gated active CSWSH confirmation** for `websocket_detect`: behind `--exploit`, after a
+  foreign-`Origin` handshake is accepted, send a single benign application-level ping frame and confirm
+  a response, upgrading the CSWSH indicator to `verified`. Detection stays handshake-only by default.
+
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
 - [x] **XXE detection** (`scanner/vulns/xxe_detect.py`): probe XML-accepting endpoints for external-
