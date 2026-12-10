@@ -4,6 +4,63 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-10 — des versions officielles pour Hades + repérage des vieilles librairies JavaScript
+
+Journée en deux parties : d'abord j'ai mis en place un vrai système de « versions officielles » pour
+Hades, puis j'ai ajouté une nouvelle détection qui repère les librairies JavaScript périmées et
+dangereuses sur un site.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades a maintenant des « versions » numérotées et figées (comme 1.0.0).** Jusqu'ici, il n'existait
+  qu'une seule version « en mouvement » qui changeait à chaque modification. Désormais, quand on décide
+  de publier une étape stable, il suffit de poser une étiquette `v1.0.0` et tout le reste se fait tout
+  seul : Hades vérifie que l'étiquette correspond bien au numéro de version du code, relance tous ses
+  tests pour être sûr que rien n'est cassé, construit le paquet installable, et publie une « release »
+  sur GitHub avec les notes du jour. Résultat : on peut dire « j'utilise Hades 1.0.0 » et savoir
+  exactement de quoi on parle.
+- **Les notes de version ne sont écrites qu'une seule fois.** J'ai créé un petit outil qui va chercher
+  automatiquement, dans le fichier d'historique (`CHANGELOG.md`), la partie correspondant à la version
+  publiée. Plus besoin de recopier les nouveautés à la main : on les écrit une fois, elles servent à la
+  fois d'historique et de notes de publication.
+- **J'ai préparé la toute première version 1.0.0** (sans la publier moi-même : la dernière petite étape,
+  poser l'étiquette publique, est volontairement laissée à toi, pour que ce soit une décision humaine).
+- **Nouvelle détection : les librairies JavaScript périmées et vulnérables.** Beaucoup de sites
+  utilisent des « boîtes à outils » JavaScript toutes faites (jQuery, Bootstrap, AngularJS…). Quand ces
+  boîtes sont dans une vieille version connue pour avoir une faille, le site hérite de la faille. Hades
+  sait maintenant lire la version de ces librairies directement dans les pages et prévenir quand elle
+  est trop vieille, en citant la référence officielle de la faille (le « CVE »).
+- **Comment il fait, sans rien attaquer.** Il regarde simplement l'adresse des fichiers chargés par la
+  page (par ex. `jquery-3.4.1.min.js`) ou la petite signature de version écrite en haut du fichier, puis
+  il compare au tableau des versions connues comme dangereuses. Pour éviter les fausses alertes, il ne
+  signale rien tant qu'il n'a pas lu une version précise et sûre.
+- **Beaucoup de tests pour garantir la fiabilité.** 26 nouveaux tests au total aujourd'hui ; la base de
+  tests passe de 1015 à 1039, tout au vert.
+
+**Les mots nouveaux**
+
+- **Release / version (SemVer)** : une « photo » figée et numérotée du projet à un instant donné. Le
+  numéro suit la règle `MAJEUR.MINEUR.CORRECTIF` (ex. 1.2.0) : on augmente le dernier chiffre pour une
+  correction, celui du milieu pour une nouveauté, le premier pour un gros changement.
+- **CHANGELOG** : le journal technique qui liste, version par version, ce qui a été ajouté, changé ou
+  corrigé.
+- **Librairie JavaScript** : un bloc de code tout fait et réutilisable qu'un site inclut pour gagner du
+  temps (gérer des menus, des animations, des formulaires…).
+- **CVE** : l'identifiant mondial unique d'une faille de sécurité connue (ex. `CVE-2020-11022`). Il
+  permet de retrouver la description officielle et le correctif.
+
+**Pourquoi ça compte**
+
+Les versions officielles rendent Hades plus sérieux et « citable » : un utilisateur peut installer une
+version précise, la référencer, et savoir qu'elle a passé tous les tests. Et la détection des vieilles
+librairies couvre l'une des causes les plus fréquentes de piratage de sites réels : du code tiers jamais
+mis à jour. C'est exactement ce que font les outils professionnels reconnus (retire.js, Dependency-Check).
+
+**La suite**
+
+Élargir cette nouvelle détection à d'autres librairies (Vue, DOMPurify, Axios…) et regrouper toutes les
+technologies détectées dans un inventaire type « SBOM » dans le rapport.
+
 ## 2026-12-09 — un mode d'emploi plus clair + une nouvelle détection (« smuggling »)
 
 Journée en deux temps : d'abord j'ai rendu la page d'accueil du projet beaucoup plus lisible, puis j'ai
