@@ -109,6 +109,7 @@ _WEB_PASSIVE: list[str] = [
     "scanner.web.cache_audit",
     "scanner.web.error_disclosure",
     "scanner.web.sri_check",
+    "scanner.web.js_libs",
     "scanner.web.secrets_scan",
     "scanner.web.dir_listing",
     "scanner.web.blacklist_check",
@@ -128,6 +129,7 @@ _WEB_ACTIVE: list[str] = [
     "scanner.web.openapi_discovery",
     "scanner.web.hpp_detect",
     "scanner.web.proto_pollution",
+    "scanner.web.websocket_detect",
 ]
 
 _VULNS: list[str] = [
@@ -139,6 +141,7 @@ _VULNS: list[str] = [
     "scanner.vulns.lfi_detect",
     "scanner.vulns.open_redirect",
     "scanner.vulns.crlf_detect",
+    "scanner.vulns.smuggle_detect",
     "scanner.vulns.ssi_detect",
     "scanner.vulns.ssrf_detect",
     "scanner.vulns.xxe_detect",
@@ -147,6 +150,7 @@ _VULNS: list[str] = [
     "scanner.vulns.auth_bypass",
     "scanner.vulns.idor_detect",
     "scanner.vulns.bruteforce",
+    "scanner.vulns.user_enum",
     "scanner.vulns.cve_mapping",
     "scanner.vulns.java4shell_detect",
     "scanner.vulns.php2shell_detect",
@@ -264,6 +268,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "lfi_detect":        {"cwe": "CWE-22",  "owasp": "A01:2021 Broken Access Control",              "mitre": ["T1083"]},
     "open_redirect":     {"cwe": "CWE-601", "owasp": "A01:2021 Broken Access Control",              "mitre": []},
     "crlf_detect":       {"cwe": "CWE-113", "owasp": "A03:2021 Injection",                          "mitre": ["T1190"]},
+    "smuggle_detect":    {"cwe": "CWE-444", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "ssi_detect":        {"cwe": "CWE-97",  "owasp": "A03:2021 Injection",                          "mitre": ["T1059"]},
     "hpp_detect":        {"cwe": "CWE-235", "owasp": "A03:2021 Injection",                          "mitre": ["T1190"]},
     "proto_pollution":   {"cwe": "CWE-1321", "owasp": "A03:2021 Injection",                         "mitre": ["T1190"]},
@@ -274,6 +279,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "auth_bypass":       {"cwe": "CWE-287", "owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1212"]},
     "idor_detect":       {"cwe": "CWE-639", "owasp": "A01:2021 Broken Access Control",              "mitre": ["T1190"]},
     "bruteforce":        {"cwe": "CWE-307", "owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1110"]},
+    "user_enum":         {"cwe": "CWE-204", "owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1589.002"]},
     "default_creds":     {"cwe": "CWE-1392","owasp": "A07:2021 Identification and Authentication Failures", "mitre": ["T1078.001"]},
     "cve_mapping":       {"cwe": "CWE-1035","owasp": "A06:2021 Vulnerable and Outdated Components",  "mitre": ["T1190"]},
     "java4shell_detect": {"cwe": "CWE-787", "owasp": "A06:2021 Vulnerable and Outdated Components",  "mitre": ["T1190"]},
@@ -292,6 +298,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "graphql_detect":    {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "host_header":       {"cwe": "CWE-644", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "csrf_detect":       {"cwe": "CWE-352", "owasp": "A01:2021 Broken Access Control",              "mitre": ["T1190"]},
+    "websocket_detect":  {"cwe": "CWE-346", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "debug_endpoints":   {"cwe": "CWE-215", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "openapi_discovery": {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1592"]},
     # security.txt posture has no single CWE (it is a disclosure-process maturity signal, not a
@@ -318,6 +325,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "cache_audit":       {"cwe": "CWE-525", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1213"]},
     "error_disclosure":  {"cwe": "CWE-209", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1592"]},
     "sri_check":         {"cwe": "CWE-353", "owasp": "A08:2021 Software and Data Integrity Failures","mitre": ["T1195.002"]},
+    "js_libs":           {"cwe": "CWE-1104","owasp": "A06:2021 Vulnerable and Outdated Components",  "mitre": ["T1592.002"]},
     # ── External-tool integrations ──
     "nmap_scan":         {"cwe": "CWE-668", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1046"]},
 }
@@ -461,6 +469,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "lfi_detect":        ["nuclei"],
     "open_redirect":     ["nuclei"],
     "crlf_detect":       ["nuclei"],
+    "smuggle_detect":    ["nuclei"],
     "ssi_detect":        ["nuclei"],
     "hpp_detect":        ["nuclei"],
     "proto_pollution":   ["nuclei"],
@@ -472,6 +481,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "cors_check":        ["nuclei"],
     "crossdomain_policy":["nuclei"],
     "csrf_detect":       ["nuclei"],
+    "websocket_detect":  ["nuclei"],
     "clickjacking":      ["nuclei"],
     "headers_check":     ["nuclei"],
     "security_txt":      ["nuclei"],
@@ -480,6 +490,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "cache_audit":       ["nuclei"],
     "error_disclosure":  ["nuclei"],
     "sri_check":         ["nuclei"],
+    "js_libs":           ["retire.js", "nuclei"],
     "secrets_scan":      ["truffleHog", "GitHarvester"],
     "debug_endpoints":   ["nuclei"],
     "openapi_discovery": ["nuclei"],
@@ -492,6 +503,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "default_creds":   ["Hydra"],
     "auth_bypass":     ["nuclei"],
     "idor_detect":     ["nuclei"],
+    "user_enum":       ["Hydra", "nuclei"],
     # ── AI / LLM (external red-team tools — not in the RedTeam-Tools catalogue) ──
     "llm_recon":       ["garak", "PyRIT", "promptfoo", "promptmap", "nuclei"],
     # ── Active exploitation engagement ──
