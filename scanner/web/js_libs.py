@@ -1,0 +1,270 @@
+"""
+js_libs — flag known-vulnerable front-end JavaScript libraries by version (retire.js-style).
+
+``tech_stack`` already *detects* which JS libraries and versions a page ships, but reports them only
+as INFO context. This module takes the next step: it compares the detected version of a handful of
+very widely used libraries (jQuery, jQuery UI, AngularJS, Bootstrap, Lodash, Moment.js, Handlebars)
+against a small, curated table of **documented vulnerable version ranges** and raises a finding when
+the shipped version is known to be affected — the same idea as OWASP *retire.js* / Dependency-Check,
+reimplemented natively for Hades' crawl.
+
+OWASP files outdated, vulnerable client-side dependencies under **A06:2021 — Vulnerable and Outdated
+Components** (CWE-1104 *Use of Unmaintained Third Party Components*, with the per-CVE weakness, usually
+XSS/CWE-79 or prototype pollution/CWE-1321, named in the finding).
+
+The module is **passive and detection-only**: it parses the HTML Hades already fetched, extracts the
+library + version from ``<script src>`` URLs (filenames, CDN path segments, WordPress ``?ver=``), and
+never sends an exploit. To stay low-false-positive it reports **only** a version it confidently
+extracted that falls inside a documented vulnerable range — a library whose version can't be read is
+left unreported.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from urllib.parse import urljoin
+
+from bs4 import BeautifulSoup
+from loguru import logger
+
+from scanner import evidence as ev
+from scanner.engine import Finding, ScanEngine, Severity
+
+MODULE = "js_libs"
+
+_MAX_PAGES = 8  # example pages listed per finding
+
+
+@dataclass(frozen=True)
+class _Vuln:
+    """A documented vulnerable range: versions ``< below`` (and ``>= at_least`` when set) are affected."""
+
+    below: str
+    cve: str
+    severity: Severity
+    summary: str
+    at_least: str | None = None
+
+
+@dataclass(frozen=True)
+class _Lib:
+    """A tracked library: how to read its version from a ``src`` URL, and its vulnerable ranges."""
+
+    name: str
+    patterns: list[str]
+    vulns: list[_Vuln] = field(default_factory=list)
+
+
+# Curated, conservative table. Each range is tied to a well-known CVE so a finding is defensible.
+# Ranges are ordered most-severe first within a library; the first matching range wins.
+_LIBS: list[_Lib] = [
+    _Lib(
+        "jQuery",
+        [r"(?:^|/)jquery[-.](\d+\.\d+(?:\.\d+)?)(?:\.slim)?(?:\.min)?\.js",
+         r"/jquery/(\d+\.\d+(?:\.\d+)?)/",
+         r"jquery[^\"'?]*[?&]ver=(\d+\.\d+(?:\.\d+)?)"],
+        [_Vuln("3.5.0", "CVE-2020-11022 / CVE-2020-11023", Severity.MEDIUM,
+               "passing untrusted HTML to a jQuery DOM method (.html()/.append()/…) can execute script"),
+         _Vuln("1.9.0", "CVE-2012-6708 / CVE-2015-9251", Severity.MEDIUM,
+               "cross-site scripting via jQuery selector/ajax handling in very old 1.x")],
+    ),
+    _Lib(
+        "jQuery UI",
+        [r"jquery[-.]ui[-.](\d+\.\d+(?:\.\d+)?)", r"/jqueryui/(\d+\.\d+(?:\.\d+)?)/"],
+        [_Vuln("1.13.2", "CVE-2022-31160", Severity.MEDIUM,
+               "XSS in the checkboxradio widget when a crafted value is rendered as a label")],
+    ),
+    _Lib(
+        "AngularJS",
+        [r"(?:^|/)angular(?:js)?[-.](\d+\.\d+\.\d+)", r"/angular(?:js|\.js)?/(\d+\.\d+\.\d+)/"],
+        [_Vuln("1.8.0", "CVE-2020-7676 / CVE-2019-10768", Severity.MEDIUM,
+               "XSS and prototype pollution in AngularJS (end-of-life since 2022 — unmaintained)",
+               at_least="1.0.0")],
+    ),
+    _Lib(
+        "Bootstrap",
+        [r"(?:^|/)bootstrap[-.](\d+\.\d+\.\d+)", r"/(?:twitter-)?bootstrap/(\d+\.\d+\.\d+)/"],
+        [_Vuln("4.3.1", "CVE-2019-8331", Severity.MEDIUM,
+               "XSS via the data-template / data-content tooltip & popover attributes", at_least="4.0.0"),
+         _Vuln("3.4.1", "CVE-2019-8331 / CVE-2018-14041", Severity.MEDIUM,
+               "XSS via data-* attributes in the 3.x tooltip/popover/scrollspy components",
+               at_least="3.0.0")],
+    ),
+    _Lib(
+        "Lodash",
+        [r"(?:^|/)lodash[-.](\d+\.\d+\.\d+)", r"/lodash\.js/(\d+\.\d+\.\d+)/"],
+        [_Vuln("4.17.21", "CVE-2021-23337 / CVE-2020-8203", Severity.MEDIUM,
+               "command injection via _.template and prototype pollution via _.set/_.merge")],
+    ),
+    _Lib(
+        "Moment.js",
+        [r"(?:^|/)moment[-.](\d+\.\d+\.\d+)", r"/moment\.js/(\d+\.\d+\.\d+)/"],
+        [_Vuln("2.29.4", "CVE-2022-31129 / CVE-2022-24785", Severity.MEDIUM,
+               "ReDoS and path traversal (locale loading) — also deprecated/maintenance-only")],
+    ),
+    _Lib(
+        "Handlebars",
+        [r"(?:^|/)handlebars[-.](\d+\.\d+\.\d+)", r"/handlebars\.js/(\d+\.\d+\.\d+)/"],
+        [_Vuln("4.7.7", "CVE-2021-23369 / CVE-2021-23383", Severity.HIGH,
+               "remote code execution via prototype pollution when compiling a template with options")],
+    ),
+]
+
+# Pre-compile every pattern once.
+_COMPILED: list[tuple[_Lib, list[re.Pattern[str]]]] = [
+    (lib, [re.compile(p, re.IGNORECASE) for p in lib.patterns]) for lib in _LIBS
+]
+
+# Distinctive version banners printed at the top of the (minified) library files. When a library is
+# inlined into the page (or its source was crawled), the ``src`` URL carries no version but the banner
+# still does. Only libraries with an unambiguous banner string are listed here, to stay low-FP.
+_BANNERS: list[tuple[str, re.Pattern[str]]] = [
+    ("jQuery UI", re.compile(r"jQuery UI[ \-]+v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("jQuery", re.compile(r"jQuery(?: JavaScript Library)? v(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("AngularJS", re.compile(r"AngularJS v(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("Bootstrap", re.compile(r"Bootstrap v(\d+\.\d+\.\d+)", re.IGNORECASE)),
+]
+
+
+def _parse(version: str) -> tuple[int, ...]:
+    """Parse a dotted version into an int tuple, ignoring any non-numeric suffix (``1.2.3`` → (1,2,3))."""
+    parts: list[int] = []
+    for chunk in version.split("."):
+        m = re.match(r"\d+", chunk)
+        if not m:
+            break
+        parts.append(int(m.group()))
+    return tuple(parts)
+
+
+def _lt(a: str, b: str) -> bool:
+    """True when version *a* is strictly older than version *b* (zero-padded component compare)."""
+    pa, pb = _parse(a), _parse(b)
+    if not pa or not pb:
+        return False
+    width = max(len(pa), len(pb))
+    pa += (0,) * (width - len(pa))
+    pb += (0,) * (width - len(pb))
+    return pa < pb
+
+
+def _match_vuln(lib: _Lib, version: str) -> _Vuln | None:
+    """Return the first (most-severe) vulnerable range *version* falls into, or None."""
+    for v in lib.vulns:
+        if v.at_least is not None and _lt(version, v.at_least):
+            continue
+        if _lt(version, v.below):
+            return v
+    return None
+
+
+def _extract(src: str) -> tuple[str, str] | None:
+    """Return (library name, version) if *src* identifies a tracked library with a readable version."""
+    for lib, patterns in _COMPILED:
+        for pat in patterns:
+            m = pat.search(src)
+            if m:
+                return lib.name, m.group(1)
+    return None
+
+
+def _extract_banners(text: str) -> list[tuple[str, str]]:
+    """Return (library, version) pairs read from version banners inlined in *text*."""
+    out: list[tuple[str, str]] = []
+    for name, pat in _BANNERS:
+        m = pat.search(text)
+        if m:
+            out.append((name, m.group(1)))
+    return out
+
+
+def _scripts(soup: BeautifulSoup) -> list[str]:
+    out: list[str] = []
+    for el in soup.find_all("script"):
+        src = el.get("src")
+        if src:
+            out.append(src.strip())
+    return out
+
+
+def run(engine: ScanEngine) -> list[Finding]:
+    crawl = engine.get_crawl()
+    pages = getattr(crawl, "pages", {}) or {}
+
+    lib_by_name = {lib.name: lib for lib in _LIBS}
+    # (library, version) -> {"pages": set(page urls), "src": example src}
+    seen: dict[tuple[str, str], dict[str, object]] = {}
+    detected_versions: set[tuple[str, str]] = set()
+    inspected = 0
+
+    for url, html in pages.items():
+        if not html:
+            continue
+        inspected += 1
+        try:
+            soup = BeautifulSoup(html, "html.parser")
+        except Exception:  # noqa: BLE001 — an unparseable page is not a signal
+            continue
+        for src in _scripts(soup):
+            hit = _extract(src)
+            if not hit:
+                continue
+            detected_versions.add(hit)
+            entry = seen.setdefault(hit, {"pages": set(), "src": urljoin(url, src)})
+            entry["pages"].add(url)  # type: ignore[union-attr]
+
+        # Also read version banners inlined in the page / crawled library source.
+        for hit in _extract_banners(html):
+            detected_versions.add(hit)
+            entry = seen.setdefault(hit, {"pages": set(), "src": f"inline banner on {url}"})
+            entry["pages"].add(url)  # type: ignore[union-attr]
+
+    findings: list[Finding] = []
+    for (name, version), entry in sorted(seen.items()):
+        lib = lib_by_name[name]
+        vuln = _match_vuln(lib, version)
+        if vuln is None:
+            continue
+        example_pages = sorted(entry["pages"])[:_MAX_PAGES]  # type: ignore[arg-type]
+        more = len(entry["pages"]) - len(example_pages)  # type: ignore[arg-type]
+        evidence = [
+            ev.note(f"{name} {version} is vulnerable ({vuln.cve}); fixed in {vuln.below}"),
+            ev.note(f"script: {entry['src']}"),
+        ]
+        evidence += [ev.note(f"seen on: {p}") for p in example_pages]
+        if more > 0:
+            evidence.append(ev.note(f"… and {more} more page(s)"))
+        findings.append(Finding(
+            module=MODULE,
+            title=f"Vulnerable JavaScript Library: {name} {version}",
+            description=(
+                f"The page loads {name} {version}, which is affected by {vuln.cve}: {vuln.summary}. "
+                f"The issue is fixed in {name} {vuln.below} or later. Outdated, vulnerable client-side "
+                "components are OWASP A06:2021; the shipped version was read passively from the "
+                "<script> URL (detection-only, no exploit sent). Whether the flaw is reachable depends "
+                "on how the application uses the library, so confirm against the specific CVE."),
+            severity=vuln.severity,
+            recommendation=(
+                f"Upgrade {name} to {vuln.below} or later (ideally the current release) and re-test. "
+                "Pin third-party libraries to a specific, supported version, track them with an SCA tool "
+                "(OWASP Dependency-Check / retire.js) in CI, and drop end-of-life libraries that no "
+                "longer receive security fixes."),
+            raw={"library": name, "version": version, "fixed_in": vuln.below, "cve": vuln.cve,
+                 "pages": len(entry["pages"]), "confidence": "high", "evidence": evidence},
+        ))
+
+    if findings:
+        logger.info(f"js_libs: {len(findings)} vulnerable JS library version(s) detected")
+        return findings
+
+    if detected_versions:
+        libs_desc = ", ".join(f"{n} {v}" for n, v in sorted(detected_versions))
+        detail = (f"Inspected {inspected} crawled page(s) and read these library versions: {libs_desc}. "
+                  "None falls in a known-vulnerable range tracked by Hades.")
+    elif inspected:
+        detail = (f"Inspected {inspected} crawled page(s); no tracked JavaScript library with a readable "
+                  "version was found in the <script> tags.")
+    else:
+        detail = "No pages were captured in the crawl, so there was nothing to inspect for JS libraries."
+    return [Finding(MODULE, "JavaScript Libraries: No Known-Vulnerable Version Detected", detail,
+                    Severity.INFO, "", {"pages": inspected, "confidence": "high"})]

@@ -128,7 +128,7 @@ class TestSarifExport:
 
         path = generate_sarif(self._findings(), "http://t", output_path=str(tmp_path))
         assert path and path.endswith(".sarif")
-        json.loads(open(path).read())
+        json.loads(open(path, encoding="utf-8").read())
 
 
 class TestScorer:

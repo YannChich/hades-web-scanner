@@ -4089,3 +4089,444 @@ class TestVulnMiscBehaviour:
         assert steps and steps[0]["step"] == 1
         assert all("commix" in s["command"] for s in steps)
         assert "<injectable request>" in steps[0]["command"]
+
+
+class TestUserEnum:
+    """user_enum — username/account-enumeration oracle on login/reset forms."""
+
+    _LOGIN_HTML = (
+        '<form action="/login" method="post">'
+        '<input name="username" type="text">'
+        '<input name="password" type="password">'
+        '</form>'
+    )
+    _RESET_HTML = (
+        '<form action="/forgot" method="post">'
+        '<input name="email" type="email">'
+        '</form>'
+    )
+
+    def _eng(self, base_url, pages, transport=None, rate_delay=0):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(base_url, rate_delay=rate_delay)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages))
+        if transport is not None:
+            eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def _submitted_user(self, req):
+        """Pull the identity value out of a POST body / GET query."""
+        if req.content:
+            q = parse_qs(req.content.decode())
+        else:
+            q = parse_qs(urlparse(str(req.url)).query)
+        for key in ("username", "email"):
+            if key in q:
+                return q[key][0]
+        return ""
+
+    def test_no_auth_forms_info(self, base_url):
+        from scanner.vulns import user_enum
+
+        eng = self._eng(base_url, {"https://example.com/": "<p>no forms</p>"}, rate_delay=5)
+        findings = user_enum.run(eng)
+        assert findings[0].severity == Severity.INFO
+        assert "No Auth Forms" in findings[0].title
+
+    def test_safe_mode_not_probed(self, base_url):
+        from scanner.vulns import user_enum
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, rate_delay=5)
+        findings = user_enum.run(eng)
+        assert findings[0].severity == Severity.INFO
+        assert "Safe Mode" in findings[0].title
+
+    def test_oracle_detected_by_status(self, base_url):
+        """admin → 200, everyone else → 401: a stable status-code oracle → MEDIUM verified."""
+        from scanner.vulns import user_enum
+
+        outer = self
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                user = outer._submitted_user(req)
+                if user == "admin":
+                    return httpx.Response(200, text="wrong password for that account")
+                return httpx.Response(401, text="no such user")
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        hits = [f for f in findings if "Oracle" in f.title]
+        assert hits and hits[0].severity == Severity.MEDIUM
+        assert hits[0].verified is True and hits[0].cwe == "CWE-204"
+        assert hits[0].raw["candidate"] == "admin" and hits[0].raw["difference"] == "status code"
+
+    def test_no_oracle_when_uniform(self, base_url):
+        """Identical response for every identity → no oracle (INFO)."""
+        from scanner.vulns import user_enum
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(401, text="invalid username or password")
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        assert not any(f.severity == Severity.MEDIUM for f in findings)
+        assert any("No Oracle" in f.title for f in findings)
+
+    def test_username_echo_not_flagged(self, base_url):
+        """A page that merely echoes the submitted username back is not an oracle (identity stripped)."""
+        from scanner.vulns import user_enum
+
+        outer = self
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                user = outer._submitted_user(req)
+                # Body differs ONLY by the echoed username — stripping it makes all responses equal.
+                return httpx.Response(401, text=f"login failed for {user}")
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        assert not any(f.severity == Severity.MEDIUM for f in findings)
+
+    def test_unstable_controls_skipped(self, base_url):
+        """When the two non-existent controls already disagree, the form is too dynamic → skipped."""
+        from scanner.vulns import user_enum
+
+        sizes = iter(range(0, 10000, 500))
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="x" * next(sizes))
+
+        eng = self._eng(base_url, {"https://example.com/": self._LOGIN_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        assert not any(f.severity == Severity.MEDIUM for f in findings)
+
+    def test_reset_form_oracle_by_length(self, base_url):
+        """Password-reset form: admin@host gets a longer body → length oracle, no password sent."""
+        from scanner.vulns import user_enum
+
+        outer = self
+        saw_password = {"any": False}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                body = req.content.decode() if req.content else ""
+                if "password" in body.lower():
+                    saw_password["any"] = True
+                user = outer._submitted_user(req)
+                if user.startswith("admin@"):
+                    return httpx.Response(200, text="we have sent reset instructions to your inbox now")
+                return httpx.Response(200, text="ok")
+
+        eng = self._eng(base_url, {"https://example.com/": self._RESET_HTML}, transport=_T())
+        findings = user_enum.run(eng)
+        hits = [f for f in findings if "Oracle" in f.title]
+        assert hits and hits[0].raw["kind"] == "reset"
+        assert hits[0].raw["difference"] == "response length"
+        assert saw_password["any"] is False      # reset probe must never carry a password
+
+    def test_get_method_login_oracle(self, base_url):
+        """A GET-method login form is probed via query string; oracle still detected."""
+        from scanner.vulns import user_enum
+
+        outer = self
+        methods = set()
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                methods.add(req.method)
+                user = outer._submitted_user(req)
+                return httpx.Response(200 if user == "admin" else 404, text="r")
+
+        html = ('<form action="/login" method="get">'
+                '<input name="username" type="text">'
+                '<input name="password" type="password"></form>')
+        eng = self._eng(base_url, {"https://example.com/": html}, transport=_T())
+        findings = user_enum.run(eng)
+        assert methods == {"GET"}
+        assert any(f.severity == Severity.MEDIUM for f in findings)
+
+    def test_offhost_form_action_skipped(self, base_url):
+        """A form posting to a different host is not treated as the target's auth flow."""
+        from scanner.vulns import user_enum
+
+        html = ('<form action="https://evil.example.net/login" method="post">'
+                '<input name="username" type="text">'
+                '<input name="password" type="password"></form>')
+        eng = self._eng(base_url, {"https://example.com/": html}, rate_delay=0,
+                        transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+        findings = user_enum.run(eng)
+        assert findings[0].title.endswith("No Auth Forms Found")
+
+
+# ---------------------------------------------------------------------------
+# smuggle_detect — HTTP request-smuggling (CL.TE/TE.CL) timing indicator
+# ---------------------------------------------------------------------------
+
+class _FakeSmuggleEngine:
+    """Minimal engine stub — smuggle_detect only reads url / is_safe_mode / proxy / exploit."""
+
+    def __init__(self, url="http://smug.example.com/", safe=False, proxy=None, exploit=False):
+        self.url = url
+        self.proxy = proxy
+        self.exploit = exploit
+        self._safe = safe
+
+    def is_safe_mode(self):
+        return self._safe
+
+
+def _variant_of(payload: bytes) -> str:
+    if b"Content-Length: 4" in payload:
+        return "clte"
+    if b"Content-Length: 6" in payload:
+        return "tecl"
+    return "baseline"
+
+
+def _fake_sender(timings):
+    """Build a fake _send_raw. `timings` maps a variant to a fixed float, None, or a list of values
+    consumed in order (the last value repeats once the list is exhausted)."""
+    seqs = {k: (list(v) if isinstance(v, list) else None) for k, v in timings.items()}
+
+    def send(target, payload, read_timeout):
+        v = _variant_of(payload)
+        val = timings[v]
+        if isinstance(val, list):
+            lst = seqs[v]
+            return lst.pop(0) if len(lst) > 1 else lst[0]
+        return val
+
+    return send
+
+
+class TestSmuggleDetect:
+    def test_target_parsing(self):
+        from scanner.vulns import smuggle_detect
+
+        t = smuggle_detect._target(_FakeSmuggleEngine(url="https://host.tld/app"))
+        assert t.host == "host.tld" and t.port == 443 and t.tls is True and t.path == "/app"
+
+        t2 = smuggle_detect._target(_FakeSmuggleEngine(url="http://host.tld:8080"))
+        assert t2.port == 8080 and t2.tls is False and t2.path == "/"
+
+        # Non-http scheme → not a raw-socket target.
+        assert smuggle_detect._target(_FakeSmuggleEngine(url="redis://host.tld:6379")) is None
+
+    def test_build_request_bytes(self):
+        from scanner.vulns import smuggle_detect
+
+        tgt = smuggle_detect._Target("h.tld", 443, True, "/")
+        clte = smuggle_detect._build_request(tgt, "clte")
+        tecl = smuggle_detect._build_request(tgt, "tecl")
+        base = smuggle_detect._build_request(tgt, "baseline")
+
+        # Both desync variants carry BOTH length headers (the ambiguity); baseline carries only TE.
+        assert b"Content-Length: 4" in clte and b"Transfer-Encoding: chunked" in clte
+        assert b"Content-Length: 6" in tecl and b"Transfer-Encoding: chunked" in tecl
+        assert b"Content-Length" not in base and b"0\r\n\r\n" in base
+        # Isolated socket — never reused.
+        for p in (clte, tecl, base):
+            assert b"Connection: close" in p
+        with pytest.raises(ValueError):
+            smuggle_detect._build_request(tgt, "bogus")
+
+    def test_is_hang_guards(self):
+        from scanner.vulns import smuggle_detect
+
+        # A real hang: close to the read timeout and far slower than baseline.
+        assert smuggle_detect._is_hang(10.0, baseline=0.2, read_timeout=10.0) is True
+        # Fast response is never a hang.
+        assert smuggle_detect._is_hang(0.3, baseline=0.2, read_timeout=10.0) is False
+        # Uniformly slow target (baseline already high) must not trip the relative guard.
+        assert smuggle_detect._is_hang(10.0, baseline=7.0, read_timeout=10.0) is False
+        # None (connection error) is never a hang.
+        assert smuggle_detect._is_hang(None, baseline=0.2, read_timeout=10.0) is False
+
+    def test_evaluate_requires_all_reps(self):
+        from scanner.vulns import smuggle_detect
+
+        assert smuggle_detect._evaluate(0.2, [10.0, 10.0], 10.0) is True
+        assert smuggle_detect._evaluate(0.2, [10.0, 0.3], 10.0) is False   # one fluke → no signal
+        assert smuggle_detect._evaluate(0.2, [], 10.0) is False
+
+    def test_non_http_returns_nothing(self):
+        from scanner.vulns import smuggle_detect
+
+        assert smuggle_detect.run(_FakeSmuggleEngine(url="ftp://host.tld")) == []
+
+    def test_safe_mode_skips(self):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        out = smuggle_detect.run(_FakeSmuggleEngine(safe=True))
+        assert len(out) == 1 and out[0].severity == Severity.INFO
+        assert out[0].raw["skipped"] == "safe_mode"
+
+    def test_proxy_skips(self):
+        from scanner.vulns import smuggle_detect
+
+        out = smuggle_detect.run(_FakeSmuggleEngine(proxy="http://127.0.0.1:8080"))
+        assert out[0].raw["skipped"] == "proxy"
+
+    def test_no_baseline_response(self, monkeypatch):
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": None, "clte": None, "tecl": None}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        assert out[0].raw["skipped"] == "no_baseline"
+
+    def test_slow_baseline_skips(self, monkeypatch):
+        from scanner.vulns import smuggle_detect
+
+        # Even a valid request is near the timeout → can't distinguish a desync from latency.
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 7.5, "clte": 10.0, "tecl": 10.0}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        assert out[0].raw["skipped"] == "slow_baseline"
+
+    def test_clean_server_no_signal(self, monkeypatch):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": 0.3, "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        assert len(out) == 1 and out[0].severity == Severity.INFO
+        assert "No Desync Signal" in out[0].title
+
+    def test_clte_desync_detected(self, monkeypatch):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": 10.0, "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine(exploit=False))
+        hi = [f for f in out if f.severity == Severity.HIGH]
+        assert len(hi) == 1
+        f = hi[0]
+        assert "CL.TE" in f.title
+        assert f.cwe == "CWE-444"
+        assert f.verified is False            # detection-first: a timing indicator, not proof
+        assert "nuclei" in f.redteam_tools
+        assert any("hung" in line for line in f.raw["evidence"])
+
+    def test_both_variants_detected(self, monkeypatch):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": 10.0, "tecl": 10.0}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        hi = [f for f in out if f.severity == Severity.HIGH]
+        assert len(hi) == 2
+        assert {"HTTP Request Smuggling Indicator (CL.TE)",
+                "HTTP Request Smuggling Indicator (TE.CL)"} == {f.title for f in hi}
+
+    def test_flaky_hang_not_reported(self, monkeypatch):
+        from scanner.vulns import smuggle_detect
+
+        # Hangs once then answers fast — not reproducible, so no signal (default 2 reps).
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": [10.0, 0.3], "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine())
+        assert all("Indicator" not in f.title for f in out)
+
+    def test_exploit_marks_verified(self, monkeypatch):
+        from scanner.engine import Severity
+        from scanner.vulns import smuggle_detect
+
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": 0.1, "clte": 10.0, "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine(exploit=True))
+        f = [f for f in out if f.severity == Severity.HIGH][0]
+        assert f.verified is True
+        assert f.raw["confidence"] == "high"
+        assert "no request splitting" in f.verification
+
+    def test_exploit_control_hang_suppresses(self, monkeypatch):
+        from scanner.vulns import smuggle_detect
+
+        # Baseline is fast for the two measurement calls, then the in-loop control also hangs → the
+        # target started stalling on everything, so the clte hang is treated as unreliable.
+        monkeypatch.setattr(smuggle_detect, "_send_raw",
+                            _fake_sender({"baseline": [0.1, 0.1, 8.0, 8.0],
+                                          "clte": 10.0, "tecl": 0.3}))
+        out = smuggle_detect.run(_FakeSmuggleEngine(exploit=True))
+        assert all("Indicator" not in f.title for f in out)
+
+
+class TestSmuggleDetectSocket:
+    """Exercise the real `_send_raw` I/O seam against a loopback TCP server (no mocking) so the actual
+    timing/hang measurement is proven, not just the decision logic above."""
+
+    @staticmethod
+    def _server(behavior: str):
+        """One-shot loopback server. 'fast' replies immediately; 'hang' accepts but never responds."""
+        import socket as _socket
+        import threading
+        import time as _time
+
+        srv = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        srv.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        def serve():
+            try:
+                conn, _ = srv.accept()
+                try:
+                    conn.recv(4096)
+                    if behavior == "fast":
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    else:
+                        _time.sleep(2.0)   # hold the socket open without answering
+                finally:
+                    conn.close()
+            except OSError:
+                pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        return srv, port
+
+    def test_send_raw_fast_response(self):
+        from scanner.vulns import smuggle_detect
+
+        srv, port = self._server("fast")
+        try:
+            tgt = smuggle_detect._Target("127.0.0.1", port, False, "/")
+            elapsed = smuggle_detect._send_raw(tgt, smuggle_detect._build_request(tgt, "baseline"), 2.0)
+            assert elapsed is not None and elapsed < 1.0
+        finally:
+            srv.close()
+
+    def test_send_raw_hang_hits_timeout(self):
+        from scanner.vulns import smuggle_detect
+
+        srv, port = self._server("hang")
+        try:
+            tgt = smuggle_detect._Target("127.0.0.1", port, False, "/")
+            elapsed = smuggle_detect._send_raw(tgt, smuggle_detect._build_request(tgt, "clte"), 0.5)
+            # No response before the read timeout → capped at the timeout (a "hang").
+            assert elapsed == 0.5
+        finally:
+            srv.close()
+
+    def test_send_raw_connection_refused_is_none(self):
+        import socket as _socket
+
+        from scanner.vulns import smuggle_detect
+
+        # Grab a free port then close it, so nothing is listening → connection refused → no signal.
+        s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        tgt = smuggle_detect._Target("127.0.0.1", port, False, "/")
+        assert smuggle_detect._send_raw(tgt, b"GET / HTTP/1.1\r\n\r\n", 1.0) is None

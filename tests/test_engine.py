@@ -232,7 +232,7 @@ class TestCoverageLedger:
 
         cov = build_coverage(self._stats(), self._paths(), [], profile="full")
         f = Finding("sqli_detect", "SQLi", "d", Severity.CRITICAL)
-        html = open(generate_html([f], "http://t", 40, output_path=str(tmp_path), coverage=cov)).read()
+        html = open(generate_html([f], "http://t", 40, output_path=str(tmp_path), coverage=cov), encoding="utf-8").read()
         assert ">Coverage<" in html and "cov-grid" in html
         assert "cs-errored" in html  # xss error surfaced in the attention table
 
@@ -240,7 +240,7 @@ class TestCoverageLedger:
         from scanner.output.report_html import generate_html
 
         f = Finding("sqli_detect", "SQLi", "d", Severity.CRITICAL)
-        html = open(generate_html([f], "http://t", 40, output_path=str(tmp_path))).read()
+        html = open(generate_html([f], "http://t", 40, output_path=str(tmp_path)), encoding="utf-8").read()
         assert ">Coverage<" not in html
 
     def test_console_coverage_line(self):
@@ -1133,7 +1133,7 @@ class TestRetestReports:
 
         findings, diff = self._tagged()
         p = generate_json(findings, "http://x", 72, output_path=str(tmp_path), retest=diff)
-        data = json.loads(open(p).read())
+        data = json.loads(open(p, encoding="utf-8").read())
         assert data["retest"]["counts"] == {"new": 1, "still_present": 1, "fixed": 1}
         assert data["retest"]["fixed"][0]["module"] == "xss_detect"
         statuses = {f["module"]: f["retest"] for f in data["findings"]}
@@ -1146,14 +1146,14 @@ class TestRetestReports:
 
         findings, _ = self._tagged()
         p = generate_json(findings, "http://x", 72, output_path=str(tmp_path))
-        assert json.loads(open(p).read())["retest"] is None
+        assert json.loads(open(p, encoding="utf-8").read())["retest"] is None
 
     def test_html_report_has_retest_section_and_badges(self, tmp_path):
         from scanner.output.report_html import generate_html
 
         findings, diff = self._tagged()
         p = generate_html(findings, "http://x", 72, output_path=str(tmp_path), retest=diff)
-        html = open(p).read()
+        html = open(p, encoding="utf-8").read()
         assert "Retest · change since last scan" in html
         assert "rt-new" in html and "rt-fixed" in html
         assert "Reflected XSS in q" in html  # the fixed row is rendered
@@ -1163,14 +1163,14 @@ class TestRetestReports:
 
         findings, _ = self._tagged()
         p = generate_html(findings, "http://x", 72, output_path=str(tmp_path), retest={"baseline": True})
-        assert "baseline" in open(p).read().lower()
+        assert "baseline" in open(p, encoding="utf-8").read().lower()
 
     def test_html_report_no_section_without_flag(self, tmp_path):
         from scanner.output.report_html import generate_html
 
         findings, _ = self._tagged()
         p = generate_html(findings, "http://x", 72, output_path=str(tmp_path))
-        assert "Retest · change" not in open(p).read()
+        assert "Retest · change" not in open(p, encoding="utf-8").read()
 
     def test_console_diff_panel_renders(self):
         from scanner.output import console

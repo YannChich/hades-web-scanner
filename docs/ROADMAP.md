@@ -67,24 +67,38 @@
   pytest's prepend import mode. Surfaced and fixed a latent bug: two duplicate class names
   (`TestDomXss`, `_FakePage`) that the single file silently shadowed; un-shadowing grew the suite
   954 → 965, all green.)*
-- [ ] **CI OS matrix — verify the cross-platform claim.** The README promises Windows/macOS/Linux but
+- [x] **CI OS matrix — verify the cross-platform claim.** The README promises Windows/macOS/Linux but
   CI only runs `ubuntu-latest`. Add `windows-latest` and `macos-latest` to the test matrix (can be a
-  reduced Python-version set to save minutes) so the claim is actually tested.
-- [ ] **Exercise the optional extras in CI.** `playwright` and `sslyze` code paths are never run in CI
+  reduced Python-version set to save minutes) so the claim is actually tested. *(Shipped 2026-12-08:
+  Linux keeps the full 3.10–3.12 range with the coverage gate + artifact; Windows and macOS run
+  3.12 with the plain suite to prove OS portability without the full matrix of minutes.)*
+- [x] **Exercise the optional extras in CI.** `playwright` and `sslyze` code paths are never run in CI
   (the suite mocks HTTP). Add a dedicated job that installs the extras (`playwright install chromium`
   + `sslyze`), runs `check_imports` and the tests that touch those paths, so DOM-XSS/screenshot and
-  TLS-audit modules can't rot unnoticed.
-- [ ] **Build + smoke-test the Docker image in CI.** `docker/Dockerfile` is never built in CI. Add a
+  TLS-audit modules can't rot unnoticed. *(Shipped 2026-12-08: new `extras` job installs `.[full]` +
+  real Chromium, so the playwright-gated tests that `importorskip` today actually run.)*
+- [x] **Build + smoke-test the Docker image in CI.** `docker/Dockerfile` is never built in CI. Add a
   job that runs `docker build` and a `hades --help` (or `--version`) smoke run on each PR so the
-  container stays valid.
+  container stays valid. *(Shipped 2026-12-08: `docker` job builds with Buildx + gha cache and runs
+  `--version`/`--help` smoke commands through the entrypoint.)*
 - [x] **`SECURITY.md` — responsible-disclosure policy.** For an offensive/red-team tool this is
   expected: how to report a vulnerability in Hades itself, supported versions, contact. Short file.
-- [ ] **Slim the README.** 765 lines / ~48 KB is too long to land a first-time reader. Trim to a tight
+- [x] **Slim the README.** 765 lines / ~48 KB is too long to land a first-time reader. Trim to a tight
   overview (what it is, install, quick start, one screenshot, safety/authorised-use note) and move the
-  deep per-flag/per-module content into `docs/`. Content moves, nothing is deleted.
-- [ ] **Release process — tags + GitHub Releases.** Once packaging lands, cut SemVer git tags and
+  deep per-flag/per-module content into `docs/`. Content moves, nothing is deleted. *(Shipped 2026-12-09:
+  README trimmed 767 → 205 lines; the full Features/Report-badge content moved to `docs/FEATURES.md`,
+  install + every flag + profiles + external tools + example output to `docs/USAGE.md`, and the module
+  catalogue + red-team profiles + cross-referenced integrations to `docs/MODULES.md`, with a
+  Documentation table in the README linking all three. Nothing deleted.)*
+- [x] **Release process — tags + GitHub Releases.** Once packaging lands, cut SemVer git tags and
   GitHub Releases from the `CHANGELOG.md` entries, so there are versioned, citable releases rather than
-  a moving `main`.
+  a moving `main`. *(Shipped 2026-12-10: `.github/workflows/release.yml` turns a pushed `vX.Y.Z` tag into
+  a GitHub Release — it verifies the tag against the single-sourced `_version.py`, runs the quality gate,
+  builds the sdist + wheel, and publishes release notes extracted from the matching `CHANGELOG.md`
+  section via the new, unit-tested `tools/extract_changelog.py` (never re-typed). `docs/RELEASING.md`
+  documents the flow; the `[Unreleased]` changelog was cut to `[1.0.0]`. The first `v1.0.0` tag is a
+  one-command manual step — `git tag v1.0.0 && git push origin v1.0.0` — deliberately left for a
+  maintainer to push, since that publishes a public release.)*
 - [x] **Community health files.** Add `CONTRIBUTING.md` (how to run tests / the quality gate),
   issue + PR templates under `.github/`, and `CODE_OF_CONDUCT.md`. Low effort, rounds out the repo.
 
@@ -104,18 +118,31 @@ natively for Hades' Python CLI architecture — no code is copied.
   timestamp counters, <64-bit effective entropy, and non-rotating ids (CWE-384 fixation). Entropy is
   the keyspace rate with a Shannon-skew floor; 10 unit tests. In the active web profile, skipped in
   safe mode.)*
-- [ ] **Track-1 — WebSocket discovery + CSWSH indicator** (`scanner/web/websocket_detect.py`): find
+- [x] **Track-1 — WebSocket discovery + CSWSH indicator** (`scanner/web/websocket_detect.py`): find
   `ws://`/`wss://` endpoints referenced in crawled HTML/JS, open the handshake with a foreign `Origin`
   and flag the server accepting it without validation (cross-site WebSocket hijacking indicator,
-  CWE-346). Detection-only; never sends application messages.
-- [ ] **Track-1 — Username / account enumeration indicator** (`scanner/vulns/user_enum.py`): compare
+  CWE-346). Detection-only; never sends application messages. *(Shipped 2026-12-08: two stages —
+  passive discovery (bare URLs + `new WebSocket(...)` constructors, relative paths resolved against
+  the page scheme) always runs; the CSWSH handshake probe (handshake only, verified via a recomputed
+  `Sec-WebSocket-Accept`, never a frame) is gated out of safe mode. 11 tests.)*
+- [x] **Track-1 — Username / account enumeration indicator** (`scanner/vulns/user_enum.py`): compare
   login and password-reset responses for a known-absent vs a plausible account (status, body length,
   timing) and flag a reliable differential that discloses valid usernames (WSTG-IDNT-04, CWE-204).
-  Detection-only, tiny request budget, safe-mode skipped.
-- [ ] **Track-2 — HTTP request-smuggling *indicator*** (`scanner/vulns/smuggle_detect.py`): a
+  Detection-only, tiny request budget, safe-mode skipped. *(Shipped 2026-12-08: random non-existent
+  control vs common candidates (admin/administrator/test), differential must reproduce + the two
+  controls must agree first, submitted identity stripped before length comparison so a username echo
+  can't false-positive; never submits a real password. 7 tests.)*
+- [x] **Track-2 — HTTP request-smuggling *indicator*** (`scanner/vulns/smuggle_detect.py`): a
   conservative, detection-first CL.TE / TE.CL timing probe (reframed from "attack framework" to a
   verification check) that flags a desync *signal* only; the active confirmation that actually splits a
   request stays behind `--exploit` and authorised-use banners. No queue poisoning is ever performed.
+  *(Shipped 2026-12-09: timing-only CL.TE and TE.CL probes sent on an isolated `Connection: close`
+  socket that is closed immediately — nothing is ever smuggled onto a reusable connection. A desync is
+  flagged (HIGH, CWE-444) only when the hang reproduces across every attempt and a well-formed baseline
+  stays fast, so a slow/unresponsive target can't false-positive; probes are gated out of safe mode and
+  skipped when a proxy is configured. Request-splitting confirmation is deliberately NOT implemented —
+  that would make Hades an attack framework; `--exploit` only runs a stricter timing-only round (more
+  reps + a fast control between them) to upgrade the indicator to `verified`. 15 tests.)*
 - [x] **Track-3 — `dns_check` taxonomy + CAA/DNSSEC severity tuning**: give `dns_check` a
   `FINDING_TAXONOMY` entry (it currently has none, so its findings carry no CWE/OWASP tag) and let the
   per-finding CWE vary (email-spoofing vs CWE-200 info-disclosure for AXFR). Pure accuracy win.
@@ -144,6 +171,30 @@ natively for Hades' Python CLI architecture — no code is copied.
   granularity** — the safe, atomic boundary the earlier deferrals were waiting for: a module is
   either finished (its findings checkpointed) or not. No mid-module persistence touches the
   threaded loop; the pool still runs unchanged, only the pending set is filtered.)*
+
+> **Fresh backlog (added 2026-12-10, force-de-proposition).** With the engineering-hardening sprint's
+> last item (release process) shipped and `js_libs` landed, these are the next high-value, in-scope,
+> detection-first gaps. Pick from these to keep the three-track rotation going.
+
+- [ ] **Track-1/3 — `js_libs` breadth.** Extend the retire.js-style detector to more widely-deployed
+  libraries with clean CVE ranges (Vue 2 EOL, DOMPurify sanitiser-bypass ranges, Underscore, Select2,
+  TinyMCE XSS, Axios SSRF <0.21.1, jQuery Validation, swfobject). Also read Bootstrap's version from a
+  `<link rel=stylesheet>` CSS URL (not just the JS `<script>`). Keep the confident-version-only, low-FP
+  stance and one CVE per range.
+- [ ] **Track-1 — Component inventory / SBOM-lite export.** Collate the technologies + versions that
+  `tech_stack`, `js_libs`, `cms_detect` and the CVE modules already detect into a single CycloneDX-style
+  component list in the JSON report (and a short "Components" panel in HTML). Pure aggregation of
+  existing findings — no new probing — but a big credibility + downstream-tooling win (feeds SCA/CI).
+- [ ] **Track-3 — `cookie_analysis` hardening.** Flag a session cookie set `SameSite=None` without
+  `Secure`, a `__Host-`/`__Secure-` prefixed cookie that violates its prefix contract (wrong `Path`/
+  `Domain`/missing `Secure`), and overly-broad `Domain` scoping. Accuracy win on an existing passive
+  module, with regression tests for each shape.
+- [ ] **Track-1 — `Permissions-Policy` / `Referrer-Policy` posture** (if not already covered by
+  `headers_check`): report a missing or over-permissive `Referrer-Policy` (leaks full URLs cross-origin)
+  and a missing `Permissions-Policy` (no restriction on camera/mic/geolocation/FLoC). Passive, LOW/INFO.
+- [ ] **Track-2 — gated active CSWSH confirmation** for `websocket_detect`: behind `--exploit`, after a
+  foreign-`Origin` handshake is accepted, send a single benign application-level ping frame and confirm
+  a response, upgrading the CSWSH indicator to `verified`. Detection stays handshake-only by default.
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -267,6 +318,61 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-10 — **Engineering-hardening sprint: versioned-release process (tags + GitHub Releases).**
+  Hades is now cut into versioned, citable releases instead of a moving `main`. New
+  `.github/workflows/release.yml` fires on a pushed `vX.Y.Z` SemVer tag (and offers a `workflow_dispatch`
+  dry run): it verifies the tag against the single-sourced `_version.py` and **refuses** a mismatch, runs
+  the quality gate (`check_imports` + `pytest`) so a broken tree is never released, builds the sdist +
+  wheel, and publishes a GitHub Release whose notes are the matching `CHANGELOG.md` section. Notes are
+  single-sourced through a new pure, unit-tested `tools/extract_changelog.py` (handles `v`/bracket forms,
+  stops at the next heading and at the trailing Keep-a-Changelog link-ref block). `docs/RELEASING.md`
+  documents the full flow and `CONTRIBUTING.md` links it; the `[Unreleased]` changelog was cut to a dated
+  `[1.0.0]` section with compare/release link refs. 10 tests; suite 1015 → 1025 green. The first `v1.0.0`
+  tag push (which publishes a public release) is deliberately left as a one-command maintainer step.
+
+- 2026-12-09 — **Track-2: HTTP request-smuggling (desync) indicator (`smuggle_detect`).** New
+  detection-first vuln module (CWE-444 / A05, MITRE T1190). Times a well-formed request against two
+  deliberately-ambiguous CL/TE payloads (CL.TE and TE.CL) on an isolated, immediately-closed socket; a
+  reproducible hang while the baseline stays fast flags a desync (HIGH). Timing-only — never splits a
+  request or poisons a queue. Gated out of safe mode, skipped behind a proxy; wired into the `full`
+  vuln profile, taxonomy and tool map. `--exploit` adds a stricter timing-only confirmation round that
+  upgrades the indicator to `verified`. 15 tests; suite 997 → 1012 green.
+- 2026-12-09 — **README slimmed (hardening sprint).** Trimmed the README 767 → 205 lines by moving the
+  deep content into `docs/`: `docs/FEATURES.md` (full feature set + report-badge guide), `docs/USAGE.md`
+  (install, every flag, scan profiles, external-tool integrations, example output) and `docs/MODULES.md`
+  (module catalogue + red-team profiles + cross-referenced integrations). README now opens with the
+  overview, quick start, one screenshot and a Documentation table; nothing was deleted.
+- 2026-12-08 — **Track-1: username/account-enumeration oracle detector (`user_enum`).** New
+  detection-first vuln module (CWE-204 / A07, WSTG-IDNT-04). Discovers login and password-reset forms
+  in the crawl and, outside safe mode on a capped budget, submits benign invalid credentials — a random
+  non-existent identity (control) vs common candidates (admin/administrator/test) — and flags an
+  enumeration oracle only when a candidate's response differs reliably from the control (status or
+  length) AND reproduces on a second submission AND the two controls agreed first. The submitted
+  identity is stripped from the body before comparison, so a page that merely echoes the username can't
+  false-positive; the login probe always carries a random throwaway password (no account is ever
+  authenticated) and reset probes send no password at all. Wired into the vuln profile, taxonomy and
+  RedTeam map (module count 84 → 85); 7 tests; suite 988 → 995 green.
+
+- 2026-12-08 — **Track-1: WebSocket discovery + CSWSH indicator (`websocket_detect`).** New
+  detection-first web module (CWE-346 / A05 / T1590→T1190). Stage 1 (passive, always): parses crawled
+  HTML/JS for `ws://`/`wss://` references and `new WebSocket(...)` constructors (relative paths
+  resolved against the page's scheme, deduped) and reports the endpoints as attack surface. Stage 2
+  (active, safe-mode-gated): sends the handshake *only* with a deliberately foreign `Origin` and flags
+  a cross-site WebSocket hijacking indicator (MEDIUM, verified) when the server completes the upgrade
+  (101 + a recomputed, matching `Sec-WebSocket-Accept`) instead of rejecting it; a rejected handshake
+  is INFO "origin appears validated". Hades never sends a WebSocket frame — it stops at the handshake,
+  keeping it a detection tool, not an attack framework. Wired into the web-active profile, taxonomy
+  and nuclei map (module count 83 → 84); 11 tests; suite 977 → 988 green.
+
+- 2026-12-08 — **Engineering-hardening sprint: CI OS matrix + optional-extras job + Docker smoke.** Three
+  CI items cleared. (1) The `test` job gained `windows-latest` and `macos-latest` (Python 3.12) alongside
+  the Linux 3.10–3.12 range so the README's cross-platform claim is actually tested; Linux still owns the
+  coverage gate + artifact. (2) New `extras` job installs `.[full]` (playwright + sslyze) and a real
+  Chromium, so the DOM-XSS/screenshot and TLS-audit paths — which the mocked suite `importorskip`s and
+  normally skips — now run in CI. (3) New `docker` job builds `docker/Dockerfile` with Buildx + gha layer
+  cache and smoke-tests `--version`/`--help` through the entrypoint, so the container can't silently rot.
+  No scan behaviour change.
 
 - 2026-12-07 — **Track-1: session-identifier quality analysis (`session_analysis`).** New
   detection-only module sampling several fresh anonymous responses and flagging predictable/sequential
