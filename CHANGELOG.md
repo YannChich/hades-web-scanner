@@ -7,6 +7,43 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **Known-vulnerable JavaScript library detection** (`scanner/web/js_libs.py`, retire.js-style). A
+  passive, detection-only check (CWE-1104 / A06:2021 Vulnerable and Outdated Components) that reads the
+  library + version from `<script>` URLs (filenames, CDN path segments, WordPress `?ver=`) and flags a
+  version that falls inside a documented vulnerable range, naming the CVE — jQuery (<3.5.0), jQuery UI
+  (<1.13.2), AngularJS (1.x), Bootstrap (<3.4.1 / <4.3.1), Lodash (<4.17.21), Moment.js (<2.29.4) and
+  Handlebars (<4.7.7, HIGH/RCE). To stay low-false-positive it reports only a confidently-extracted
+  version in a tracked range; a library whose version can't be read is left unreported. Wired into the
+  passive + full profiles, taxonomy and tool map. 12 tests.
+
+## [1.0.0] - 2026-12-10
+
+### Added
+- **Versioned releases (release process).** A pushed `vX.Y.Z` tag now produces a GitHub Release via
+  `.github/workflows/release.yml`: it verifies the tag against the single-sourced `_version.py`, runs
+  the quality gate, builds the sdist + wheel, and publishes a release whose notes are the matching
+  `CHANGELOG.md` section — single-sourced through `tools/extract_changelog.py`, never re-typed. The
+  process is documented in `docs/RELEASING.md`. This is the first cut tag, so `main` stops being the
+  only citable reference.
+- **HTTP request-smuggling (desync) indicator** (`scanner/vulns/smuggle_detect.py`). A detection-first,
+  **timing-only** CL.TE / TE.CL probe (CWE-444 / A05, MITRE T1190): it times a well-formed request
+  against two deliberately-ambiguous Content-Length + Transfer-Encoding payloads sent on an isolated,
+  immediately-closed `Connection: close` socket. A reproducible hang while the baseline stays fast flags
+  a desync (HIGH) — so a slow or unresponsive target can't false-positive. It **never splits a request
+  or poisons a shared queue**; request-splitting confirmation is deliberately not implemented (that
+  would make Hades an attack framework). Gated out of safe/passive mode and skipped when a proxy is
+  configured; wired into the `full` vuln profile, taxonomy and tool map. `--exploit` adds a stricter
+  timing-only confirmation round (extra repetitions + a fast control between them) that upgrades the
+  indicator to `verified`.
+
+### Changed
+- **README slimmed** from 767 to ~205 lines. The deep per-feature / per-flag / per-module content moved
+  into `docs/FEATURES.md` (full feature set + report-badge guide), `docs/USAGE.md` (install, every flag,
+  scan profiles, external-tool integrations, example output) and `docs/MODULES.md` (module catalogue +
+  red-team profiles + cross-referenced integrations); the README now opens with the overview, quick
+  start, one screenshot and a Documentation table linking all three. Content was moved, nothing deleted.
+
+### Added (earlier)
 - **External tool integrations** (`scanner/integrations/`). Hades optionally drives **Nmap** (`-sV`
   service/version + OS on the resolved host) and **Gobuster** (fast content discovery) when they're
   installed, degrading gracefully to a single INFO install-hint when they're not — offered as
@@ -71,3 +108,6 @@ JSON report backward-compatible.
   the expanded wordlists — it defers them to the dedicated, content-validating modules.
 - **Reflected XSS / injection in stateful (ASP.NET) POST forms** is detected by re-fetching fresh
   hidden tokens (`__VIEWSTATE`/`__EVENTVALIDATION`/CSRF) before each submission.
+
+[Unreleased]: https://github.com/YannChich/hades-web-scanner/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/YannChich/hades-web-scanner/releases/tag/v1.0.0

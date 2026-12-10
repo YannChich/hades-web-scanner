@@ -5,20 +5,19 @@
 FROM python:3.11-slim
 
 # ── System dependencies ────────────────────────────────────────────────────
-# nmap       : port scanning (scanner/recon/port_scan.py)
-# chromium   : placeholder — Playwright installs its own bundled Chromium,
-#              but system libs are required (handled by `playwright install --with-deps`)
-# build deps : needed by weasyprint (pango, cairo) and cryptography (gcc)
+# nmap       : the optional `nmap_scan` integration (scanner/integrations/nmap_scan.py)
+# chromium   : Playwright installs its own bundled Chromium + the OS libs it needs below
+#              (`playwright install --with-deps`), so no GTK/font libs are needed here.
+# build deps : gcc + libffi-dev/libssl-dev as a fallback for any dependency without a
+#              prebuilt wheel (cryptography/cffi normally ship manylinux wheels).
+# NOTE: the former libpango/libcairo/libgdk-pixbuf/fonts-liberation libs were for weasyprint,
+#       which Hades does not depend on; they are dropped. libgdk-pixbuf2.0-0 in particular was
+#       renamed in Debian trixie (the current python:3.11-slim base), which broke this build.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         nmap \
         gcc \
-        libpango-1.0-0 \
-        libpangocairo-1.0-0 \
-        libcairo2 \
-        libgdk-pixbuf2.0-0 \
         libffi-dev \
         libssl-dev \
-        fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

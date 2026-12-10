@@ -59,3 +59,9 @@ bandit -c pyproject.toml -r scanner main.py config.py   # SAST
 - Functional bugs: open an issue using the bug-report template.
 - Security issues **in Hades itself**: follow [SECURITY.md](SECURITY.md) — report privately,
   not in a public issue.
+
+## Releasing
+
+Maintainers cut versioned releases (SemVer git tags + GitHub Releases) following
+[docs/RELEASING.md](docs/RELEASING.md): bump `_version.py`, cut the `CHANGELOG.md` section, then
+push a `vX.Y.Z` tag — the release workflow builds and publishes the rest.

@@ -4,6 +4,175 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-10 — des versions officielles pour Hades + repérage des vieilles librairies JavaScript
+
+Journée en deux parties : d'abord j'ai mis en place un vrai système de « versions officielles » pour
+Hades, puis j'ai ajouté une nouvelle détection qui repère les librairies JavaScript périmées et
+dangereuses sur un site.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades a maintenant des « versions » numérotées et figées (comme 1.0.0).** Jusqu'ici, il n'existait
+  qu'une seule version « en mouvement » qui changeait à chaque modification. Désormais, quand on décide
+  de publier une étape stable, il suffit de poser une étiquette `v1.0.0` et tout le reste se fait tout
+  seul : Hades vérifie que l'étiquette correspond bien au numéro de version du code, relance tous ses
+  tests pour être sûr que rien n'est cassé, construit le paquet installable, et publie une « release »
+  sur GitHub avec les notes du jour. Résultat : on peut dire « j'utilise Hades 1.0.0 » et savoir
+  exactement de quoi on parle.
+- **Les notes de version ne sont écrites qu'une seule fois.** J'ai créé un petit outil qui va chercher
+  automatiquement, dans le fichier d'historique (`CHANGELOG.md`), la partie correspondant à la version
+  publiée. Plus besoin de recopier les nouveautés à la main : on les écrit une fois, elles servent à la
+  fois d'historique et de notes de publication.
+- **J'ai préparé la toute première version 1.0.0** (sans la publier moi-même : la dernière petite étape,
+  poser l'étiquette publique, est volontairement laissée à toi, pour que ce soit une décision humaine).
+- **Nouvelle détection : les librairies JavaScript périmées et vulnérables.** Beaucoup de sites
+  utilisent des « boîtes à outils » JavaScript toutes faites (jQuery, Bootstrap, AngularJS…). Quand ces
+  boîtes sont dans une vieille version connue pour avoir une faille, le site hérite de la faille. Hades
+  sait maintenant lire la version de ces librairies directement dans les pages et prévenir quand elle
+  est trop vieille, en citant la référence officielle de la faille (le « CVE »).
+- **Comment il fait, sans rien attaquer.** Il regarde simplement l'adresse des fichiers chargés par la
+  page (par ex. `jquery-3.4.1.min.js`) ou la petite signature de version écrite en haut du fichier, puis
+  il compare au tableau des versions connues comme dangereuses. Pour éviter les fausses alertes, il ne
+  signale rien tant qu'il n'a pas lu une version précise et sûre.
+- **Beaucoup de tests pour garantir la fiabilité.** 26 nouveaux tests au total aujourd'hui ; la base de
+  tests passe de 1015 à 1039, tout au vert.
+
+**Les mots nouveaux**
+
+- **Release / version (SemVer)** : une « photo » figée et numérotée du projet à un instant donné. Le
+  numéro suit la règle `MAJEUR.MINEUR.CORRECTIF` (ex. 1.2.0) : on augmente le dernier chiffre pour une
+  correction, celui du milieu pour une nouveauté, le premier pour un gros changement.
+- **CHANGELOG** : le journal technique qui liste, version par version, ce qui a été ajouté, changé ou
+  corrigé.
+- **Librairie JavaScript** : un bloc de code tout fait et réutilisable qu'un site inclut pour gagner du
+  temps (gérer des menus, des animations, des formulaires…).
+- **CVE** : l'identifiant mondial unique d'une faille de sécurité connue (ex. `CVE-2020-11022`). Il
+  permet de retrouver la description officielle et le correctif.
+
+**Pourquoi ça compte**
+
+Les versions officielles rendent Hades plus sérieux et « citable » : un utilisateur peut installer une
+version précise, la référencer, et savoir qu'elle a passé tous les tests. Et la détection des vieilles
+librairies couvre l'une des causes les plus fréquentes de piratage de sites réels : du code tiers jamais
+mis à jour. C'est exactement ce que font les outils professionnels reconnus (retire.js, Dependency-Check).
+
+**La suite**
+
+Élargir cette nouvelle détection à d'autres librairies (Vue, DOMPurify, Axios…) et regrouper toutes les
+technologies détectées dans un inventaire type « SBOM » dans le rapport.
+
+## 2026-12-09 — un mode d'emploi plus clair + une nouvelle détection (« smuggling »)
+
+Journée en deux temps : d'abord j'ai rendu la page d'accueil du projet beaucoup plus lisible, puis j'ai
+ajouté une nouvelle détection sérieuse et prudente, avec tous ses tests.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **J'ai raccourci le mode d'emploi (le README) de 767 à ~205 lignes.** Avant, la première page du
+  projet était un pavé de 48 Ko qui décourageait un nouvel arrivant. Je n'ai rien supprimé : j'ai
+  déplacé les détails dans trois fiches dédiées (`docs/FEATURES.md` pour toutes les fonctionnalités,
+  `docs/USAGE.md` pour l'installation et chaque option, `docs/MODULES.md` pour la liste des modules). Le
+  README va maintenant à l'essentiel (c'est quoi, comment l'installer, une capture d'écran) et renvoie
+  vers ces fiches. Un visiteur comprend Hades en 30 secondes.
+- **Nouvelle détection : le « smuggling » de requêtes HTTP (désynchronisation).** C'est une faille où
+  deux serveurs placés l'un derrière l'autre (par ex. un « videur » à l'entrée et le vrai serveur
+  derrière) ne sont pas d'accord sur l'endroit où une requête se termine. Un attaquant peut en profiter
+  pour « glisser » le début d'une requête en douce et empoisonner la réponse envoyée à un autre
+  visiteur. Hades sait maintenant repérer ce défaut.
+- **Comment Hades le détecte sans rien casser : uniquement avec un chronomètre.** Il envoie une requête
+  volontairement ambiguë et mesure si le serveur « se fige » en attendant la suite. S'il se fige à chaque
+  fois alors qu'une requête normale répond vite, c'est le signe d'une désynchronisation (signalé en
+  **HIGH**). Point important : Hades ne « glisse » jamais vraiment de requête et ne gêne jamais les
+  autres visiteurs — il ouvre une connexion isolée, mesure le temps, puis la ferme aussitôt.
+- **Zéro fausse alerte par prudence.** Le problème n'est signalé que si le « figeage » se répète à tous
+  les essais ET qu'une requête normale reste rapide. Un site simplement lent ou en panne ne déclenche
+  donc jamais d'alerte à tort. La détection est aussi désactivée en mode « discret/passif » et ignorée
+  si on passe par un proxy (le chronomètre n'aurait plus de sens).
+- **La vérification plus poussée reste optionnelle et volontairement limitée.** Avec l'option
+  `--exploit`, Hades refait une série de mesures plus stricte pour monter en confiance (le résultat passe
+  « vérifié »), mais il reste sur du chronométrage : il ne fabrique jamais d'attaque réelle. C'est un
+  choix assumé — Hades est un outil de **détection**, pas une boîte à outils d'attaque.
+- **18 tests pour cette nouvelle détection.** 15 pour la logique de décision (quand signaler, quand se
+  taire, les garde-fous) et 3 qui lancent un vrai petit serveur local pour vérifier que le chronométrage
+  fonctionne pour de bon. Tout est au vert : la suite de tests passe de 997 à 1015.
+
+**Les mots nouveaux**
+
+- **Request smuggling (ou désynchronisation / « desync »)** : une faille où deux serveurs en cascade ne
+  s'accordent pas sur la fin d'une requête, ce qui permet d'en glisser une seconde en cachette.
+- **CL.TE / TE.CL** : les deux façons classiques dont ce désaccord se produit, selon lequel des deux
+  serveurs fait confiance à l'en-tête `Content-Length` (CL) et lequel fait confiance à
+  `Transfer-Encoding` (TE).
+- **CWE-444** : le numéro de référence officiel de ce type de faille (« interprétation incohérente des
+  requêtes HTTP »).
+- **README** : le fichier d'accueil d'un projet, la première chose qu'on lit en arrivant.
+
+**Pourquoi ça compte**
+
+Un README clair fait qu'un pentester (ou un recruteur) comprend tout de suite ce que fait Hades et lui
+donne envie de l'essayer. Et le smuggling est une faille grave mais redoutée à tester, car une détection
+maladroite peut perturber un vrai site : la version de Hades, uniquement basée sur le chronomètre et sans
+jamais rien « glisser », est justement ce qu'un professionnel prudent attend sur une cible autorisée.
+
+**La suite**
+
+Reprendre la rotation des trois axes : soit affiner la nouvelle détection (par ex. ajouter la variante
+« TE.TE » avec en-tête masqué), soit, côté hygiène du dépôt, préparer les versions officielles (étiquettes
+de version + pages de « release » GitHub).
+
+## 2026-12-08 — solidité de la « chaîne de fabrication » + deux nouvelles détections
+
+Journée équilibrée : d'abord trois améliorations de la « machine à vérifier le code » (la CI), puis deux
+vraies nouvelles capacités de détection utiles à un pentester, chacune avec ses tests.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **La CI teste maintenant Hades sur Windows et macOS, pas seulement sur Linux.** La CI, c'est le robot
+  qui relance tous les tests automatiquement à chaque modification. Jusqu'ici il ne testait que Linux,
+  alors que le mode d'emploi promet que Hades marche aussi sur Windows et Mac. Désormais le robot le
+  vérifie vraiment : si une modification cassait Hades sur Windows, on le saurait tout de suite.
+- **La CI teste aussi les options « lourdes » optionnelles (navigateur automatisé + audit TLS).** Ces
+  deux morceaux n'étaient jamais essayés automatiquement et pouvaient « rouiller » sans qu'on le voie.
+  J'ai ajouté une étape qui les installe pour de vrai (dont un vrai Chromium) et lance les tests qui
+  s'en servent.
+- **La CI construit et teste l'image Docker à chaque modification.** Docker permet d'emballer Hades pour
+  qu'il tourne partout pareil. L'« emballage » (le Dockerfile) n'était jamais vérifié ; maintenant le
+  robot le construit et lance un petit test (afficher la version, afficher l'aide) pour s'assurer qu'il
+  démarre.
+- **Nouvelle détection : les WebSockets et le « détournement entre sites » (CSWSH).** Hades repère
+  maintenant les adresses `ws://`/`wss://` dans les pages et vérifie, prudemment, si le serveur accepte
+  une connexion venue d'un site étranger. Si oui, un site malveillant visité par la victime pourrait
+  ouvrir une connexion temps-réel « au nom » de la victime. Hades s'arrête à la poignée de main : il
+  n'envoie jamais de message, il détecte seulement le défaut.
+- **Nouvelle détection : la « fuite de noms de comptes » (énumération d'utilisateurs).** Sur un
+  formulaire de connexion ou de « mot de passe oublié », un site mal réglé répond différemment selon que
+  le compte existe ou non — ce qui permet à un attaquant de dresser la liste des vrais comptes. Hades
+  envoie quelques essais inoffensifs (jamais un vrai mot de passe) et ne signale un problème que si la
+  différence est **fiable et reproductible**, pour éviter les fausses alertes.
+
+**Les mots nouveaux**
+
+- **CI (intégration continue)** : un robot qui relance automatiquement tous les tests à chaque
+  changement, pour attraper une régression avant qu'elle n'arrive dans le projet.
+- **WebSocket** : une connexion qui reste ouverte entre le navigateur et le serveur pour échanger des
+  messages en temps réel (chat, notifications, jeux…).
+- **CSWSH (Cross-Site WebSocket Hijacking)** : détournement d'une WebSocket authentifiée par un site
+  tiers, quand le serveur ne vérifie pas d'où vient la connexion.
+- **Énumération d'utilisateurs** : déduire quels comptes existent en observant que le site ne répond pas
+  pareil pour un compte réel et pour un compte bidon.
+
+**Pourquoi ça compte**
+
+Les trois chantiers CI rendent le projet plus fiable : on ne découvrira plus par surprise qu'une partie
+de Hades est cassée sur une plateforme ou dans Docker. Les deux nouvelles détections élargissent la
+couverture vers deux failles classiques et crédibles (OWASP), tout en restant « détection seulement ».
+
+**La suite**
+
+Prochaine tâche prévue : l'indicateur de « HTTP request smuggling » (détection prudente d'un signal de
+désynchronisation), ou l'allègement du README (trop long pour un premier lecteur).
+
+
 ## 2026-12-07 — grand rangement des tests + une nouvelle détection (qualité des « jetons de session »)
 
 Deux chantiers aujourd'hui : d'abord un gros rangement interne pour que le projet reste maintenable, puis

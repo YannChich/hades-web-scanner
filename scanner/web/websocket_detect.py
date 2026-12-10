@@ -1,0 +1,234 @@
+"""
+websocket_detect — discover WebSocket endpoints and flag a cross-site WebSocket hijacking indicator.
+
+WebSockets (``ws://`` / ``wss://``) open a long-lived, full-duplex channel between the browser and the
+server. Crucially, the browser's **Same-Origin Policy does not apply** to the WebSocket handshake the
+way it does to ``fetch``/XHR: any page the victim visits can open a WebSocket back to a target site,
+and — unless the server checks the handshake's ``Origin`` header — the connection is created **with
+the victim's cookies attached**. That is *Cross-Site WebSocket Hijacking* (CSWSH, CWE-346): the
+attacker's page can now read and send messages on the victim's authenticated socket. The one and only
+server-side defence is to validate the ``Origin`` header on the handshake (plus a per-connection CSRF
+token); an app that accepts a handshake from an arbitrary foreign origin is exposed.
+
+This module has two stages, both detection-first:
+
+1. **Discovery (always, passive).** Parse the HTML/JS Hades already crawled for ``ws://`` / ``wss://``
+   references (and ``new WebSocket("…")`` constructors) and report the endpoints as attack surface
+   (INFO) — useful recon on its own, and the input for stage 2.
+
+2. **CSWSH indicator (active, gated).** Outside safe/passive mode, send the *handshake only* with a
+   deliberately foreign ``Origin`` and no application data. If the server completes the upgrade
+   (``101 Switching Protocols`` with a valid ``Sec-WebSocket-Accept``) it is **not** validating the
+   Origin → a CSWSH indicator (MEDIUM, CWE-346). A rejected handshake (non-101 / error) is reported as
+   INFO "origin appears validated". **Hades never sends a single WebSocket frame** — it stops at the
+   handshake, so no application message is ever transmitted. Active confirmation that actually
+   exchanges messages is intentionally left out of the scanner (it would make Hades an attack
+   framework rather than a detection tool).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import re
+import secrets
+from urllib.parse import urljoin, urlparse
+
+import httpx
+from loguru import logger
+
+from scanner import evidence as ev
+from scanner.engine import Finding, ScanEngine, Severity
+
+MODULE = "websocket_detect"
+
+# RFC 6455 handshake GUID — the server concatenates it with the client key and SHA-1s the result to
+# produce Sec-WebSocket-Accept. We recompute it to confirm a 101 is a *real* WebSocket upgrade and not
+# a coincidental 101 from some other protocol.
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+_MAX_ENDPOINTS = 20          # cap the handshake probes per scan (politeness / budget)
+_HANDSHAKE_TIMEOUT = 8.0
+
+# ``ws://host/path`` or ``wss://host/path`` wherever it appears in markup or script text. Trailing
+# quote/space/paren/angle-bracket terminate the URL so we don't swallow surrounding code.
+_WS_URL_RE = re.compile(r"""\bwss?://[^\s"'`<>()\\]+""", re.IGNORECASE)
+
+# ``new WebSocket("…")`` / ``new WebSocket('…')`` — captures a relative or root-relative path too
+# (e.g. ``new WebSocket("/live")``), which the bare-URL regex above cannot see.
+_WS_CTOR_RE = re.compile(
+    r"""new\s+WebSocket\s*\(\s*['"]([^'"]+)['"]""", re.IGNORECASE)
+
+
+def _foreign_origin() -> str:
+    """A clearly-attacker-controlled origin that no sane allowlist would include."""
+    return f"https://hades-cswsh-{secrets.token_hex(4)}.invalid"
+
+
+def _ws_to_http(ws_url: str) -> str:
+    """Map the ws(s) scheme to http(s) so httpx can issue the upgrade GET."""
+    if ws_url.lower().startswith("wss://"):
+        return "https://" + ws_url[6:]
+    if ws_url.lower().startswith("ws://"):
+        return "http://" + ws_url[5:]
+    return ws_url
+
+
+def _expected_accept(key: str) -> str:
+    """The Sec-WebSocket-Accept value a correct server must return for *key* (RFC 6455)."""
+    digest = hashlib.sha1((key + _WS_GUID).encode(), usedforsecurity=False).digest()
+    return base64.b64encode(digest).decode()
+
+
+def _collect_endpoints(pages: dict[str, str]) -> dict[str, str]:
+    """Return {absolute ws(s) url -> example page it was found on}, order-preserving."""
+    found: dict[str, str] = {}
+    for page_url, html in pages.items():
+        if not html:
+            continue
+        # 1) bare ws:// / wss:// URLs anywhere in the page text
+        for m in _WS_URL_RE.findall(html):
+            url = m.rstrip(".,;")
+            found.setdefault(url, page_url)
+        # 2) new WebSocket("…") constructors — resolve relative paths against the page, mapping the
+        #    page's http(s) scheme to the matching ws(s) scheme.
+        for raw in _WS_CTOR_RE.findall(html):
+            raw = raw.strip()
+            if raw.lower().startswith(("ws://", "wss://")):
+                found.setdefault(raw.rstrip(".,;"), page_url)
+                continue
+            if raw.lower().startswith(("http://", "https://")):
+                continue  # a non-ws absolute URL passed to new WebSocket — ignore, not a ws endpoint
+            if not raw or raw.startswith(("javascript:", "data:", "{", "+", "$")):
+                continue  # template expression / junk, not a literal path
+            abs_http = urljoin(page_url, raw)
+            parsed = urlparse(abs_http)
+            scheme = "wss" if parsed.scheme == "https" else "ws" if parsed.scheme == "http" else ""
+            if scheme and parsed.netloc:
+                found.setdefault(abs_http.replace(parsed.scheme + "://", scheme + "://", 1), page_url)
+    return found
+
+
+def _handshake(engine: ScanEngine, ws_url: str, origin: str) -> tuple[httpx.Response, str] | None:
+    """Send the WebSocket *handshake only* with a foreign Origin. Never sends a frame.
+
+    Returns ``(response, client_key)`` so the caller can verify Sec-WebSocket-Accept, or None on any
+    transport error (treated as 'no signal' — detection-first, never a false positive).
+    """
+    key = base64.b64encode(secrets.token_bytes(16)).decode()
+    headers = {
+        "Connection": "Upgrade",
+        "Upgrade": "websocket",
+        "Sec-WebSocket-Key": key,
+        "Sec-WebSocket-Version": "13",
+        "Origin": origin,
+    }
+    try:
+        # follow_redirects off: a 3xx away from the endpoint is not a handshake acceptance.
+        resp = engine.request("GET", _ws_to_http(ws_url), headers=headers,
+                              timeout=_HANDSHAKE_TIMEOUT, follow_redirects=False)
+    except Exception as exc:  # noqa: BLE001 — a failed probe is simply no signal
+        logger.debug(f"websocket_detect: handshake to {ws_url} failed: {exc}")
+        return None
+    return resp, key
+
+
+def _is_ws_upgrade(resp: httpx.Response, key: str) -> bool:
+    """True when *resp* is a genuine, correctly-keyed WebSocket upgrade (101 + valid Accept)."""
+    if resp.status_code != 101:
+        return False
+    upgrade = resp.headers.get("upgrade", "").lower()
+    if "websocket" not in upgrade:
+        return False
+    accept = resp.headers.get("sec-websocket-accept", "")
+    # A correctly-keyed Accept proves a real RFC 6455 server (not a coincidental 101). If the header
+    # is absent we still treat a 101+Upgrade: websocket as an upgrade (some servers omit it), but a
+    # *present* and *wrong* Accept means it is not our handshake → not an acceptance.
+    return not accept or accept == _expected_accept(key)
+
+
+def run(engine: ScanEngine) -> list[Finding]:
+    crawl = engine.get_crawl()
+    pages = getattr(crawl, "pages", {}) or {}
+    endpoints = _collect_endpoints(pages)
+
+    if not endpoints:
+        return [Finding(
+            MODULE, "WebSocket: No Endpoints Discovered",
+            "No ws:// or wss:// endpoints were referenced in the crawled HTML/JS, so there was no "
+            "WebSocket attack surface to assess for cross-site hijacking.",
+            Severity.INFO, "", {"endpoints": 0, "confidence": "high"})]
+
+    endpoint_list = list(endpoints.items())[:_MAX_ENDPOINTS]
+    findings: list[Finding] = []
+
+    # Stage 1 — always report the discovered surface (recon).
+    disc_examples = [ev.note(f"{url}  (on {page})") for url, page in endpoint_list]
+    findings.append(Finding(
+        MODULE,
+        f"WebSocket Endpoint(s) Discovered ({len(endpoints)})",
+        (f"Hades found {len(endpoints)} WebSocket endpoint(s) referenced in the crawled content. "
+         "WebSocket handshakes are not covered by the browser's Same-Origin Policy, so each endpoint "
+         "is a potential cross-site WebSocket hijacking (CSWSH) surface unless the server validates "
+         "the handshake Origin. This is recon only."),
+        Severity.INFO,
+        "Ensure every WebSocket endpoint validates the handshake 'Origin' header against an allowlist "
+        "and carries a per-connection CSRF token; treat the socket as authenticated only after an "
+        "explicit app-level check.",
+        {"endpoints": len(endpoints), "examples": [u for u, _ in endpoint_list],
+         "confidence": "high", "evidence": disc_examples}))
+
+    # Stage 2 — CSWSH indicator (active, gated out of safe/passive mode).
+    if engine.is_safe_mode():
+        logger.info(f"websocket_detect: {len(endpoints)} endpoint(s); CSWSH probe skipped (safe mode)")
+        return findings
+
+    origin = _foreign_origin()
+    accepted: list[str] = []
+    validated: list[str] = []
+    for ws_url, _page in endpoint_list:
+        result = _handshake(engine, ws_url, origin)
+        if result is None:
+            continue
+        resp, key = result
+        if _is_ws_upgrade(resp, key):
+            accepted.append(ws_url)
+        elif resp.status_code in (400, 401, 403):
+            validated.append(ws_url)
+
+    if accepted:
+        ex = accepted[:_MAX_ENDPOINTS]
+        evidence = [ev.note(f"foreign Origin: {origin}"),
+                    ev.note("server returned 101 Switching Protocols for a cross-origin handshake")]
+        evidence += [ev.note(f"accepted cross-origin: {u}") for u in ex]
+        findings.append(Finding(
+            MODULE,
+            "Cross-Site WebSocket Hijacking (CSWSH) Indicator",
+            (f"{len(accepted)} WebSocket endpoint(s) completed the handshake when presented with a "
+             f"deliberately foreign Origin ('{origin}'). The server is therefore not validating the "
+             "handshake Origin, so a malicious page the victim visits could open an authenticated "
+             "WebSocket in the victim's browser and read/send messages on it (CSWSH, CWE-346). Hades "
+             "stopped at the handshake and never sent a WebSocket frame."),
+            Severity.MEDIUM,
+            "Validate the 'Origin' header on every WebSocket handshake against a strict allowlist and "
+            "reject unknown origins; add a per-connection CSRF token tied to the user session, and do "
+            "not treat the socket as authenticated on cookies alone.",
+            {"accepted": ex, "count": len(accepted), "origin": origin,
+             "confidence": "high", "verified": True,
+             "verification": "handshake completed (101) with a foreign Origin",
+             "evidence": evidence}))
+
+    if validated and not accepted:
+        findings.append(Finding(
+            MODULE,
+            "WebSocket Handshake Origin Appears Validated",
+            (f"{len(validated)} WebSocket endpoint(s) rejected a handshake carrying a foreign Origin "
+             "(no 101 upgrade). The server appears to validate the handshake Origin, which is the "
+             "correct defence against cross-site WebSocket hijacking. Informational."),
+            Severity.INFO,
+            "Keep validating the handshake Origin against an allowlist and pair it with a "
+            "per-connection CSRF token.",
+            {"validated": validated[:_MAX_ENDPOINTS], "count": len(validated), "confidence": "medium"}))
+
+    logger.info(f"websocket_detect: {len(endpoints)} endpoint(s), "
+                f"{len(accepted)} CSWSH-exposed, {len(validated)} origin-validated")
+    return findings
