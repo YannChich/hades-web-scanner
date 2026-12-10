@@ -2206,6 +2206,19 @@ class TestJsLibs:
         hit = self._vuln(fs)
         assert len(hit) == 1 and hit[0].raw["pages"] == 2
 
+    def test_inline_banner_version_flagged(self):
+        # No src URL to parse — version comes only from the inlined library banner.
+        html = '<script>/*! jQuery v3.4.1 | (c) jQuery Foundation */ ;(function(){})();</script>'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["library"] == "jQuery" and hit[0].raw["version"] == "3.4.1"
+        assert "inline banner" in str(hit[0].raw["evidence"]).lower() or hit[0].raw["pages"] == 1
+
+    def test_banner_without_version_not_flagged(self):
+        html = '<script>// just mentions jQuery UI with no version here</script>'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
     def test_version_compare_padding(self):
         from scanner.web.js_libs import _lt
 

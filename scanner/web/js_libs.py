@@ -115,6 +115,16 @@ _COMPILED: list[tuple[_Lib, list[re.Pattern[str]]]] = [
     (lib, [re.compile(p, re.IGNORECASE) for p in lib.patterns]) for lib in _LIBS
 ]
 
+# Distinctive version banners printed at the top of the (minified) library files. When a library is
+# inlined into the page (or its source was crawled), the ``src`` URL carries no version but the banner
+# still does. Only libraries with an unambiguous banner string are listed here, to stay low-FP.
+_BANNERS: list[tuple[str, re.Pattern[str]]] = [
+    ("jQuery UI", re.compile(r"jQuery UI[ \-]+v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("jQuery", re.compile(r"jQuery(?: JavaScript Library)? v(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("AngularJS", re.compile(r"AngularJS v(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("Bootstrap", re.compile(r"Bootstrap v(\d+\.\d+\.\d+)", re.IGNORECASE)),
+]
+
 
 def _parse(version: str) -> tuple[int, ...]:
     """Parse a dotted version into an int tuple, ignoring any non-numeric suffix (``1.2.3`` → (1,2,3))."""
@@ -158,6 +168,16 @@ def _extract(src: str) -> tuple[str, str] | None:
     return None
 
 
+def _extract_banners(text: str) -> list[tuple[str, str]]:
+    """Return (library, version) pairs read from version banners inlined in *text*."""
+    out: list[tuple[str, str]] = []
+    for name, pat in _BANNERS:
+        m = pat.search(text)
+        if m:
+            out.append((name, m.group(1)))
+    return out
+
+
 def _scripts(soup: BeautifulSoup) -> list[str]:
     out: list[str] = []
     for el in soup.find_all("script"):
@@ -191,6 +211,12 @@ def run(engine: ScanEngine) -> list[Finding]:
                 continue
             detected_versions.add(hit)
             entry = seen.setdefault(hit, {"pages": set(), "src": urljoin(url, src)})
+            entry["pages"].add(url)  # type: ignore[union-attr]
+
+        # Also read version banners inlined in the page / crawled library source.
+        for hit in _extract_banners(html):
+            detected_versions.add(hit)
+            entry = seen.setdefault(hit, {"pages": set(), "src": f"inline banner on {url}"})
             entry["pages"].add(url)  # type: ignore[union-attr]
 
     findings: list[Finding] = []
