@@ -90,9 +90,15 @@
   install + every flag + profiles + external tools + example output to `docs/USAGE.md`, and the module
   catalogue + red-team profiles + cross-referenced integrations to `docs/MODULES.md`, with a
   Documentation table in the README linking all three. Nothing deleted.)*
-- [ ] **Release process — tags + GitHub Releases.** Once packaging lands, cut SemVer git tags and
+- [x] **Release process — tags + GitHub Releases.** Once packaging lands, cut SemVer git tags and
   GitHub Releases from the `CHANGELOG.md` entries, so there are versioned, citable releases rather than
-  a moving `main`.
+  a moving `main`. *(Shipped 2026-12-10: `.github/workflows/release.yml` turns a pushed `vX.Y.Z` tag into
+  a GitHub Release — it verifies the tag against the single-sourced `_version.py`, runs the quality gate,
+  builds the sdist + wheel, and publishes release notes extracted from the matching `CHANGELOG.md`
+  section via the new, unit-tested `tools/extract_changelog.py` (never re-typed). `docs/RELEASING.md`
+  documents the flow; the `[Unreleased]` changelog was cut to `[1.0.0]`. The first `v1.0.0` tag is a
+  one-command manual step — `git tag v1.0.0 && git push origin v1.0.0` — deliberately left for a
+  maintainer to push, since that publishes a public release.)*
 - [x] **Community health files.** Add `CONTRIBUTING.md` (how to run tests / the quality gate),
   issue + PR templates under `.github/`, and `CODE_OF_CONDUCT.md`. Low effort, rounds out the repo.
 
@@ -288,6 +294,18 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-10 — **Engineering-hardening sprint: versioned-release process (tags + GitHub Releases).**
+  Hades is now cut into versioned, citable releases instead of a moving `main`. New
+  `.github/workflows/release.yml` fires on a pushed `vX.Y.Z` SemVer tag (and offers a `workflow_dispatch`
+  dry run): it verifies the tag against the single-sourced `_version.py` and **refuses** a mismatch, runs
+  the quality gate (`check_imports` + `pytest`) so a broken tree is never released, builds the sdist +
+  wheel, and publishes a GitHub Release whose notes are the matching `CHANGELOG.md` section. Notes are
+  single-sourced through a new pure, unit-tested `tools/extract_changelog.py` (handles `v`/bracket forms,
+  stops at the next heading and at the trailing Keep-a-Changelog link-ref block). `docs/RELEASING.md`
+  documents the full flow and `CONTRIBUTING.md` links it; the `[Unreleased]` changelog was cut to a dated
+  `[1.0.0]` section with compare/release link refs. 10 tests; suite 1015 → 1025 green. The first `v1.0.0`
+  tag push (which publishes a public release) is deliberately left as a one-command maintainer step.
 
 - 2026-12-09 — **Track-2: HTTP request-smuggling (desync) indicator (`smuggle_detect`).** New
   detection-first vuln module (CWE-444 / A05, MITRE T1190). Times a well-formed request against two
