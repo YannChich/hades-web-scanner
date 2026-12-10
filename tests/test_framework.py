@@ -791,3 +791,96 @@ class TestPackagingVersion:
             "markdown",
         ):
             assert pkg in pyproject, f"{pkg} missing from pyproject dependencies"
+
+
+class TestReleaseProcess:
+    """Release automation: CHANGELOG section extraction + tag/version consistency.
+
+    These guard the release pipeline (``tools/extract_changelog.py`` +
+    ``.github/workflows/release.yml``): a pushed ``vX.Y.Z`` tag becomes a GitHub Release
+    whose body is the matching CHANGELOG section, so the notes must be extractable and the
+    tag must agree with ``_version.py``.
+    """
+
+    _SAMPLE = (
+        "# Changelog\n\n"
+        "## [Unreleased]\n\n"
+        "### Added\n- work in progress\n\n"
+        "## [1.2.0] - 2026-12-10\n\n"
+        "### Added\n- a shiny feature\n\n"
+        "### Fixed\n- a nasty bug\n\n"
+        "## [1.1.0] - 2026-11-01\n\n"
+        "### Added\n- older stuff\n"
+    )
+
+    def test_extract_named_version(self):
+        from tools.extract_changelog import extract_section
+
+        body = extract_section(self._SAMPLE, "1.2.0")
+        assert body is not None
+        assert "a shiny feature" in body
+        assert "a nasty bug" in body
+        # Must stop at the next version heading — the older section must not bleed in.
+        assert "older stuff" not in body
+        # And it must not bleed upward into Unreleased.
+        assert "work in progress" not in body
+
+    def test_extract_is_v_prefix_and_bracket_insensitive(self):
+        from tools.extract_changelog import extract_section
+
+        want = extract_section(self._SAMPLE, "1.2.0")
+        assert extract_section(self._SAMPLE, "v1.2.0") == want
+        assert extract_section(self._SAMPLE, "[1.2.0]") == want
+        assert extract_section(self._SAMPLE, "V1.2.0") == want
+
+    def test_extract_unreleased(self):
+        from tools.extract_changelog import extract_section
+
+        body = extract_section(self._SAMPLE, "Unreleased")
+        assert body is not None and "work in progress" in body
+
+    def test_extract_missing_returns_none(self):
+        from tools.extract_changelog import extract_section
+
+        assert extract_section(self._SAMPLE, "9.9.9") is None
+
+    def test_extract_trims_surrounding_blank_lines(self):
+        from tools.extract_changelog import extract_section
+
+        body = extract_section(self._SAMPLE, "1.2.0")
+        assert body == body.strip()
+
+    def test_real_changelog_has_current_version_or_unreleased(self):
+        # The live CHANGELOG must always carry notes for the current version, either under a
+        # cut ``[X.Y.Z]`` section or still in ``[Unreleased]`` — otherwise a release would ship
+        # with empty notes.
+        import _version
+        from tools.extract_changelog import CHANGELOG, extract_section
+
+        text = CHANGELOG.read_text(encoding="utf-8")
+        assert (
+            extract_section(text, _version.__version__) is not None
+            or extract_section(text, "Unreleased") is not None
+        )
+
+    def test_version_matches_cli_accepts_matching_tag(self):
+        import _version
+        from tools.extract_changelog import main
+
+        assert main(["--version-matches", f"v{_version.__version__}"]) == 0
+
+    def test_version_matches_cli_rejects_mismatched_tag(self):
+        from tools.extract_changelog import main
+
+        assert main(["--version-matches", "v0.0.1-nope"]) == 1
+
+    def test_release_workflow_present_and_tag_gated(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        wf = root / ".github" / "workflows" / "release.yml"
+        assert wf.exists(), "release workflow missing"
+        text = wf.read_text(encoding="utf-8")
+        # Triggered by SemVer tags and verifies the tag against _version.py before releasing.
+        assert "tags:" in text
+        assert "extract_changelog.py" in text
