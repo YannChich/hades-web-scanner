@@ -15,7 +15,7 @@ relevant RedTeam tools. Full plain-language explanations live in
 endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (exposed `.git`) &middot;
 `wayback` (archive URL mining)
 
-## Website & Misconfiguration (32)
+## Website & Misconfiguration (33)
 
 `headers_check` &middot; `robots_txt` &middot; `sitemap` &middot; `cms_detect` &middot; `admin_panel`
 &middot; `dir_scan` &middot; `subdomain_scan` (+ takeover) &middot; `broken_links` &middot;
@@ -33,6 +33,7 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 `openapi_discovery` (exposed OpenAPI/Swagger API spec) &middot;
 `error_disclosure` (framework stack traces / debug pages) &middot;
 `sri_check` (third-party scripts/styles missing Subresource Integrity) &middot;
+`js_libs` (known-vulnerable JS libraries by version, retire.js-style &mdash; jQuery/AngularJS/Bootstrap/Lodash/…) &middot;
 `secrets_scan` (exposed cloud/SaaS credentials &amp; private keys) &middot;
 `websocket_detect` (WebSocket endpoint discovery + cross-site WebSocket hijacking / CSWSH indicator)
 

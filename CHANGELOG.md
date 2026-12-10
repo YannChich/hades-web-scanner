@@ -6,7 +6,15 @@ JSON report backward-compatible.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+- **Known-vulnerable JavaScript library detection** (`scanner/web/js_libs.py`, retire.js-style). A
+  passive, detection-only check (CWE-1104 / A06:2021 Vulnerable and Outdated Components) that reads the
+  library + version from `<script>` URLs (filenames, CDN path segments, WordPress `?ver=`) and flags a
+  version that falls inside a documented vulnerable range, naming the CVE — jQuery (<3.5.0), jQuery UI
+  (<1.13.2), AngularJS (1.x), Bootstrap (<3.4.1 / <4.3.1), Lodash (<4.17.21), Moment.js (<2.29.4) and
+  Handlebars (<4.7.7, HIGH/RCE). To stay low-false-positive it reports only a confidently-extracted
+  version in a tracked range; a library whose version can't be read is left unreported. Wired into the
+  passive + full profiles, taxonomy and tool map. 12 tests.
 
 ## [1.0.0] - 2026-12-10
 
