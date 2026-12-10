@@ -29,6 +29,11 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 # (``[1.0.0]``, ``1.0.0`` or ``v1.0.0``) so it can be normalised and matched.
 _HEADING = re.compile(r"^##\s+v?\[?(?P<version>[^\]\s]+)\]?", re.IGNORECASE)
 
+# A trailing Keep-a-Changelog link-reference definition, e.g. ``[1.0.0]: https://…``. These sit
+# at the very end of the file (after the last version section) and must not bleed into the notes
+# of whichever section happens to be last.
+_LINK_REF = re.compile(r"^\[[^\]]+\]:\s*\S+")
+
 
 def _normalise(version: str) -> str:
     """Normalise a version token for comparison: drop a leading ``v`` and surrounding brackets."""
@@ -56,7 +61,7 @@ def extract_section(text: str, version: str) -> str | None:
 
     body: list[str] = []
     for line in lines[start:]:
-        if _HEADING.match(line) or line.startswith("## "):
+        if _HEADING.match(line) or line.startswith("## ") or _LINK_REF.match(line):
             break
         body.append(line)
 

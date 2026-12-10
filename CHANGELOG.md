@@ -6,7 +6,17 @@ JSON report backward-compatible.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [1.0.0] - 2026-12-10
+
 ### Added
+- **Versioned releases (release process).** A pushed `vX.Y.Z` tag now produces a GitHub Release via
+  `.github/workflows/release.yml`: it verifies the tag against the single-sourced `_version.py`, runs
+  the quality gate, builds the sdist + wheel, and publishes a release whose notes are the matching
+  `CHANGELOG.md` section — single-sourced through `tools/extract_changelog.py`, never re-typed. The
+  process is documented in `docs/RELEASING.md`. This is the first cut tag, so `main` stops being the
+  only citable reference.
 - **HTTP request-smuggling (desync) indicator** (`scanner/vulns/smuggle_detect.py`). A detection-first,
   **timing-only** CL.TE / TE.CL probe (CWE-444 / A05, MITRE T1190): it times a well-formed request
   against two deliberately-ambiguous Content-Length + Transfer-Encoding payloads sent on an isolated,
@@ -90,3 +100,6 @@ JSON report backward-compatible.
   the expanded wordlists — it defers them to the dedicated, content-validating modules.
 - **Reflected XSS / injection in stateful (ASP.NET) POST forms** is detected by re-fetching fresh
   hidden tokens (`__VIEWSTATE`/`__EVENTVALIDATION`/CSRF) before each submission.
+
+[Unreleased]: https://github.com/YannChich/hades-web-scanner/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/YannChich/hades-web-scanner/releases/tag/v1.0.0

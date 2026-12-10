@@ -850,6 +850,21 @@ class TestReleaseProcess:
         body = extract_section(self._SAMPLE, "1.2.0")
         assert body == body.strip()
 
+    def test_extract_stops_at_link_reference_block(self):
+        # The last version section must not absorb the trailing Keep-a-Changelog link refs.
+        from tools.extract_changelog import extract_section
+
+        text = (
+            "# Changelog\n\n"
+            "## [1.0.0] - 2026-12-10\n\n"
+            "### Added\n- the thing\n\n"
+            "[Unreleased]: https://example.com/compare/v1.0.0...HEAD\n"
+            "[1.0.0]: https://example.com/releases/tag/v1.0.0\n"
+        )
+        body = extract_section(text, "1.0.0")
+        assert body == "### Added\n- the thing"
+        assert "http" not in body
+
     def test_real_changelog_has_current_version_or_unreleased(self):
         # The live CHANGELOG must always carry notes for the current version, either under a
         # cut ``[X.Y.Z]`` section or still in ``[Unreleased]`` — otherwise a release would ship
