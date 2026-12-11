@@ -1194,3 +1194,106 @@ class TestConsoleRenderers:
         rec = self._recorder(monkeypatch)
         con.print_report_paths(None, None)
         assert rec.export_text().strip() == ""
+
+
+class TestComponentInventory:
+    """SBOM-lite component aggregation (scanner.output.components.build_components)."""
+
+    def _f(self, module, raw):
+        return Finding(module, "t", "d", Severity.INFO, raw=raw)
+
+    def test_aggregates_across_modules(self):
+        from scanner.output.components import build_components
+
+        fs = [
+            self._f("tech_stack", {"technology": "nginx", "version": "1.18.0",
+                                   "category": "Web Server", "source": "header"}),
+            self._f("cms_detect", {"cms": "WordPress", "version": "6.4.1", "signals": []}),
+            self._f("js_libs", {"library": "jQuery", "version": "3.4.1",
+                                "cve": "CVE-2020-11022 / CVE-2020-11023"}),
+            self._f("php2shell_detect", {"php_version": "8.1.2", "cve": "CVE-2026-109618"}),
+        ]
+        bom = build_components(fs)
+        assert bom["bom_format"] == "CycloneDX-lite" and bom["component_count"] == 4
+        names = {c["name"]: c for c in bom["components"]}
+        assert names["nginx"]["type"] == "application" and names["nginx"]["version"] == "1.18.0"
+        assert names["WordPress"]["type"] == "application"
+        assert names["jQuery"]["type"] == "library"
+        assert names["PHP"]["version"] == "8.1.2"
+
+    def test_js_lib_cves_attached_and_counted(self):
+        from scanner.output.components import build_components
+
+        bom = build_components([
+            self._f("js_libs", {"library": "jQuery", "version": "3.4.1",
+                                "cve": "CVE-2020-11022 / CVE-2020-11023"}),
+            self._f("js_libs", {"library": "Lodash", "version": "4.18.0"}),  # no cve
+        ])
+        assert bom["vulnerable_count"] == 1
+        jq = next(c for c in bom["components"] if c["name"] == "jQuery")
+        assert jq["vulnerabilities"] == ["CVE-2020-11022", "CVE-2020-11023"]
+        lo = next(c for c in bom["components"] if c["name"] == "Lodash")
+        assert lo["vulnerabilities"] == []
+
+    def test_purl_generated_for_known_packages(self):
+        from scanner.output.components import build_components
+
+        bom = build_components([
+            self._f("js_libs", {"library": "jQuery", "version": "3.4.1"}),
+            self._f("tech_stack", {"technology": "Varnish", "version": "6.0",
+                                   "category": "Web Server"}),
+        ])
+        jq = next(c for c in bom["components"] if c["name"] == "jQuery")
+        assert jq["purl"] == "pkg:npm/jquery@3.4.1"
+        varnish = next(c for c in bom["components"] if c["name"] == "Varnish")
+        assert "purl" not in varnish  # unknown package → no fabricated coordinate
+
+    def test_dedup_merges_sources(self):
+        from scanner.output.components import build_components
+
+        bom = build_components([
+            self._f("tech_stack", {"technology": "jQuery", "version": "3.4.1",
+                                   "category": "JS Library"}),
+            self._f("js_libs", {"library": "jQuery", "version": "3.4.1",
+                                "cve": "CVE-2020-11022"}),
+        ])
+        assert bom["component_count"] == 1
+        jq = bom["components"][0]
+        assert jq["sources"] == ["js_libs", "tech_stack"]
+        assert jq["vulnerabilities"] == ["CVE-2020-11022"]
+
+    def test_versionless_dropped_when_versioned_present(self):
+        from scanner.output.components import build_components
+
+        bom = build_components([
+            self._f("tech_stack", {"technology": "React", "version": "", "category": "JS Framework"}),
+            self._f("tech_stack", {"technology": "React", "version": "18.2.0",
+                                   "category": "JS Framework"}),
+        ])
+        assert bom["component_count"] == 1
+        assert bom["components"][0]["version"] == "18.2.0"
+        assert bom["components"][0]["type"] == "framework"
+
+    def test_versionless_kept_when_no_versioned_sibling(self):
+        from scanner.output.components import build_components
+
+        bom = build_components([
+            self._f("tech_stack", {"technology": "Cloudflare", "version": "", "category": "CDN"}),
+        ])
+        assert bom["component_count"] == 1 and bom["components"][0]["version"] == ""
+
+    def test_non_component_findings_ignored(self):
+        from scanner.output.components import build_components
+
+        bom = build_components([
+            Finding("sqli_detect", "SQLi", "d", Severity.HIGH, raw={"evidence": []}),
+            Finding("headers_check", "HSTS", "d", Severity.MEDIUM),
+        ])
+        assert bom["component_count"] == 0 and bom["components"] == []
+
+    def test_empty_findings(self):
+        from scanner.output.components import build_components
+
+        bom = build_components([])
+        assert bom["component_count"] == 0 and bom["vulnerable_count"] == 0
+        assert bom["spec_version"] == "1.5"
