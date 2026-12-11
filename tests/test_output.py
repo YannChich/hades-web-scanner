@@ -1317,3 +1317,37 @@ class TestComponentInventory:
         bom = build_components([])
         assert bom["component_count"] == 0 and bom["vulnerable_count"] == 0
         assert bom["spec_version"] == "1.5"
+
+
+class TestComponentsHtml:
+    """The HTML 'Components' panel (scanner.output.report_html._components_section_html)."""
+
+    def test_panel_lists_components_and_cve(self):
+        from scanner.output.report_html import _components_section_html
+
+        fs = [
+            Finding("js_libs", "Vulnerable jQuery", "d", Severity.MEDIUM,
+                    raw={"library": "jQuery", "version": "3.4.1", "cve": "CVE-2020-11022"}),
+            Finding("tech_stack", "nginx", "d", Severity.INFO,
+                    raw={"technology": "nginx", "version": "1.18.0", "category": "Web Server"}),
+        ]
+        html = _components_section_html(fs)
+        assert "Components" in html and "jQuery" in html and "nginx" in html
+        assert "CVE-2020-11022" in html
+        assert "pkg:npm/jquery@3.4.1" in html
+        assert "2</b> component(s)" in html and "1</b> with a known-vulnerable" in html
+
+    def test_panel_empty_without_components(self):
+        from scanner.output.report_html import _components_section_html
+
+        fs = [Finding("headers_check", "HSTS", "d", Severity.MEDIUM)]
+        assert _components_section_html(fs) == ""
+
+    def test_generate_html_includes_panel(self, tmp_path):
+        from scanner.output.report_html import generate_html
+
+        fs = [Finding("cms_detect", "WordPress", "d", Severity.INFO,
+                      raw={"cms": "WordPress", "version": "6.4.1", "signals": []})]
+        out = generate_html(fs, "http://d.test", 80, output_path=str(tmp_path / "reports"))
+        body = open(out, encoding="utf-8").read()
+        assert ">Components<" in body and "WordPress" in body and "6.4.1" in body

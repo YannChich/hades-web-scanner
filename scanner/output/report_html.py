@@ -248,6 +248,14 @@ _CSS = web_theme.ROOT_VARS + web_theme.BASE_CSS + """
 .cs-ran { color: var(--green); } .cs-skipped { color: var(--yellow); }
 .cs-errored { color: var(--red); } .cs-timed_out { color: var(--yellow); }
 details.cov-all summary { cursor: pointer; color: var(--muted); font-size: 0.8rem; margin-top: 8px; }
+.comp-type { font-family: var(--mono); font-size: 0.65rem; text-transform: uppercase; letter-spacing: 1px;
+  color: var(--muted); }
+.comp-ver { font-family: var(--mono); color: var(--bright); }
+.comp-purl { font-family: var(--mono); color: var(--muted); font-size: 0.72rem; }
+.comp-cve { font-family: var(--mono); color: var(--red); font-size: 0.7rem; font-weight: bold;
+  border: 1px solid var(--red); border-radius: 4px; padding: 0 5px; margin-right: 4px;
+  white-space: nowrap; }
+.comp-clean { color: var(--green); font-size: 0.75rem; }
 .retest-panel {
   border: 1px solid var(--border); border-left: 3px solid var(--purple-line);
   background: var(--surface); border-radius: 8px; padding: 16px 20px; margin: 4px 0 22px;
@@ -785,6 +793,62 @@ def _coverage_section_html(coverage: dict | None) -> str:
     )
 
 
+def _components_section_html(findings: list[Finding]) -> str:
+    """The 'Components' panel: the CycloneDX-lite software inventory aggregated from detections.
+
+    Empty when no component-bearing module produced a detection (keeps older tests unaffected)."""
+    from scanner.output.components import build_components
+
+    bom = build_components(findings)
+    comps = bom.get("components", [])
+    if not comps:
+        return ""
+
+    total = bom["component_count"]
+    vuln = bom["vulnerable_count"]
+    summary = (
+        '<div class="cov-surface">'
+        f'Software inventory ({_e(bom["bom_format"])}): <b>{total}</b> component(s) detected'
+        + (f' · <b>{vuln}</b> with a known-vulnerable version' if vuln else ' · none with a known-vulnerable version')
+        + '. Aggregated from existing detections — no extra requests were sent.</div>'
+    )
+
+    def _cve_cell(cves: list[str]) -> str:
+        if not cves:
+            return '<span class="comp-clean">✓ none tracked</span>'
+        return "".join(
+            f'<a class="comp-cve" href="{_cve_url(c)}" target="_blank" rel="noopener">{_e(c)}</a>'
+            for c in cves
+        )
+
+    def _row(c: dict) -> str:
+        purl = c.get("purl", "")
+        name_cell = _e(c["name"])
+        if purl:
+            name_cell += f'<br><span class="comp-purl">{_e(purl)}</span>'
+        ver = _e(c["version"]) if c["version"] else '<span style="color:var(--muted);">—</span>'
+        return (
+            f'<tr><td>{name_cell}</td>'
+            f'<td><span class="comp-ver">{ver}</span></td>'
+            f'<td><span class="comp-type">{_e(c["type"])}</span></td>'
+            f'<td style="color:var(--muted);">{_e(c.get("category", ""))}</td>'
+            f'<td>{_cve_cell(c.get("vulnerabilities", []))}</td>'
+            f'<td style="color:var(--muted);font-size:0.72rem;">{_e(", ".join(c.get("sources", [])))}</td></tr>'
+        )
+
+    table = (
+        '<table class="cov-table"><thead><tr>'
+        '<th>Component</th><th>Version</th><th>Type</th><th>Category</th>'
+        '<th>Known CVEs</th><th>Detected by</th>'
+        '</tr></thead><tbody>' + "".join(_row(c) for c in comps) + '</tbody></table>'
+    )
+    return (
+        '<div class="section-title">Components</div>'
+        f'{summary}'
+        f'{table}'
+    )
+
+
 def _findings_table_html(findings: list[Finding]) -> str:
     if not findings:
         return "<p style='color:var(--muted);'>No findings recorded.</p>"
@@ -1258,6 +1322,9 @@ def generate_html(
 
   <!-- Coverage ledger: what was tested vs skipped/errored/untested -->
   {_coverage_section_html(coverage)}
+
+  <!-- Software component inventory (SBOM-lite), aggregated from detections -->
+  {_components_section_html(findings)}
 
   <!-- Unified kill-chain attack path (web/recon/vuln modules) -->
   {_attack_path_html(findings, url)}
