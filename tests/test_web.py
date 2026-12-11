@@ -137,6 +137,49 @@ class TestHeadersCheck:
         severe = [f for f in findings if f.severity in (Severity.CRITICAL, Severity.HIGH)]
         assert not severe, f"Unexpected severe findings: {[f.title for f in severe]}"
 
+    def test_permissions_policy_wildcard_feature_is_medium(self):
+        from scanner.web.headers_check import _check_permissions_policy
+
+        fs = _check_permissions_policy("geolocation=*, camera=(self), microphone=()")
+        weak = [f for f in fs if f.raw.get("weakness") == "feature_allowed_all_origins"]
+        assert weak and weak[0].severity is Severity.MEDIUM
+        assert weak[0].raw["over_permissive"] == ["geolocation"]
+
+    def test_permissions_policy_wildcard_in_list_detected(self):
+        from scanner.web.headers_check import _check_permissions_policy
+
+        fs = _check_permissions_policy('camera=(*), payment=(self "https://pay.test")')
+        weak = [f for f in fs if f.raw.get("weakness") == "feature_allowed_all_origins"]
+        assert weak and weak[0].raw["over_permissive"] == ["camera"]
+
+    def test_permissions_policy_locked_down_not_flagged(self):
+        from scanner.web.headers_check import _check_permissions_policy
+
+        fs = _check_permissions_policy("camera=(), microphone=(), geolocation=(self)")
+        assert not [f for f in fs if f.raw.get("weakness") == "feature_allowed_all_origins"]
+
+    def test_permissions_policy_nonsensitive_wildcard_ignored(self):
+        from scanner.web.headers_check import _check_permissions_policy
+
+        # fullscreen is not in the sensitive set -> a '*' grant is not flagged.
+        fs = _check_permissions_policy("fullscreen=*")
+        assert not [f for f in fs if f.raw.get("weakness") == "feature_allowed_all_origins"]
+
+    def test_permissions_policy_absent_is_low_missing(self):
+        from scanner.web.headers_check import _check_permissions_policy
+
+        fs = _check_permissions_policy("")
+        assert len(fs) == 1 and "missing" in fs[0].title.lower() and fs[0].severity is Severity.LOW
+
+    def test_referrer_policy_unsafe_url_is_medium(self):
+        from scanner.web.headers_check import _check_simple
+        from scanner.engine import Severity as _S
+
+        fs = _check_simple(
+            "Referrer-Policy", "referrer-policy", "unsafe-url", _S.LOW, "rec",
+            weak=(r"unsafe-url|no-referrer-when-downgrade", _S.MEDIUM, "leaks full URL cross-origin", "fix"))
+        assert any(f.severity is _S.MEDIUM and "leaks" in f.title.lower() for f in fs)
+
     def test_csp_missing_directives_flagged(self, engine_factory, base_url):
         """A minimal CSP still flags missing object-src / base-uri / frame-ancestors."""
         from scanner.web.headers_check import run

@@ -257,6 +257,61 @@ def _check_simple(label, header, value, missing_sev, missing_rec,
 
 
 # ---------------------------------------------------------------------------
+# Permissions-Policy — value analysis
+# ---------------------------------------------------------------------------
+
+# Powerful, privacy/security-sensitive features that should not be granted to every origin ("*").
+_SENSITIVE_FEATURES: set[str] = {
+    "camera", "microphone", "geolocation", "payment", "usb", "display-capture",
+    "midi", "bluetooth", "serial", "hid", "gyroscope", "accelerometer", "magnetometer",
+}
+
+# One "feature=allowlist" directive, e.g. geolocation=*, camera=(), microphone=(self "https://x").
+_PP_DIRECTIVE = re.compile(r"""
+    ([a-z0-9-]+)        # feature name
+    \s*=\s*
+    ( \* | \([^)]*\) | [^,]+ )   # allowlist: *, a (…) list, or a bare token
+""", re.IGNORECASE | re.VERBOSE)
+
+
+def _pp_allows_all(allowlist: str) -> bool:
+    """True when a Permissions-Policy allowlist grants the feature to every origin (``*``)."""
+    stripped = allowlist.strip()
+    if stripped == "*":
+        return True
+    if stripped.startswith("(") and stripped.endswith(")"):
+        # A (…) list: the wildcard is a bare * token inside it.
+        return "*" in stripped[1:-1].split()
+    return False
+
+
+def _check_permissions_policy(value: str) -> list[Finding]:
+    if not value:
+        return [_missing("Permissions-Policy", "permissions-policy", Severity.LOW,
+                         "Add a Permissions-Policy to restrict camera, microphone, geolocation, etc.")]
+    findings = [_present("Permissions-Policy", "permissions-policy", value)]
+
+    wide_open = sorted({
+        feat.lower()
+        for feat, allow in _PP_DIRECTIVE.findall(value)
+        if feat.lower() in _SENSITIVE_FEATURES and _pp_allows_all(allow)
+    })
+    if wide_open:
+        feats = ", ".join(wide_open)
+        findings.append(_f(
+            f"Permissions-Policy: Over-permissive — {feats} allowed for all origins",
+            f"Permissions-Policy grants the following powerful feature(s) to every origin ('*'): "
+            f"{feats}. Any embedded third-party iframe can then use the capability on behalf of the "
+            "page, defeating the point of the policy. Grant each sensitive feature only to 'self' (or a "
+            "specific trusted origin), or disable it with an empty allowlist '()'.",
+            Severity.MEDIUM,
+            f"Restrict {feats} to 'self' or disable with '()', e.g. 'geolocation=(self), camera=()'.",
+            "permissions-policy", value, weakness="feature_allowed_all_origins",
+            over_permissive=wide_open))
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # Information-disclosure headers
 # ---------------------------------------------------------------------------
 
@@ -363,10 +418,8 @@ def run(engine: ScanEngine) -> list[Finding]:
         weak=(r"unsafe-url|no-referrer-when-downgrade", Severity.MEDIUM, "leaks full URL cross-origin",
               "Use 'strict-origin-when-cross-origin' or stricter to avoid leaking URLs/paths."))
 
-    # Permissions-Policy
-    findings += _check_simple(
-        "Permissions-Policy", "permissions-policy", headers.get("permissions-policy", ""),
-        Severity.LOW, "Add a Permissions-Policy to restrict camera, microphone, geolocation, etc.")
+    # Permissions-Policy (absence + over-permissive '*' grants on sensitive features)
+    findings += _check_permissions_policy(headers.get("permissions-policy", ""))
 
     # Cross-Origin isolation headers
     findings += _check_simple(
