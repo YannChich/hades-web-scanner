@@ -176,11 +176,14 @@ natively for Hades' Python CLI architecture — no code is copied.
 > last item (release process) shipped and `js_libs` landed, these are the next high-value, in-scope,
 > detection-first gaps. Pick from these to keep the three-track rotation going.
 
-- [ ] **Track-1/3 — `js_libs` breadth.** Extend the retire.js-style detector to more widely-deployed
+- [x] **Track-1/3 — `js_libs` breadth.** Extend the retire.js-style detector to more widely-deployed
   libraries with clean CVE ranges (Vue 2 EOL, DOMPurify sanitiser-bypass ranges, Underscore, Select2,
   TinyMCE XSS, Axios SSRF <0.21.1, jQuery Validation, swfobject). Also read Bootstrap's version from a
   `<link rel=stylesheet>` CSS URL (not just the JS `<script>`). Keep the confident-version-only, low-FP
-  stance and one CVE per range.
+  stance and one CVE per range. *(Shipped 2026-12-11: all eight libraries added, each tied to a
+  documented CVE range or a clean EOL framing; `<link rel=stylesheet/preload>` CSS URLs are now parsed
+  and the CDN `@version` separator accepted across libraries; jQuery's `?ver=` matching tightened so a
+  plug-in like `jquery.validate.min.js?ver=…` is never misattributed to jQuery. +20 tests.)*
 - [ ] **Track-1 — Component inventory / SBOM-lite export.** Collate the technologies + versions that
   `tech_stack`, `js_libs`, `cms_detect` and the CVE modules already detect into a single CycloneDX-style
   component list in the JSON report (and a short "Components" panel in HTML). Pure aggregation of
@@ -318,6 +321,19 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-11 — **Track-1/3: `js_libs` breadth.** The retire.js-style vulnerable-JS-library detector
+  now reads versions from `<link rel=stylesheet/preload>` CSS URLs as well as `<script>` src (so a
+  Bootstrap version that only appears in the stylesheet is caught), accepts the CDN `@version`
+  separator (jsdelivr/unpkg) across libraries, and tracks eight more widely-deployed libraries against
+  documented CVE ranges: jQuery Validation (<1.19.5 ReDoS, CVE-2021-43306/CVE-2022-31147), Vue 2.x
+  (end-of-life 2023-12-31, LOW), DOMPurify (<2.5.0 and >=3.0.0 <3.1.3 mXSS bypass,
+  CVE-2024-45801/47875), Underscore (>=1.3.2 <1.12.1 `_.template` code injection, CVE-2021-23358),
+  Select2 (<4.0.8 XSS, CVE-2016-10744), TinyMCE (<5.10.7 and >=6.0.0 <6.3.1 mXSS, CVE-2022-23494),
+  Axios (<0.21.1 SSRF CVE-2020-28168; <0.28.0 and 1.x <1.6.0 CSRF-token leak CVE-2023-45857) and
+  SWFObject (embeds EOL Adobe Flash, LOW). jQuery's `?ver=` matching was tightened so a plug-in such as
+  `jquery.validate.min.js?ver=…` is never misattributed to jQuery itself. Kept the confident-version-
+  only, low-FP stance. +20 tests; suite 1039 → 1059 green.
 
 - 2026-12-10 — **Engineering-hardening sprint: versioned-release process (tags + GitHub Releases).**
   Hades is now cut into versioned, citable releases instead of a moving `main`. New
