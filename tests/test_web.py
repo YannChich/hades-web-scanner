@@ -172,8 +172,8 @@ class TestHeadersCheck:
         assert len(fs) == 1 and "missing" in fs[0].title.lower() and fs[0].severity is Severity.LOW
 
     def test_referrer_policy_unsafe_url_is_medium(self):
-        from scanner.web.headers_check import _check_simple
         from scanner.engine import Severity as _S
+        from scanner.web.headers_check import _check_simple
 
         fs = _check_simple(
             "Referrer-Policy", "referrer-policy", "unsafe-url", _S.LOW, "rec",
