@@ -4,6 +4,64 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-11 — plus de vieilles librairies repérées, un « inventaire des composants », et deux durcissements
+
+Journée bien remplie, quatre chantiers enchaînés. J'ai d'abord élargi la détection des librairies
+JavaScript périmées commencée hier, puis j'ai créé un vrai « inventaire » de tout ce qu'un site utilise,
+et enfin durci deux modules existants (les cookies et les en-têtes de sécurité).
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Beaucoup plus de librairies JavaScript surveillées.** Hier Hades repérait 7 « boîtes à outils »
+  JavaScript trop vieilles ; aujourd'hui il en connaît 8 de plus (Vue 2, DOMPurify, Underscore, Select2,
+  TinyMCE, Axios, jQuery Validation, SWFObject), chacune reliée à une faille officielle précise. Il sait
+  aussi maintenant lire la version d'une librairie dans un fichier **de style (CSS)**, pas seulement dans
+  les fichiers de code — par exemple la version de Bootstrap est souvent écrite là.
+- **Il ne se trompe plus de nom.** Une petite correction évite qu'un module annexe comme
+  `jquery.validate.js` soit pris par erreur pour jQuery lui-même : chaque librairie est désormais bien
+  identifiée séparément.
+- **Nouveau : un « inventaire des composants » du site (type SBOM).** Hades rassemble, en un seul tableau,
+  toutes les technologies et versions qu'il a repérées (le serveur, le CMS comme WordPress, les librairies
+  JavaScript, la version de PHP ou de Java…). Ce tableau apparaît dans le rapport HTML (section
+  « Components ») et dans le rapport JSON. Pour chaque composant il indique sa version, qui l'a détecté, et
+  les failles connues s'il y en a. Important : ça ne lance **aucune nouvelle requête** sur le site, c'est
+  juste un regroupement propre de ce qui était déjà trouvé.
+- **Durcissement des cookies : le « périmètre » trop large.** Un cookie de session peut être volontairement
+  partagé avec tous les sous-domaines d'un site. Si un seul sous-domaine est piraté ou abandonné, il
+  récupère alors le cookie de session de la victime. Hades signale maintenant ce réglage trop large et
+  conseille de limiter le cookie au seul domaine qui en a besoin.
+- **Durcissement des en-têtes : une permission donnée à « tout le monde ».** Un site peut déclarer quelles
+  fonctions sensibles (caméra, micro, géolocalisation, paiement…) il autorise. Si une de ces permissions
+  est ouverte à « toutes les origines » (le symbole `*`), n'importe quel contenu tiers inséré dans la page
+  peut s'en servir. Hades prévient désormais quand une permission sensible est ainsi grande ouverte.
+- **Beaucoup de tests, comme toujours.** 45 nouveaux tests au total aujourd'hui ; la base passe de 1039 à
+  1084, tout au vert, sans jamais casser la branche principale.
+
+**Les mots nouveaux**
+
+- **SBOM (Software Bill of Materials)** : la « liste d'ingrédients » d'un site — toutes les briques
+  logicielles qu'il utilise et leurs versions. Très utile pour savoir, d'un coup d'œil, si une brique est
+  vulnérable. Le format standard s'appelle *CycloneDX*.
+- **purl (Package URL)** : une façon standard de nommer précisément une brique logicielle (par ex.
+  `pkg:npm/jquery@3.4.1`), pour que d'autres outils la reconnaissent automatiquement.
+- **Cookie « host-only »** : un cookie renvoyé uniquement au site exact qui l'a posé, et pas à ses
+  sous-domaines — le réglage le plus sûr pour un cookie de session.
+- **Permissions-Policy** : un en-tête par lequel un site dit au navigateur quelles fonctions sensibles
+  (caméra, micro, etc.) sont autorisées, et pour qui.
+
+**Pourquoi ça compte**
+
+Ces quatre ajouts rapprochent Hades d'un vrai scanner professionnel : il couvre plus de vraies failles de
+librairies, il produit un inventaire exploitable par d'autres outils (un vrai argument de crédibilité
+auprès des pentesters), et il affine deux contrôles existants pour attraper des réglages dangereux subtils
+que beaucoup d'outils ratent — tout en gardant sa règle d'or : il détecte, il n'attaque pas.
+
+**La suite**
+
+Prochaine tâche prévue : une confirmation active (et volontairement optionnelle, derrière le drapeau
+`--exploit`) du détournement de WebSocket (CSWSH) déjà repéré par Hades, pour transformer un simple
+soupçon en preuve vérifiée.
+
 ## 2026-12-10 — des versions officielles pour Hades + repérage des vieilles librairies JavaScript
 
 Journée en deux parties : d'abord j'ai mis en place un vrai système de « versions officielles » pour
