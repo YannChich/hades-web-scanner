@@ -7,6 +7,11 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **`headers_check` — over-permissive Permissions-Policy.** A present Permissions-Policy that grants a
+  powerful, privacy-sensitive feature (camera, microphone, geolocation, payment, usb, display-capture,
+  …) to every origin via `*` is now flagged MEDIUM, since any embedded iframe can then use the
+  capability on the page's behalf. (Missing-header posture and over-permissive `Referrer-Policy` were
+  already covered.) 6 tests.
 - **`cookie_analysis` — broad-Domain scoping check.** A session/auth cookie served with an explicit
   `Domain` attribute is shared with that domain and every sub-domain (RFC 6265), so a compromised or
   attacker-registered sub-domain receives the session cookie. `cookie_analysis` now flags this as a

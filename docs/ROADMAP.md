@@ -199,9 +199,13 @@ natively for Hades' Python CLI architecture — no code is copied.
   `Secure` and prefix-contract checks were already present — added the missing broad-`Domain` scoping
   check (`_check_domain`, LOW, session-only, leading-dot normalised, `__Host-` left to the prefix
   check) and rounded out the regression tests for all three shapes. 8 tests.)*
-- [ ] **Track-1 — `Permissions-Policy` / `Referrer-Policy` posture** (if not already covered by
+- [x] **Track-1 — `Permissions-Policy` / `Referrer-Policy` posture** (if not already covered by
   `headers_check`): report a missing or over-permissive `Referrer-Policy` (leaks full URLs cross-origin)
   and a missing `Permissions-Policy` (no restriction on camera/mic/geolocation/FLoC). Passive, LOW/INFO.
+  *(Shipped 2026-12-11: missing-header and over-permissive `Referrer-Policy` (`unsafe-url` /
+  `no-referrer-when-downgrade` → MEDIUM) were already in `headers_check`. Added the one gap — a present
+  `Permissions-Policy` that grants a sensitive feature (camera/mic/geolocation/payment/usb/…) to all
+  origins via `*` is now flagged MEDIUM. 6 tests.)*
 - [ ] **Track-2 — gated active CSWSH confirmation** for `websocket_detect`: behind `--exploit`, after a
   foreign-`Origin` handshake is accepted, send a single benign application-level ping frame and confirm
   a response, upgrading the CSWSH indicator to `verified`. Detection stays handshake-only by default.
@@ -328,6 +332,14 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-11 — **Track-1: `headers_check` over-permissive Permissions-Policy.** A present
+  Permissions-Policy that grants a powerful, privacy-sensitive feature (camera, microphone,
+  geolocation, payment, usb, display-capture, midi, bluetooth, serial, hid, motion sensors) to every
+  origin via `*` — either a bare `feature=*` or a `*` token inside the `(…)` allowlist — is now flagged
+  MEDIUM, since any embedded third-party iframe can then use that capability on the page's behalf.
+  Non-sensitive features and locked-down `()`/`(self)` allowlists are left alone. (Missing-header and
+  over-permissive `Referrer-Policy` posture were already covered.) 6 tests; suite 1078 → 1084 green.
 
 - 2026-12-11 — **Track-3: `cookie_analysis` broad-Domain hardening.** A session/auth cookie served
   with an explicit `Domain` attribute is shared with that domain and every sub-domain (RFC 6265), so a
