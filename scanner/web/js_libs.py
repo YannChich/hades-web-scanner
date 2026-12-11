@@ -83,7 +83,8 @@ _LIBS: list[_Lib] = [
     ),
     _Lib(
         "Bootstrap",
-        [r"(?:^|/)bootstrap[-.](\d+\.\d+\.\d+)", r"/(?:twitter-)?bootstrap/(\d+\.\d+\.\d+)/"],
+        [r"(?:^|/)bootstrap[-.@](\d+\.\d+\.\d+)", r"/(?:twitter-)?bootstrap/(\d+\.\d+\.\d+)/",
+         r"bootstrap(?:\.min)?\.css[^\"'?]*[?&]ver=(\d+\.\d+\.\d+)"],
         [_Vuln("4.3.1", "CVE-2019-8331", Severity.MEDIUM,
                "XSS via the data-template / data-content tooltip & popover attributes", at_least="4.0.0"),
          _Vuln("3.4.1", "CVE-2019-8331 / CVE-2018-14041", Severity.MEDIUM,
@@ -187,6 +188,26 @@ def _scripts(soup: BeautifulSoup) -> list[str]:
     return out
 
 
+# ``rel`` values on a <link> that point at a library asset worth version-reading. Some libraries
+# (Bootstrap, Select2) ship their recognisable version only in a CSS URL, not a <script> src.
+_STYLE_RELS = {"stylesheet", "preload", "prefetch", "modulepreload"}
+
+
+def _stylesheets(soup: BeautifulSoup) -> list[str]:
+    """Return href URLs of <link> elements that reference a stylesheet/preloaded asset."""
+    out: list[str] = []
+    for el in soup.find_all("link"):
+        rel = el.get("rel") or []
+        # BeautifulSoup gives rel as a list; normalise and also accept a raw string.
+        rels = {r.lower() for r in (rel if isinstance(rel, list) else str(rel).split())}
+        if not rels & _STYLE_RELS:
+            continue
+        href = el.get("href")
+        if href:
+            out.append(href.strip())
+    return out
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     crawl = engine.get_crawl()
     pages = getattr(crawl, "pages", {}) or {}
@@ -205,7 +226,7 @@ def run(engine: ScanEngine) -> list[Finding]:
             soup = BeautifulSoup(html, "html.parser")
         except Exception:  # noqa: BLE001 — an unparseable page is not a signal
             continue
-        for src in _scripts(soup):
+        for src in _scripts(soup) + _stylesheets(soup):
             hit = _extract(src)
             if not hit:
                 continue

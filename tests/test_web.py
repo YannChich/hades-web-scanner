@@ -2219,6 +2219,38 @@ class TestJsLibs:
         fs = self._run({"https://t/": html})
         assert not self._vuln(fs)
 
+    def test_bootstrap_version_read_from_css_link(self):
+        # Bootstrap often ships its version only in the stylesheet URL, not a <script>.
+        html = '<link rel="stylesheet" href="/vendor/bootstrap-4.3.0.min.css">'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["library"] == "Bootstrap" and hit[0].raw["version"] == "4.3.0"
+
+    def test_bootstrap_cdn_at_version_in_css_link(self):
+        # jsdelivr/unpkg style: bootstrap@4.3.1/dist/css/bootstrap.min.css
+        html = ('<link rel="stylesheet" '
+                'href="https://cdn.jsdelivr.net/npm/bootstrap@4.2.3/dist/css/bootstrap.min.css">')
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["library"] == "Bootstrap" and hit[0].raw["version"] == "4.2.3"
+
+    def test_bootstrap_css_wordpress_ver_param(self):
+        html = '<link rel="stylesheet" href="/wp-content/themes/x/bootstrap.min.css?ver=4.2.1">'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["library"] == "Bootstrap" and hit[0].raw["version"] == "4.2.1"
+
+    def test_current_bootstrap_css_not_flagged(self):
+        html = '<link rel="stylesheet" href="/vendor/bootstrap-4.6.0.min.css">'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
+    def test_non_asset_link_ignored(self):
+        # A <link rel="canonical"> that happens to carry a version-like path must not be read.
+        html = '<link rel="canonical" href="https://t/bootstrap-4.3.0/page">'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
     def test_version_compare_padding(self):
         from scanner.web.js_libs import _lt
 
