@@ -2,19 +2,20 @@
 js_libs — flag known-vulnerable front-end JavaScript libraries by version (retire.js-style).
 
 ``tech_stack`` already *detects* which JS libraries and versions a page ships, but reports them only
-as INFO context. This module takes the next step: it compares the detected version of a handful of
-very widely used libraries (jQuery, jQuery UI, AngularJS, Bootstrap, Lodash, Moment.js, Handlebars)
-against a small, curated table of **documented vulnerable version ranges** and raises a finding when
-the shipped version is known to be affected — the same idea as OWASP *retire.js* / Dependency-Check,
-reimplemented natively for Hades' crawl.
+as INFO context. This module takes the next step: it compares the detected version of a set of very
+widely used libraries (jQuery, jQuery UI, jQuery Validation, AngularJS, Vue 2, Bootstrap, Lodash,
+Underscore, Moment.js, Handlebars, DOMPurify, Select2, TinyMCE, Axios, SWFObject) against a curated
+table of **documented vulnerable version ranges** and raises a finding when the shipped version is
+known to be affected — the same idea as OWASP *retire.js* / Dependency-Check, reimplemented natively
+for Hades' crawl.
 
 OWASP files outdated, vulnerable client-side dependencies under **A06:2021 — Vulnerable and Outdated
 Components** (CWE-1104 *Use of Unmaintained Third Party Components*, with the per-CVE weakness, usually
 XSS/CWE-79 or prototype pollution/CWE-1321, named in the finding).
 
 The module is **passive and detection-only**: it parses the HTML Hades already fetched, extracts the
-library + version from ``<script src>`` URLs (filenames, CDN path segments, WordPress ``?ver=``), and
-never sends an exploit. To stay low-false-positive it reports **only** a version it confidently
+library + version from ``<script src>`` and ``<link rel=stylesheet>`` URLs (filenames, CDN path
+segments including the ``@version`` form, WordPress ``?ver=``), and never sends an exploit. To stay low-false-positive it reports **only** a version it confidently
 extracted that falls inside a documented vulnerable range — a library whose version can't be read is
 left unreported.
 """

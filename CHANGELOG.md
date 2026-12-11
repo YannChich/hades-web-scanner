@@ -15,6 +15,14 @@ JSON report backward-compatible.
   Handlebars (<4.7.7, HIGH/RCE). To stay low-false-positive it reports only a confidently-extracted
   version in a tracked range; a library whose version can't be read is left unreported. Wired into the
   passive + full profiles, taxonomy and tool map. 12 tests.
+- **`js_libs` breadth.** The detector now also reads versions from `<link rel=stylesheet/preload>`
+  CSS URLs (so Bootstrap's version is caught even when it only appears in the stylesheet), accepts the
+  CDN `@version` separator (jsdelivr/unpkg) across libraries, and tracks eight more widely-deployed
+  libraries against documented CVE ranges: jQuery Validation (<1.19.5, ReDoS), Vue 2.x (end-of-life),
+  DOMPurify (<2.5.0 / <3.1.3, mXSS bypass), Underscore (1.3.2–1.12.0, `_.template` injection),
+  Select2 (<4.0.8, XSS), TinyMCE (<5.10.7 / 6.0–6.3.0, mXSS), Axios (<0.21.1 SSRF; <0.28.0 / 1.x
+  <1.6.0 CSRF) and SWFObject (Flash EOL). jQuery's `?ver=` matching was tightened so a plug-in such
+  as `jquery.validate.min.js?ver=…` is no longer misattributed to jQuery. +20 tests.
 
 ## [1.0.0] - 2026-12-10
 

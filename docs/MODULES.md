@@ -33,7 +33,7 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 `openapi_discovery` (exposed OpenAPI/Swagger API spec) &middot;
 `error_disclosure` (framework stack traces / debug pages) &middot;
 `sri_check` (third-party scripts/styles missing Subresource Integrity) &middot;
-`js_libs` (known-vulnerable JS libraries by version, retire.js-style &mdash; jQuery/AngularJS/Bootstrap/Lodash/…) &middot;
+`js_libs` (known-vulnerable JS libraries by version, retire.js-style &mdash; jQuery/jQuery&nbsp;UI/jQuery&nbsp;Validation/AngularJS/Vue&nbsp;2/Bootstrap&nbsp;[JS&nbsp;&amp;&nbsp;CSS]/Lodash/Underscore/Moment/Handlebars/DOMPurify/Select2/TinyMCE/Axios/SWFObject) &middot;
 `secrets_scan` (exposed cloud/SaaS credentials &amp; private keys) &middot;
 `websocket_detect` (WebSocket endpoint discovery + cross-site WebSocket hijacking / CSWSH indicator)
 
