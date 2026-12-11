@@ -7,6 +7,13 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **`cookie_analysis` — broad-Domain scoping check.** A session/auth cookie served with an explicit
+  `Domain` attribute is shared with that domain and every sub-domain (RFC 6265), so a compromised or
+  attacker-registered sub-domain receives the session cookie. `cookie_analysis` now flags this as a
+  LOW hardening indicator (host-only cookies are the safe default), normalising a leading dot and
+  noting a two-label registrable apex; `__Host-` cookies stay with the prefix check and non-session
+  cookies are ignored to stay low-FP. The existing `SameSite=None`-without-`Secure` and
+  `__Host-`/`__Secure-` prefix-violation checks gained explicit regression tests. 8 tests.
 - **Software component inventory (SBOM-lite)** (`scanner/output/components.py`). A new, pure
   aggregation of the technologies + versions Hades already detects (`tech_stack`, `js_libs`,
   `cms_detect`, and the version-based `php2shell`/`java4shell` CVE modules) into a single,
