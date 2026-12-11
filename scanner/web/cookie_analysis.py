@@ -213,6 +213,50 @@ def _check_prefix(cookie: _Cookie) -> Finding | None:
     return None
 
 
+def _check_domain(cookie: _Cookie, host: str) -> Finding | None:
+    """Flag a session/auth cookie scoped with an explicit, broad ``Domain`` attribute.
+
+    A cookie with *no* ``Domain`` attribute is **host-only**: the browser sends it back only to the
+    exact host that set it. The moment a ``Domain`` attribute is present (RFC 6265 §5.2.3) the cookie
+    is shared with that domain **and every sub-domain under it** — so a single compromised or
+    attacker-registered sub-domain (``evil.example.com``) receives the victim's session cookie. For a
+    session/auth cookie, host-only scoping is the safer default. This is a hardening indicator (LOW),
+    not a live vulnerability; ``__Host-`` cookies are handled by the prefix check and skipped here."""
+    domain = cookie.attr_value("domain").strip().lower().lstrip(".")
+    if not domain:
+        return None  # host-only cookie — the safe case
+    if cookie.name.lower().startswith("__host-"):
+        return None  # the __Host- prefix check already flags a Domain attribute on these
+    if not cookie.is_session:
+        return None  # broad scope on a tracking/UI cookie is negligible — keep this low-FP
+
+    # A two-label domain (example.com) is the registrable apex: the broadest practical scope.
+    registrable = domain.count(".") <= 1
+    scope_note = ("the registrable domain, i.e. every sub-domain of the site"
+                  if registrable else "that domain and all of its sub-domains")
+    return Finding(
+        module=MODULE,
+        title=f"Session Cookie Scoped to a Broad Domain: {cookie.name}",
+        description=(
+            f"Session cookie '{cookie.name}' is sent with an explicit 'Domain={domain}' attribute, "
+            f"which shares it with {scope_note}. A host-only cookie (no Domain attribute) is returned "
+            "only to the exact host that set it; broadening the scope means any sub-domain — including "
+            "one that is compromised, abandoned, or attacker-registered — receives the session cookie, "
+            "widening the blast radius of a sub-domain takeover."
+        ),
+        severity=Severity.LOW,
+        recommendation=(
+            f"Drop the Domain attribute on '{cookie.name}' so it is host-only, unless the cookie is "
+            "deliberately shared across sub-domains (e.g. single sign-on). If sharing is required, "
+            "scope it as narrowly as possible and prefer the '__Host-' prefix for the primary session."
+        ),
+        raw={"cookie": cookie.name, "issue": "broad_domain_scope", "domain": domain,
+             "registrable": registrable, "raw": cookie.raw,
+             "evidence": [f"Set-Cookie: {ev.note(cookie.raw)[:160]}",
+                          f"explicit Domain={domain} broadens scope beyond the host"]},
+    )
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     findings: list[Finding] = []
 
@@ -222,7 +266,9 @@ def run(engine: ScanEngine) -> list[Finding]:
         logger.warning(f"cookie_analysis: request failed: {exc}")
         return []
 
-    is_https = urlparse(engine.url).scheme == "https"
+    parsed = urlparse(engine.url)
+    is_https = parsed.scheme == "https"
+    host = (parsed.hostname or "").lower()
     cookies = _collect_cookies(resp)
 
     if not cookies:
@@ -238,7 +284,8 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     for cookie in cookies:
         for finding in (_check_secure(cookie, is_https), _check_httponly(cookie),
-                        _check_samesite(cookie), _check_prefix(cookie)):
+                        _check_samesite(cookie), _check_prefix(cookie),
+                        _check_domain(cookie, host)):
             if finding:
                 findings.append(finding)
 

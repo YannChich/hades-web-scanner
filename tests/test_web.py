@@ -578,6 +578,41 @@ class TestCookieAnalysis:
         f = [x for x in out if x.raw.get("issue") == "secure_prefix_violated"]
         assert f and f[0].severity == Severity.MEDIUM
 
+    def test_samesite_none_without_secure_flagged(self):
+        out = self._run(["tracker=abc; SameSite=None"])  # SameSite=None requires Secure
+        f = [x for x in out if x.raw.get("issue") == "samesite_none_without_secure"]
+        assert f and f[0].severity == Severity.MEDIUM
+
+    def test_samesite_none_with_secure_not_flagged(self):
+        out = self._run(["tracker=abc; Secure; SameSite=None"])
+        assert not [x for x in out if x.raw.get("issue") == "samesite_none_without_secure"]
+
+    def test_broad_domain_session_cookie_flagged_low(self):
+        out = self._run(["sessionid=abc; Secure; SameSite=Lax; Domain=t.test"])
+        f = [x for x in out if x.raw.get("issue") == "broad_domain_scope"]
+        assert f and f[0].severity == Severity.LOW
+        assert f[0].raw["domain"] == "t.test" and f[0].raw["registrable"] is True
+
+    def test_broad_domain_leading_dot_normalised(self):
+        out = self._run(["sessionid=abc; Secure; Domain=.sub.t.test"])
+        f = [x for x in out if x.raw.get("issue") == "broad_domain_scope"]
+        assert f and f[0].raw["domain"] == "sub.t.test" and f[0].raw["registrable"] is False
+
+    def test_host_only_session_cookie_not_flagged_for_domain(self):
+        out = self._run(["sessionid=abc; Secure; SameSite=Lax; Path=/"])
+        assert not [x for x in out if x.raw.get("issue") == "broad_domain_scope"]
+
+    def test_tracking_cookie_with_domain_not_flagged(self):
+        # Broad scope on a non-session cookie is negligible -> stays low-FP, no finding.
+        out = self._run(["_ga=GA1; Secure; SameSite=Lax; Domain=t.test"])
+        assert not [x for x in out if x.raw.get("issue") == "broad_domain_scope"]
+
+    def test_host_prefix_domain_not_double_reported_as_broad(self):
+        # A __Host- cookie with Domain is owned by the prefix check, not the broad-domain check.
+        out = self._run(["__Host-sid=abc; Secure; Path=/; Domain=t.test"])
+        assert not [x for x in out if x.raw.get("issue") == "broad_domain_scope"]
+        assert [x for x in out if x.raw.get("issue") == "host_prefix_violated"]
+
 
 class TestClickjacking:
     def test_framable_login_page_is_high(self, engine_factory, base_url):
