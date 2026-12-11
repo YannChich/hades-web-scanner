@@ -7,6 +7,15 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **Software component inventory (SBOM-lite)** (`scanner/output/components.py`). A new, pure
+  aggregation of the technologies + versions Hades already detects (`tech_stack`, `js_libs`,
+  `cms_detect`, and the version-based `php2shell`/`java4shell` CVE modules) into a single,
+  de-duplicated CycloneDX-lite component list — no new requests are sent. Each component carries its
+  CycloneDX type (library/framework/application), category, detecting source module(s), the known CVE
+  ids surfaced by `js_libs`, and a best-effort `purl` coordinate for recognised packages. The list is
+  embedded in the JSON report under `components` (schema bumped to 1.1.0) and rendered as a
+  DA-consistent **Components** panel in the HTML report. A credibility + downstream-tooling win that
+  feeds SCA/CI directly. 13 tests.
 - **Known-vulnerable JavaScript library detection** (`scanner/web/js_libs.py`, retire.js-style). A
   passive, detection-only check (CWE-1104 / A06:2021 Vulnerable and Outdated Components) that reads the
   library + version from `<script>` URLs (filenames, CDN path segments, WordPress `?ver=`) and flags a

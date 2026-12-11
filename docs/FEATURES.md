@@ -125,6 +125,12 @@ evidence**, and every piece of evidence comes with the next move.
   it is marked **✓ verified** with a one-line note on how it was confirmed. The marker shows as a
   green tick in the console and a badge in the HTML report, and the JSON report carries
   `verified` + `verification` fields so downstream tools can filter proven findings from heuristic ones.
+- **Software component inventory (SBOM-lite)**: Hades collates every technology + version it detected
+  (`tech_stack`, `js_libs`, `cms_detect`, PHP/Java runtime) into a single de-duplicated
+  **CycloneDX-lite** component list — embedded in the JSON report under `components` and shown as a
+  **Components** panel in the HTML report. Each component carries its type, category, detecting
+  module(s), any known CVE ids and a best-effort `purl`, so the inventory feeds straight into
+  SCA/CI tooling. Pure aggregation — no extra requests are sent.
 - **SARIF export**: every scan also writes a SARIF 2.1.0 report (`reports/*.sarif`) that **GitHub
   code scanning**, Azure DevOps and most CI dashboards ingest natively — findings show up in a PR's
   Security tab with CWE/OWASP tags and a CVSS-derived severity, and stable fingerprints so re-scans

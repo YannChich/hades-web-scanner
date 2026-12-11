@@ -184,10 +184,14 @@ natively for Hades' Python CLI architecture — no code is copied.
   documented CVE range or a clean EOL framing; `<link rel=stylesheet/preload>` CSS URLs are now parsed
   and the CDN `@version` separator accepted across libraries; jQuery's `?ver=` matching tightened so a
   plug-in like `jquery.validate.min.js?ver=…` is never misattributed to jQuery. +20 tests.)*
-- [ ] **Track-1 — Component inventory / SBOM-lite export.** Collate the technologies + versions that
+- [x] **Track-1 — Component inventory / SBOM-lite export.** Collate the technologies + versions that
   `tech_stack`, `js_libs`, `cms_detect` and the CVE modules already detect into a single CycloneDX-style
   component list in the JSON report (and a short "Components" panel in HTML). Pure aggregation of
   existing findings — no new probing — but a big credibility + downstream-tooling win (feeds SCA/CI).
+  *(Shipped 2026-12-11: new `scanner/output/components.py` builds a de-duplicated CycloneDX-lite
+  inventory from tech_stack/js_libs/cms_detect + php2shell/java4shell, each component carrying type,
+  category, source module(s), known CVE ids and a best-effort purl. Embedded in the JSON report
+  (`components`, schema → 1.1.0) and a DA-consistent HTML Components panel. 13 tests.)*
 - [ ] **Track-3 — `cookie_analysis` hardening.** Flag a session cookie set `SameSite=None` without
   `Secure`, a `__Host-`/`__Secure-` prefixed cookie that violates its prefix contract (wrong `Path`/
   `Domain`/missing `Secure`), and overly-broad `Domain` scoping. Accuracy win on an existing passive
@@ -321,6 +325,17 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-11 — **Track-1: component inventory / SBOM-lite export.** New `scanner/output/components.py`
+  performs pure aggregation of the technologies + versions Hades already detects (`tech_stack`,
+  `js_libs`, `cms_detect`, and the version-based `php2shell`/`java4shell` CVE modules) into a single,
+  de-duplicated CycloneDX-lite component list — no new requests. Each component carries its CycloneDX
+  type (library/framework/application), category, detecting source module(s), the known CVE ids
+  surfaced by `js_libs`, and a best-effort `purl` for recognised packages; components dedupe on
+  (type, name, version) with sources/CVEs merged and a version-less entry dropped when a versioned one
+  exists. Embedded in the JSON report under `components` (schema bumped 1.0.0 → 1.1.0, additive) and
+  rendered as a DA-consistent **Components** panel in the HTML report (CVE pills linked to NVD, purl
+  under each name). 13 tests; suite 1059 → 1071 green.
 
 - 2026-12-11 — **Track-1/3: `js_libs` breadth.** The retire.js-style vulnerable-JS-library detector
   now reads versions from `<link rel=stylesheet/preload>` CSS URLs as well as `<script>` src (so a
