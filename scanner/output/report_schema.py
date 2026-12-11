@@ -12,7 +12,7 @@ payload built in :mod:`scanner.output.report_json`.
 """
 from __future__ import annotations
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.1.0"
 SCHEMA_ID = "https://github.com/YannChich/hades-web-scanner/report.schema.json"
 
 # Severity vocabulary, shared with scanner.severity (duplicated as literals here so the schema is a
@@ -85,6 +85,35 @@ _RETEST_BLOCK = {
     "additionalProperties": True,
 }
 
+_COMPONENTS_BLOCK = {
+    "type": ["object", "null"],
+    "description": "CycloneDX-lite software component inventory, aggregated from detection findings.",
+    "properties": {
+        "bom_format":       {"type": "string"},
+        "spec_version":     {"type": "string"},
+        "component_count":  {"type": "integer", "minimum": 0},
+        "vulnerable_count": {"type": "integer", "minimum": 0},
+        "components": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["type", "name", "version"],
+                "properties": {
+                    "type":            {"type": "string"},
+                    "name":            {"type": "string"},
+                    "version":         {"type": "string"},
+                    "category":        {"type": "string"},
+                    "sources":         {"type": "array", "items": {"type": "string"}},
+                    "vulnerabilities": {"type": "array", "items": {"type": "string"}},
+                    "purl":            {"type": "string"},
+                },
+                "additionalProperties": True,
+            },
+        },
+    },
+    "additionalProperties": True,
+}
+
 REPORT_SCHEMA: dict = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": SCHEMA_ID,
@@ -101,6 +130,7 @@ REPORT_SCHEMA: dict = {
         "findings_count": _SEVERITY_COUNTS,
         "retest":         _RETEST_BLOCK,
         "coverage":       {"type": ["object", "null"]},
+        "components":      _COMPONENTS_BLOCK,
         "attack_path":    {},
         "findings":       {"type": "array", "items": _FINDING},
     },

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
 from scanner import evidence as ev
 from scanner.output.attack_path import build_attack_path
+from scanner.output.components import build_components
 from scanner.output.scorer import calculate_score
 from scanner.severity import severity_counts
 
@@ -72,6 +73,7 @@ def generate_json(
         "findings_count":  counts,
         "retest":          _retest_block(retest),
         "coverage":        coverage,
+        "components":      build_components(findings),
         "attack_path":     build_attack_path(findings, url),
         "findings": [
             {

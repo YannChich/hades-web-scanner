@@ -372,6 +372,26 @@ class TestReportJsonContract:
         assert data["findings_count"]["info"] == 1
         assert len(data["findings"]) == 3
 
+    def test_components_block_embedded(self, tmp_path):
+        import json
+
+        from scanner.output.report_json import generate_json
+
+        findings = [
+            Finding("js_libs", "Vulnerable jQuery", "d", Severity.MEDIUM,
+                    raw={"library": "jQuery", "version": "3.4.1", "cve": "CVE-2020-11022"}),
+            Finding("cms_detect", "WordPress", "d", Severity.INFO,
+                    raw={"cms": "WordPress", "version": "6.4.1", "signals": []}),
+        ]
+        out = generate_json(findings, "http://t.test", 70, output_path=str(tmp_path))
+        data = json.load(open(out, encoding="utf-8"))
+        assert "components" in data
+        bom = data["components"]
+        assert bom["bom_format"] == "CycloneDX-lite" and bom["component_count"] == 2
+        assert bom["vulnerable_count"] == 1
+        jq = next(c for c in bom["components"] if c["name"] == "jQuery")
+        assert jq["vulnerabilities"] == ["CVE-2020-11022"] and jq["purl"] == "pkg:npm/jquery@3.4.1"
+
     def test_verified_proof_serialised(self, tmp_path):
         import json
 
