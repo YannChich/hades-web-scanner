@@ -2,7 +2,7 @@
 # Build context must be the webscan/ directory:
 #   docker build -f docker/Dockerfile -t webscan .
 
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 # ── System dependencies ────────────────────────────────────────────────────
 # nmap       : the optional `nmap_scan` integration (scanner/integrations/nmap_scan.py)
