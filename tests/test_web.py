@@ -2251,6 +2251,90 @@ class TestJsLibs:
         fs = self._run({"https://t/": html})
         assert not self._vuln(fs)
 
+    def test_underscore_template_injection_flagged(self):
+        html = '<script src="https://cdnjs.cloudflare.com/ajax/libs/underscore.js/1.9.1/underscore.js"></script>'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["library"] == "Underscore" and hit[0].raw["version"] == "1.9.1"
+        assert "CVE-2021-23358" in hit[0].raw["cve"]
+
+    def test_underscore_below_affected_floor_not_flagged(self):
+        # 1.3.1 is below the at_least floor (1.3.2) of the only range → not flagged.
+        html = '<script src="/js/underscore-1.3.1.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
+    def test_underscore_patched_not_flagged(self):
+        html = '<script src="/js/underscore-1.13.1.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
+    def test_dompurify_3x_bypass_flagged(self):
+        html = '<script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.5/dist/purify.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["library"] == "DOMPurify" and hit[0].raw["version"] == "3.0.5"
+
+    def test_dompurify_patched_3x_not_flagged(self):
+        html = '<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.3/dist/purify.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
+    def test_dompurify_gap_between_ranges_not_flagged(self):
+        # 2.5.0+ (below 3.0.0) is patched: outside both the <2.5.0 and >=3.0.0 ranges.
+        html = '<script src="/js/dompurify-2.5.4.min.js"></script>'
+        fs = self._run({"https://t/": html})
+        assert not self._vuln(fs)
+
+    def test_select2_xss_flagged(self):
+        html = '<link rel="stylesheet" href="/cdn/select2@4.0.3/dist/css/select2.min.css">'
+        fs = self._run({"https://t/": html})
+        hit = self._vuln(fs)
+        assert hit and hit[0].raw["library"] == "Select2" and hit[0].raw["version"] == "4.0.3"
+
+    def test_tinymce_5x_and_6x_ranges(self):
+        for ver, flagged in [("5.9.2", True), ("5.10.7", False), ("6.2.0", True), ("6.3.1", False)]:
+            html = f'<script src="https://cdn.tiny.cloud/1/x/tinymce/{ver}/tinymce.min.js"></script>'
+            hit = self._vuln(self._run({"https://t/": html}))
+            assert bool(hit) is flagged, f"tinymce {ver} expected flagged={flagged}"
+
+    def test_axios_ssrf_old_and_csrf_1x(self):
+        ssrf = self._vuln(self._run({"https://t/": '<script src="/js/axios-0.19.0.min.js"></script>'}))
+        assert ssrf and "CVE-2020-28168" in ssrf[0].raw["cve"]
+        csrf = self._vuln(self._run({"https://t/": '<script src="https://cdn.jsdelivr.net/npm/axios@1.5.0/dist/axios.min.js"></script>'}))
+        assert csrf and "CVE-2023-45857" in csrf[0].raw["cve"]
+        assert not self._vuln(self._run({"https://t/": '<script src="/js/axios-1.6.2.min.js"></script>'}))
+
+    def test_vue2_eol_flagged_low_vue3_not(self):
+        v2 = self._vuln(self._run({"https://t/": '<script src="https://cdn.jsdelivr.net/npm/vue@2.6.14/dist/vue.min.js"></script>'}))
+        assert v2 and v2[0].raw["library"] == "Vue" and v2[0].severity is Severity.LOW
+        v3 = self._vuln(self._run({"https://t/": '<script src="https://cdn.jsdelivr.net/npm/vue@3.4.0/dist/vue.global.js"></script>'}))
+        assert not v3
+
+    def test_vue_router_not_misattributed_as_vue(self):
+        html = '<script src="https://cdn.jsdelivr.net/npm/vue-router@3.5.0/dist/vue-router.min.js"></script>'
+        assert not self._vuln(self._run({"https://t/": html}))
+
+    def test_swfobject_flagged_eol_low(self):
+        html = '<script src="/js/swfobject-2.2.js"></script>'
+        hit = self._vuln(self._run({"https://t/": html}))
+        assert hit and hit[0].raw["library"] == "SWFObject" and hit[0].severity is Severity.LOW
+
+    def test_jquery_validation_redos_flagged_not_jquery(self):
+        html = '<script src="/wp-content/plugins/x/jquery.validate.min.js?ver=1.19.3"></script>'
+        hit = self._vuln(self._run({"https://t/": html}))
+        assert hit and hit[0].raw["library"] == "jQuery Validation" and hit[0].raw["version"] == "1.19.3"
+
+    def test_jquery_validation_patched_not_flagged(self):
+        html = '<script src="/js/jquery-validation-1.19.5.min.js"></script>'
+        assert not self._vuln(self._run({"https://t/": html}))
+
+    def test_plain_jquery_ver_still_read(self):
+        # The tightened ?ver= pattern must still read real jQuery.
+        html = '<script src="/wp-includes/js/jquery/jquery.min.js?ver=3.4.1"></script>'
+        hit = self._vuln(self._run({"https://t/": html}))
+        assert hit and hit[0].raw["library"] == "jQuery" and hit[0].raw["version"] == "3.4.1"
+
     def test_version_compare_padding(self):
         from scanner.web.js_libs import _lt
 

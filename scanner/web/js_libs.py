@@ -60,9 +60,11 @@ class _Lib:
 _LIBS: list[_Lib] = [
     _Lib(
         "jQuery",
-        [r"(?:^|/)jquery[-.](\d+\.\d+(?:\.\d+)?)(?:\.slim)?(?:\.min)?\.js",
+        [r"(?:^|/)jquery[-.@](\d+\.\d+(?:\.\d+)?)(?:\.slim)?(?:\.min)?\.js",
          r"/jquery/(\d+\.\d+(?:\.\d+)?)/",
-         r"jquery[^\"'?]*[?&]ver=(\d+\.\d+(?:\.\d+)?)"],
+         # Tight ?ver= form: the filename must BE jquery(.slim)(.min).js, so a plug-in such as
+         # jquery.validate.min.js?ver=… is never misattributed to jQuery itself.
+         r"jquery(?:\.slim)?(?:\.min)?\.js[?&]ver=(\d+\.\d+(?:\.\d+)?)"],
         [_Vuln("3.5.0", "CVE-2020-11022 / CVE-2020-11023", Severity.MEDIUM,
                "passing untrusted HTML to a jQuery DOM method (.html()/.append()/…) can execute script"),
          _Vuln("1.9.0", "CVE-2012-6708 / CVE-2015-9251", Severity.MEDIUM,
@@ -105,9 +107,77 @@ _LIBS: list[_Lib] = [
     ),
     _Lib(
         "Handlebars",
-        [r"(?:^|/)handlebars[-.](\d+\.\d+\.\d+)", r"/handlebars\.js/(\d+\.\d+\.\d+)/"],
+        [r"(?:^|/)handlebars[-.@](\d+\.\d+\.\d+)", r"/handlebars\.js/(\d+\.\d+\.\d+)/"],
         [_Vuln("4.7.7", "CVE-2021-23369 / CVE-2021-23383", Severity.HIGH,
                "remote code execution via prototype pollution when compiling a template with options")],
+    ),
+    _Lib(
+        "jQuery Validation",
+        [r"jquery[-.]validat(?:e|ion)[-.@](\d+\.\d+\.\d+)",
+         r"/jquery-validation/(\d+\.\d+\.\d+)/",
+         r"jquery\.validate(?:\.min)?\.js[?&]ver=(\d+\.\d+\.\d+)"],
+        [_Vuln("1.19.5", "CVE-2021-43306 / CVE-2022-31147", Severity.MEDIUM,
+               "regular-expression denial of service (ReDoS) in the URL/e-mail validators")],
+    ),
+    _Lib(
+        "Vue",
+        [r"(?:^|/)vue[-.@](\d+\.\d+\.\d+)", r"/vue(?:js)?/(\d+\.\d+\.\d+)/"],
+        [_Vuln("3.0.0", "Vue 2.x end-of-life (2023-12-31)", Severity.LOW,
+               "Vue 2 reached end-of-life on 2023-12-31 and no longer receives security fixes; "
+               "known issues (e.g. the vue-template-compiler XSS surface) will not be patched",
+               at_least="2.0.0")],
+    ),
+    _Lib(
+        "DOMPurify",
+        [r"(?:^|/)dompurify[-.@](\d+\.\d+\.\d+)", r"/dompurify/(\d+\.\d+\.\d+)/"],
+        [_Vuln("2.5.0", "CVE-2024-45801 / CVE-2024-47875", Severity.MEDIUM,
+               "mutation-XSS sanitiser bypass — crafted markup survives sanitisation and executes"),
+         _Vuln("3.1.3", "CVE-2024-45801 / CVE-2024-47875", Severity.MEDIUM,
+               "mutation-XSS sanitiser bypass — crafted markup survives sanitisation and executes",
+               at_least="3.0.0")],
+    ),
+    _Lib(
+        "Underscore",
+        [r"(?:^|/)underscore[-.@](\d+\.\d+\.\d+)", r"/underscore\.js/(\d+\.\d+\.\d+)/",
+         r"/underscore/(\d+\.\d+\.\d+)/"],
+        [_Vuln("1.12.1", "CVE-2021-23358", Severity.MEDIUM,
+               "arbitrary code injection via the _.template function when a property name is "
+               "attacker-controlled", at_least="1.3.2")],
+    ),
+    _Lib(
+        "Select2",
+        [r"(?:^|/)select2[-.@](\d+\.\d+\.\d+)", r"/select2/(\d+\.\d+\.\d+)/"],
+        [_Vuln("4.0.8", "CVE-2016-10744", Severity.MEDIUM,
+               "cross-site scripting: option text is rendered as HTML in the results dropdown")],
+    ),
+    _Lib(
+        "TinyMCE",
+        [r"(?:^|/)tinymce[-.@](\d+\.\d+\.\d+)", r"/tinymce/(\d+\.\d+\.\d+)/"],
+        [_Vuln("5.10.7", "CVE-2022-23494", Severity.MEDIUM,
+               "mutation-XSS in the editor's content handling (5.x)"),
+         _Vuln("6.3.1", "CVE-2022-23494", Severity.MEDIUM,
+               "mutation-XSS in the editor's content handling (6.x)", at_least="6.0.0")],
+    ),
+    _Lib(
+        "Axios",
+        [r"(?:^|/)axios[-.@](\d+\.\d+\.\d+)", r"/axios/(\d+\.\d+\.\d+)/"],
+        [_Vuln("0.21.1", "CVE-2020-28168", Severity.MEDIUM,
+               "server-side request forgery: a redirect to an internal address bypasses the proxy "
+               "configuration and is followed"),
+         _Vuln("0.28.0", "CVE-2023-45857", Severity.MEDIUM,
+               "the XSRF-TOKEN cookie is attached to cross-site requests, leaking the CSRF token to a "
+               "third-party host", at_least="0.8.1"),
+         _Vuln("1.6.0", "CVE-2023-45857", Severity.MEDIUM,
+               "the XSRF-TOKEN cookie is attached to cross-site requests, leaking the CSRF token to a "
+               "third-party host", at_least="1.0.0")],
+    ),
+    _Lib(
+        "SWFObject",
+        [r"(?:^|/)swfobject[-.@](\d+\.\d+(?:\.\d+)?)", r"/swfobject/(\d+\.\d+(?:\.\d+)?)/"],
+        [_Vuln("999.0.0", "SWFObject / Adobe Flash end-of-life", Severity.LOW,
+               "SWFObject embeds Adobe Flash, which reached end-of-life on 2020-12-31 and is blocked by "
+               "all modern browsers; the library itself is unmaintained since 2.2 (2010)",
+               at_least="0.0.0")],
     ),
 ]
 
