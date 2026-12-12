@@ -353,24 +353,62 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     if accepted:
         ex = accepted[:_MAX_ENDPOINTS]
+
+        # Stage 3 — gated active confirmation (--exploit only). After a cross-origin handshake is
+        # accepted, prove the channel is *live and usable* with a single benign ping/pong round-trip
+        # over a raw socket. Detection stays handshake-only by default; this never sends an
+        # application message. Skipped in safe mode (already returned above) and behind a proxy (the
+        # raw socket would bypass it, so the result wouldn't reflect the proxied path).
+        confirmed: list[str] = []
+        if getattr(engine, "exploit", False) and not getattr(engine, "proxy", None):
+            for ws_url in ex:
+                target = _ws_target(ws_url)
+                if target is None:
+                    continue
+                if _active_cswsh_confirm(target, origin):
+                    confirmed.append(ws_url)
+
         evidence = [ev.note(f"foreign Origin: {origin}"),
                     ev.note("server returned 101 Switching Protocols for a cross-origin handshake")]
         evidence += [ev.note(f"accepted cross-origin: {u}") for u in ex]
+
+        if confirmed:
+            evidence += [ev.note(f"active ping/pong confirmed on: {u}") for u in confirmed]
+            severity = Severity.HIGH
+            title = "Cross-Site WebSocket Hijacking (CSWSH) Confirmed"
+            detail = (
+                f"{len(confirmed)} WebSocket endpoint(s) not only completed a handshake with a "
+                f"deliberately foreign Origin ('{origin}') but also answered a benign WebSocket ping "
+                "with a matching pong over that cross-origin connection. This confirms a live, usable "
+                "cross-origin WebSocket channel: a malicious page the victim visits could open an "
+                "authenticated socket in the victim's browser and exchange messages on it "
+                "(CSWSH, CWE-346). Hades sent only a protocol-level ping control frame — never an "
+                "application (text/binary) message.")
+            verification = (
+                f"active ping/pong round-trip confirmed on {len(confirmed)} cross-origin socket(s)")
+        else:
+            severity = Severity.MEDIUM
+            title = "Cross-Site WebSocket Hijacking (CSWSH) Indicator"
+            detail = (
+                f"{len(accepted)} WebSocket endpoint(s) completed the handshake when presented with a "
+                f"deliberately foreign Origin ('{origin}'). The server is therefore not validating the "
+                "handshake Origin, so a malicious page the victim visits could open an authenticated "
+                "WebSocket in the victim's browser and read/send messages on it (CSWSH, CWE-346). Hades "
+                "stopped at the handshake and never sent a WebSocket frame.")
+            verification = "handshake completed (101) with a foreign Origin"
+
         findings.append(Finding(
             MODULE,
-            "Cross-Site WebSocket Hijacking (CSWSH) Indicator",
-            (f"{len(accepted)} WebSocket endpoint(s) completed the handshake when presented with a "
-             f"deliberately foreign Origin ('{origin}'). The server is therefore not validating the "
-             "handshake Origin, so a malicious page the victim visits could open an authenticated "
-             "WebSocket in the victim's browser and read/send messages on it (CSWSH, CWE-346). Hades "
-             "stopped at the handshake and never sent a WebSocket frame."),
-            Severity.MEDIUM,
+            title,
+            detail,
+            severity,
             "Validate the 'Origin' header on every WebSocket handshake against a strict allowlist and "
             "reject unknown origins; add a per-connection CSRF token tied to the user session, and do "
             "not treat the socket as authenticated on cookies alone.",
             {"accepted": ex, "count": len(accepted), "origin": origin,
+             "confirmed": confirmed, "active_confirmed": bool(confirmed),
              "confidence": "high", "verified": True,
-             "verification": "handshake completed (101) with a foreign Origin",
+             "verification": verification,
              "evidence": evidence}))
 
     if validated and not accepted:
