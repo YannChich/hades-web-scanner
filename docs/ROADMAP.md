@@ -206,9 +206,16 @@ natively for Hades' Python CLI architecture — no code is copied.
   `no-referrer-when-downgrade` → MEDIUM) were already in `headers_check`. Added the one gap — a present
   `Permissions-Policy` that grants a sensitive feature (camera/mic/geolocation/payment/usb/…) to all
   origins via `*` is now flagged MEDIUM. 6 tests.)*
-- [ ] **Track-2 — gated active CSWSH confirmation** for `websocket_detect`: behind `--exploit`, after a
+- [x] **Track-2 — gated active CSWSH confirmation** for `websocket_detect`: behind `--exploit`, after a
   foreign-`Origin` handshake is accepted, send a single benign application-level ping frame and confirm
   a response, upgrading the CSWSH indicator to `verified`. Detection stays handshake-only by default.
+  *(Shipped 2026-12-12: after a cross-origin handshake is accepted, `--exploit` opens a raw socket,
+  repeats the foreign-`Origin` handshake and sends a single RFC 6455 **ping control frame**; a matching
+  **pong** upgrades the finding MEDIUM → HIGH with `active_confirmed`/verified. A ping carries no
+  application data — only a liveness request — so the confirmation proves a live, usable cross-origin
+  channel without transmitting an application text/binary message, keeping Hades detection/verification
+  rather than an attack framework. Skipped behind a proxy (the raw socket would bypass it) and in safe
+  mode. The default run stays handshake-only. 11 tests; suite 1084 → 1094 green.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -332,6 +339,18 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-12 — **Track-2: gated active CSWSH confirmation (`websocket_detect`).** The CSWSH check gains
+  a third, `--exploit`-gated stage that goes one proof deeper than the handshake. After a cross-origin
+  handshake is accepted, Hades opens a raw socket, repeats the foreign-`Origin` handshake and sends a
+  single RFC 6455 **ping control frame**; a matching **pong** confirms a *live, usable* cross-origin
+  WebSocket channel and upgrades the finding MEDIUM → HIGH (`active_confirmed: true`, verified, title
+  "CSWSH Confirmed"). A ping carries no application data — it only asks the peer to pong — so the
+  confirmation never transmits an application (text/binary) message, keeping Hades a detection/
+  verification scanner rather than an attack framework. The step is skipped behind a proxy (the raw
+  socket would bypass it) and in safe mode; the default (no `--exploit`) run stays handshake-only. New
+  pure helpers (`_build_ping_frame`, `_parse_pong`, `_ws_target`, `_build_handshake`) and a single raw-
+  socket I/O seam (`_active_cswsh_confirm`). 11 tests; suite 1084 → 1094 green.
 
 - 2026-12-11 — **Track-1: `headers_check` over-permissive Permissions-Policy.** A present
   Permissions-Policy that grants a powerful, privacy-sensitive feature (camera, microphone,
