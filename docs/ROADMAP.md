@@ -217,6 +217,32 @@ natively for Hades' Python CLI architecture — no code is copied.
   rather than an attack framework. Skipped behind a proxy (the raw socket would bypass it) and in safe
   mode. The default run stays handshake-only. 11 tests; suite 1084 → 1094 green.)*
 
+> **Fresh backlog (added 2026-12-12, force-de-proposition).** The 2026-12-10 backlog is now fully
+> shipped (the last item, gated active CSWSH, landed today) and a new `xmlrpc_detect` module was added.
+> These are the next high-value, in-scope, detection-first gaps (verified absent on 2026-12-12), kept
+> detection-first with any active step gated behind `--exploit`. Keep the three-track rotation going.
+
+- [ ] **Track-1 — `xmlrpc_detect` breadth.** Extend today's new module: confirm the `pingback.ping`
+  SSRF vector detection-first by checking whether the endpoint *accepts* a benign callback-shaped
+  pingback request (a `faultCode` for a bad URL vs a fetch attempt) **without** actually making it
+  fetch an attacker host; add Ghost/Drupal/other non-WordPress XML-RPC fingerprints; and surface
+  `wp.getUsersBlogs`/`metaWeblog.*` as an auth-surface note. Keep method-enumeration-only by default.
+- [ ] **Track-1 — `graphql_detect` hardening.** Add a batching/alias-amplification *indicator* (a
+  single POST carrying a small array of aliased `__typename` queries — if all are answered in one
+  response the endpoint allows query batching with no per-operation limit, a DoS multiplier) and flag a
+  missing CSRF defence when the endpoint accepts `application/x-www-form-urlencoded` GET/POST queries.
+  Detection-only, benign bounded payloads; never a deeply-nested or mutating query.
+- [ ] **Track-3 — `xmlrpc_detect` false-positive hardening + `verified` discipline.** Calibrate the
+  discovery fingerprint against a soft-404/catch-all baseline (a site that returns the banner text on
+  every path must not false-positive) and add regression tests for a WAF/catch-all shape.
+- [ ] **Track-2 — gated SSRF confirmation via XML-RPC pingback** (`--exploit` + an OOB host): reuse the
+  existing `scanner/oob/` listener — issue a single `pingback.ping` whose source URL is a unique
+  callback token and mark the SSRF `verified` only on a real inbound interaction. Detection stays
+  method-enumeration-only by default; this upgrades confidence to proof on an authorised target.
+- [ ] **Track-1 — HTTP/2-specific posture** (`scanner/web/http2_check.py`): detect whether the target
+  negotiates HTTP/2 (ALPN `h2`) and flag the absence of HTTP/2 as INFO plus any downgrade-only posture;
+  a scaffold for a later h2-specific request-smuggling indicator. Passive/recon, INFO.
+
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
 - [x] **XXE detection** (`scanner/vulns/xxe_detect.py`): probe XML-accepting endpoints for external-
