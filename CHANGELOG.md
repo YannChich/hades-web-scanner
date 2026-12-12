@@ -7,6 +7,21 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **`xmlrpc_detect` — exposed XML-RPC endpoint + high-risk method detection.** A new detection-first
+  web module. A single GET discovers a conventional XML-RPC endpoint (WordPress `/xmlrpc.php` and
+  others) by its fingerprint; then, outside safe mode, one benign read-only `system.listMethods` POST
+  enumerates the advertised methods and flags the two classic abuse vectors **by name only** —
+  `pingback.ping` (SSRF / reflective-DDoS, CWE-918) and `system.multicall` (brute-force amplification,
+  CWE-307), both MEDIUM. The method list is parsed with a plain regex (no XML entity resolution → the
+  scanner can't be XXE'd), and a catch-all/WAF that echoes the fingerprint on a random bogus path is
+  suppressed to avoid a false positive. Hades never sends a pingback, issues a multicall or submits a
+  credential. Wired into the `full` profile, taxonomy (default CWE-749) and nuclei map. 8 tests.
+- **`websocket_detect` — gated active CSWSH confirmation (`--exploit`).** After a cross-origin
+  handshake is accepted, `--exploit` opens a raw socket, repeats the foreign-`Origin` handshake and
+  sends a single RFC 6455 ping control frame; a matching pong upgrades the CSWSH finding MEDIUM → HIGH
+  (`active_confirmed`, verified) by proving a live, usable cross-origin channel. A ping carries no
+  application data, so the confirmation never transmits an application message; the step is skipped
+  behind a proxy and in safe mode, and the default run stays handshake-only. 11 tests.
 - **`headers_check` — over-permissive Permissions-Policy.** A present Permissions-Policy that grants a
   powerful, privacy-sensitive feature (camera, microphone, geolocation, payment, usb, display-capture,
   …) to every origin via `*` is now flagged MEDIUM, since any embedded iframe can then use the
