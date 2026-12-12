@@ -20,10 +20,17 @@ This module has two stages, both detection-first:
    deliberately foreign ``Origin`` and no application data. If the server completes the upgrade
    (``101 Switching Protocols`` with a valid ``Sec-WebSocket-Accept``) it is **not** validating the
    Origin → a CSWSH indicator (MEDIUM, CWE-346). A rejected handshake (non-101 / error) is reported as
-   INFO "origin appears validated". **Hades never sends a single WebSocket frame** — it stops at the
-   handshake, so no application message is ever transmitted. Active confirmation that actually
-   exchanges messages is intentionally left out of the scanner (it would make Hades an attack
-   framework rather than a detection tool).
+   INFO "origin appears validated". By default Hades never sends a WebSocket frame — it stops at the
+   handshake.
+
+3. **Active confirmation (``--exploit`` only).** After a cross-origin handshake is accepted, Hades
+   opens a raw socket, repeats the foreign-Origin handshake and sends a single RFC 6455 **ping
+   control frame**; a matching **pong** upgrades the indicator to a confirmed CSWSH (HIGH, verified).
+   A ping carries no application data — it only asks the peer to pong — so the confirmation proves
+   the cross-origin channel is *live and usable* without ever transmitting an application
+   (text/binary) message. The step is gated behind ``--exploit`` and skipped behind a proxy; it never
+   exchanges application messages, keeping Hades a detection/verification tool rather than an attack
+   framework.
 """
 from __future__ import annotations
 
