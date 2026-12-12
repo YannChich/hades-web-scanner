@@ -232,9 +232,12 @@ natively for Hades' Python CLI architecture — no code is copied.
   response the endpoint allows query batching with no per-operation limit, a DoS multiplier) and flag a
   missing CSRF defence when the endpoint accepts `application/x-www-form-urlencoded` GET/POST queries.
   Detection-only, benign bounded payloads; never a deeply-nested or mutating query.
-- [ ] **Track-3 — `xmlrpc_detect` false-positive hardening + `verified` discipline.** Calibrate the
+- [x] **Track-3 — `xmlrpc_detect` false-positive hardening + `verified` discipline.** Calibrate the
   discovery fingerprint against a soft-404/catch-all baseline (a site that returns the banner text on
-  every path must not false-positive) and add regression tests for a WAF/catch-all shape.
+  every path must not false-positive) and add regression tests for a WAF/catch-all shape. *(Shipped
+  2026-12-12 in the same session the module landed: after a conventional path matches, a random bogus
+  control path is fetched; if it carries the same XML-RPC fingerprint the server answers every path
+  alike, so the finding is suppressed as `catch_all`. 1 regression test.)*
 - [ ] **Track-2 — gated SSRF confirmation via XML-RPC pingback** (`--exploit` + an OOB host): reuse the
   existing `scanner/oob/` listener — issue a single `pingback.ping` whose source URL is a unique
   callback token and mark the SSRF `verified` only on a real inbound interaction. Detection stays
@@ -365,6 +368,20 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-12 — **Track-1 (force-de-proposition): new `xmlrpc_detect` module + Track-3 FP hardening.**
+  A standard, previously-uncovered surface: an exposed XML-RPC endpoint (WordPress `/xmlrpc.php` and
+  other conventional mounts). Two detection-first stages — a single GET discovers the endpoint by its
+  fingerprint (the WordPress "accepts POST requests only" banner or a `methodResponse` shape), then,
+  outside safe mode, one benign read-only `system.listMethods` POST enumerates the advertised methods
+  and flags the two classic abuse vectors **by name only, never by exercising them**: `pingback.ping`
+  (SSRF / reflective-DDoS, CWE-918, MEDIUM) and `system.multicall` (brute-force amplification past
+  login rate-limiting, CWE-307, MEDIUM). The method list is parsed with a plain regex (no XML entity
+  resolution → the scanner can't be XXE'd), and a catch-all/WAF that echoes the fingerprint on a random
+  bogus path is suppressed to avoid a false positive. Hades never sends a pingback, issues a multicall
+  or submits a credential — method-enumeration only, keeping it a detection tool. Wired into the `full`
+  profile (`_WEB_ACTIVE`, module 87 → 88), taxonomy (default CWE-749) and nuclei map. 8 tests;
+  suite 1094 → 1102 green.
 
 - 2026-12-12 — **Track-2: gated active CSWSH confirmation (`websocket_detect`).** The CSWSH check gains
   a third, `--exploit`-gated stage that goes one proof deeper than the handshake. After a cross-origin
