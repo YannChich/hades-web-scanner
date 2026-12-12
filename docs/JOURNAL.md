@@ -4,6 +4,64 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-12 — preuve réelle d'une faille WebSocket, et nouveau module « XML-RPC »
+
+Journée en deux temps. D'abord j'ai terminé la dernière tâche qui restait dans la feuille de route
+(« Next up ») : rendre la vérification d'une faille WebSocket plus convaincante. Ensuite, comme la
+liste était vide, j'ai proposé et créé un tout nouveau module de détection (XML-RPC), puis je l'ai
+durci et j'ai rempli la feuille de route avec de nouvelles idées pour les prochains jours.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Une vraie preuve pour la faille « CSWSH » (WebSocket).** Avant, Hades repérait qu'un site acceptait
+  une connexion WebSocket venant d'un site étranger (le signe d'une faille), mais s'arrêtait là. Avec
+  l'option avancée `--exploit` (réservée aux tests autorisés), il va maintenant un cran plus loin : il
+  envoie un petit « ping » inoffensif et vérifie que le serveur répond « pong ». Si c'est le cas, c'est
+  la preuve que le canal est réellement ouvert et utilisable — la faille passe alors de « moyenne » à
+  « élevée ». Important : Hades n'envoie jamais de vrai message applicatif, juste ce signal technique,
+  pour rester un outil de détection et pas une arme.
+- **Par défaut, rien ne change : Hades reste prudent.** Cette vérification active ne se déclenche que si
+  on l'active volontairement, et jamais à travers un proxy. Sans l'option, Hades se contente comme avant
+  de regarder si la connexion est acceptée.
+- **Nouveau module : détection de « XML-RPC ».** C'est une « porte d'entrée » technique que beaucoup de
+  sites (surtout WordPress) laissent ouverte sans le savoir. Hades la trouve et vérifie si elle propose
+  deux fonctions dangereuses bien connues : l'une (`pingback`) qui peut forcer le serveur à aller
+  chercher une adresse choisie par l'attaquant, l'autre (`multicall`) qui permet d'essayer des centaines
+  de mots de passe d'un coup pour contourner les limites de connexion. Hades se contente de **lister**
+  ces fonctions — il ne les utilise jamais.
+- **Ce module évite les fausses alertes.** Certains sites répondent « oui » à n'importe quelle adresse
+  (un « fourre-tout »). Pour ne pas crier au loup, Hades teste aussi une adresse bidon au hasard : si
+  elle répond pareil, il comprend que le site répond à tout et n'alerte pas.
+- **Le module lit les réponses sans risque pour lui-même.** Il analyse le texte renvoyé avec une simple
+  recherche de motifs, sans « ouvrir » le XML — ce qui l'empêche d'être piégé par une réponse malveillante.
+- **Beaucoup de tests et des idées pour la suite.** 18 nouveaux tests aujourd'hui (la base passe de 1084
+  à 1102, tout au vert), et j'ai ajouté une nouvelle liste de pistes dans la feuille de route (étendre
+  XML-RPC et GraphQL, un module HTTP/2…).
+
+**Les mots nouveaux**
+
+- **WebSocket** : une connexion qui reste ouverte entre le navigateur et le site pour échanger des
+  messages en continu (chat, notifications en direct…).
+- **CSWSH** : « détournement de WebSocket entre sites ». Une page piégée ouvre une connexion WebSocket
+  vers un site où la victime est connectée, et profite de sa session.
+- **XML-RPC** : une vieille façon pour un programme extérieur de donner des ordres à un site (très
+  courante sur WordPress via le fichier `xmlrpc.php`).
+- **SSRF** : « forger une requête côté serveur ». On piège le serveur pour qu'il aille chercher une
+  adresse à la place de l'attaquant (par exemple une ressource interne normalement inaccessible).
+- **Amplification de force brute** : envoyer des centaines d'essais de mot de passe en une seule requête,
+  pour aller beaucoup plus vite et contourner les protections anti-spam de connexion.
+
+**Pourquoi ça compte**
+
+Hades devient plus crédible sur deux plans : il sait désormais *prouver* une faille WebSocket (pas juste
+la soupçonner), et il couvre une porte d'entrée classique (XML-RPC) qu'il ignorait complètement. Deux
+gains concrets pour un pentester sur une cible autorisée, sans jamais sortir du cadre « détection ».
+
+**La suite**
+
+Approfondir le module XML-RPC (confirmer la faille `pingback` de façon sûre) ou durcir GraphQL — les
+deux sont déjà notés dans la feuille de route.
+
 ## 2026-12-11 — plus de vieilles librairies repérées, un « inventaire des composants », et deux durcissements
 
 Journée bien remplie, quatre chantiers enchaînés. J'ai d'abord élargi la détection des librairies
