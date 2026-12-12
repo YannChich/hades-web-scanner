@@ -3230,3 +3230,122 @@ class TestWebSocketDetect:
         eng = self._eng(base_url, {"https://example.com/": html}, transport=_T(), rate_delay=0)
         websocket_detect.run(eng)
         assert seen["scheme"] == "http"
+
+    # ── Frame helpers (pure) ──────────────────────────────────────────────────
+    def test_build_ping_frame_is_masked_ping(self):
+        from scanner.web import websocket_detect as w
+
+        frame = w._build_ping_frame(b"abc")
+        assert frame[0] == 0x80 | w._WS_PING_OPCODE          # FIN + ping opcode (0x89)
+        assert frame[1] == 0x80 | 3                          # MASK bit + 7-bit length
+        assert len(frame) == 2 + 4 + 3                       # header + mask key + payload
+        mask = frame[2:6]
+        unmasked = bytes(b ^ mask[i % 4] for i, b in enumerate(frame[6:]))
+        assert unmasked == b"abc"                            # payload really was masked with the key
+
+    def test_build_ping_frame_rejects_oversized_payload(self):
+        from scanner.web import websocket_detect as w
+
+        with pytest.raises(ValueError):
+            w._build_ping_frame(b"x" * 126)                  # control frames cap at 125 bytes
+
+    def test_parse_pong_accepts_matching_echo(self):
+        from scanner.web import websocket_detect as w
+
+        nonce = b"12345678"
+        pong = bytes([0x80 | w._WS_PONG_OPCODE, len(nonce)]) + nonce   # unmasked server pong
+        assert w._parse_pong(pong, nonce) is True
+
+    def test_parse_pong_rejects_wrong_opcode_and_mismatch(self):
+        from scanner.web import websocket_detect as w
+
+        nonce = b"12345678"
+        close = bytes([0x88, len(nonce)]) + nonce            # 0x8 = close, not pong
+        assert w._parse_pong(close, nonce) is False
+        wrong = bytes([0x80 | w._WS_PONG_OPCODE, 4]) + b"nope"
+        assert w._parse_pong(wrong, nonce) is False
+        assert w._parse_pong(b"\x8a", nonce) is False        # too short to hold a header
+
+    def test_parse_pong_refuses_overlong_control_frame(self):
+        from scanner.web import websocket_detect as w
+
+        # A 7-bit length > 125 is never a real control frame — refuse rather than over-read.
+        assert w._parse_pong(bytes([0x80 | w._WS_PONG_OPCODE, 126]) + b"x" * 130, b"x") is False
+
+    def test_ws_target_resolves_scheme_port_path_query(self):
+        from scanner.web import websocket_detect as w
+
+        t = w._ws_target("wss://host.example:9443/live?room=1")
+        assert (t.host, t.port, t.tls, t.path) == ("host.example", 9443, True, "/live?room=1")
+        plain = w._ws_target("ws://host.example/sock")
+        assert (plain.port, plain.tls) == (80, False)
+        assert w._ws_target("https://host.example/not-a-ws") is None
+
+    # ── Stage 3: gated active CSWSH confirmation (--exploit) ───────────────────
+    def _accepting_engine(self, base_url):
+        """An engine whose crawl yields one ws endpoint and whose handshake transport accepts it."""
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(101, headers={"upgrade": "websocket",
+                                                    "connection": "Upgrade"}, text="")
+
+        html = '<script>new WebSocket("wss://example.com/live")</script>'
+        return self._eng(base_url, {"https://example.com/": html}, transport=_T(), rate_delay=0)
+
+    def test_active_confirm_upgrades_to_high(self, base_url, monkeypatch):
+        """--exploit + a confirmed ping/pong → HIGH, active_confirmed, 'Confirmed' title."""
+        from scanner.web import websocket_detect
+
+        monkeypatch.setattr(websocket_detect, "_active_cswsh_confirm", lambda target, origin: True)
+        eng = self._accepting_engine(base_url)
+        eng.exploit = True
+        cswsh = next(f for f in websocket_detect.run(eng) if "CSWSH" in f.title)
+        assert cswsh.severity == Severity.HIGH
+        assert cswsh.raw["active_confirmed"] is True
+        assert cswsh.raw["confirmed"] == ["wss://example.com/live"]
+        assert "Confirmed" in cswsh.title
+        assert cswsh.verified is True
+
+    def test_active_confirm_not_run_without_exploit(self, base_url, monkeypatch):
+        """Default run (no --exploit) stays handshake-only: MEDIUM, confirm never called."""
+        from scanner.web import websocket_detect
+
+        called = {"n": 0}
+
+        def _spy(target, origin):
+            called["n"] += 1
+            return True
+
+        monkeypatch.setattr(websocket_detect, "_active_cswsh_confirm", _spy)
+        eng = self._accepting_engine(base_url)   # exploit defaults to False
+        cswsh = next(f for f in websocket_detect.run(eng) if "CSWSH" in f.title)
+        assert cswsh.severity == Severity.MEDIUM
+        assert cswsh.raw["active_confirmed"] is False
+        assert called["n"] == 0
+
+    def test_active_confirm_skipped_with_proxy(self, base_url, monkeypatch):
+        """A configured proxy skips the raw-socket confirm (it would bypass the proxy)."""
+        from scanner.web import websocket_detect
+
+        called = {"n": 0}
+        monkeypatch.setattr(websocket_detect, "_active_cswsh_confirm",
+                            lambda target, origin: called.__setitem__("n", called["n"] + 1) or True)
+        eng = self._accepting_engine(base_url)
+        eng.exploit = True
+        eng.proxy = "http://127.0.0.1:8080"
+        cswsh = next(f for f in websocket_detect.run(eng) if "CSWSH" in f.title)
+        assert cswsh.severity == Severity.MEDIUM
+        assert cswsh.raw["active_confirmed"] is False
+        assert called["n"] == 0
+
+    def test_active_confirm_pong_fails_stays_medium(self, base_url, monkeypatch):
+        """--exploit but the ping/pong does not confirm → remains a MEDIUM indicator."""
+        from scanner.web import websocket_detect
+
+        monkeypatch.setattr(websocket_detect, "_active_cswsh_confirm", lambda target, origin: False)
+        eng = self._accepting_engine(base_url)
+        eng.exploit = True
+        cswsh = next(f for f in websocket_detect.run(eng) if "CSWSH" in f.title)
+        assert cswsh.severity == Severity.MEDIUM
+        assert cswsh.raw["active_confirmed"] is False
+        assert cswsh.raw["confirmed"] == []
