@@ -3349,3 +3349,111 @@ class TestWebSocketDetect:
         assert cswsh.severity == Severity.MEDIUM
         assert cswsh.raw["active_confirmed"] is False
         assert cswsh.raw["confirmed"] == []
+
+
+_WP_XMLRPC_BANNER = "XML-RPC server accepts POST requests only."
+_LIST_METHODS_XML = (
+    '<?xml version="1.0"?><methodResponse><params><param><value><array><data>'
+    "<value><string>system.listMethods</string></value>"
+    "<value><string>pingback.ping</string></value>"
+    "<value><string>system.multicall</string></value>"
+    "<value><string>demo.sayHello</string></value>"
+    "</data></array></value></param></params></methodResponse>"
+)
+_LIST_METHODS_BENIGN = (
+    '<?xml version="1.0"?><methodResponse><params><param><value><array><data>'
+    "<value><string>system.listMethods</string></value>"
+    "<value><string>demo.sayHello</string></value>"
+    "</data></array></value></param></params></methodResponse>"
+)
+
+
+class TestXmlRpcDetect:
+    """xmlrpc_detect — exposed XML-RPC endpoint + high-risk pingback/multicall method enumeration."""
+
+    def _eng(self, base_url, transport, pages=None, rate_delay=0):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine(base_url, rate_delay=rate_delay)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages or {}))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def _transport(self, *, methods_xml=_LIST_METHODS_XML, banner=_WP_XMLRPC_BANNER, post_spy=None):
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "POST":
+                    if post_spy is not None:
+                        post_spy["called"] = True
+                    return httpx.Response(200, headers={"content-type": "text/xml"}, text=methods_xml)
+                # GET — only /xmlrpc.php carries the banner; every other path is plain 404.
+                if req.url.path == "/xmlrpc.php":
+                    return httpx.Response(405, text=banner)
+                return httpx.Response(404, text="not found")
+        return _T()
+
+    def test_no_endpoint_info(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404, text="not found")
+
+        eng = self._eng(base_url, _T())
+        findings = xmlrpc_detect.run(eng)
+        assert len(findings) == 1
+        assert findings[0].severity == Severity.INFO
+        assert "No Endpoint" in findings[0].title
+
+    def test_endpoint_discovered_info(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        eng = self._eng(base_url, self._transport())
+        exposed = next(f for f in xmlrpc_detect.run(eng) if "Endpoint Exposed" in f.title)
+        assert exposed.severity == Severity.INFO
+        assert exposed.raw["endpoint"].endswith("/xmlrpc.php")
+
+    def test_flags_pingback_and_multicall(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        eng = self._eng(base_url, self._transport())
+        findings = xmlrpc_detect.run(eng)
+        by_method = {f.raw.get("method"): f for f in findings if f.raw.get("method")}
+        assert by_method["pingback.ping"].severity == Severity.MEDIUM
+        assert by_method["pingback.ping"].cwe == "CWE-918"
+        assert by_method["pingback.ping"].verified is True
+        assert by_method["system.multicall"].cwe == "CWE-307"
+
+    def test_benign_methods_only_no_risk(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        eng = self._eng(base_url, self._transport(methods_xml=_LIST_METHODS_BENIGN))
+        findings = xmlrpc_detect.run(eng)
+        assert any("Endpoint Exposed" in f.title for f in findings)
+        assert not any(f.raw.get("method") for f in findings)   # no high-risk method flagged
+
+    def test_safe_mode_skips_enumeration(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        spy = {"called": False}
+        eng = self._eng(base_url, self._transport(post_spy=spy), rate_delay=5)
+        findings = xmlrpc_detect.run(eng)
+        assert spy["called"] is False                           # no POST enumeration in safe mode
+        assert any("Endpoint Exposed" in f.title for f in findings)
+        assert not any(f.raw.get("method") for f in findings)
+
+    def test_parse_methods_is_regex_not_xml(self, base_url):
+        """Methods are parsed with a regex (no XML entity resolution → the scanner can't be XXE'd)."""
+        from scanner.web import xmlrpc_detect
+
+        resp = httpx.Response(200, text=_LIST_METHODS_XML)
+        methods = xmlrpc_detect._parse_methods(resp)
+        assert "pingback.ping" in methods and "system.multicall" in methods
+        assert xmlrpc_detect._parse_methods(None) == []
+
+    def test_wired_into_active_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.xmlrpc_detect" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["xmlrpc_detect"]["cwe"] == "CWE-749"
+        assert config.FINDING_TAXONOMY["xmlrpc_detect"]["owasp"].startswith("A05")
