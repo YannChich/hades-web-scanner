@@ -31,6 +31,9 @@ import base64
 import hashlib
 import re
 import secrets
+import socket
+import ssl
+from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -48,6 +51,13 @@ _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 _MAX_ENDPOINTS = 20          # cap the handshake probes per scan (politeness / budget)
 _HANDSHAKE_TIMEOUT = 8.0
+
+# Active-confirmation (--exploit) socket budget. The handshake + a single ping/pong is a sub-second
+# exchange on a healthy server; these bound the raw TCP/TLS setup and how long we wait for the pong.
+_ACTIVE_CONNECT_TIMEOUT = 6.0
+_ACTIVE_READ_TIMEOUT = 6.0
+_WS_PING_OPCODE = 0x9
+_WS_PONG_OPCODE = 0xA
 
 # ``ws://host/path`` or ``wss://host/path`` wherever it appears in markup or script text. Trailing
 # quote/space/paren/angle-bracket terminate the URL so we don't swallow surrounding code.
@@ -144,6 +154,152 @@ def _is_ws_upgrade(resp: httpx.Response, key: str) -> bool:
     # is absent we still treat a 101+Upgrade: websocket as an upgrade (some servers omit it), but a
     # *present* and *wrong* Accept means it is not our handshake → not an acceptance.
     return not accept or accept == _expected_accept(key)
+
+
+# --------------------------------------------------------------------------------------------------
+# Active CSWSH confirmation (gated behind --exploit).
+#
+# A completed handshake already proves the server does not validate the Origin. The gated active step
+# goes one proof deeper: it opens a raw socket, performs the same foreign-Origin handshake, then sends
+# a single RFC 6455 **ping control frame** and confirms a matching **pong**. A ping carries no
+# application data — it only asks the peer to pong — so Hades confirms the cross-origin channel is
+# *live and usable* without ever sending an application message (which would make it an attack
+# framework rather than a detection/verification scanner). Any error is 'no signal' (never a false
+# positive) and the socket is closed immediately.
+# --------------------------------------------------------------------------------------------------
+
+@dataclass
+class _WsTarget:
+    host: str
+    port: int
+    tls: bool
+    path: str
+
+
+def _ws_target(ws_url: str) -> _WsTarget | None:
+    """Resolve a ``ws(s)://`` URL to a raw-socket target, or None if it is not a ws(s) URL."""
+    parsed = urlparse(ws_url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("ws", "wss"):
+        return None
+    host = parsed.hostname
+    if not host:
+        return None
+    tls = scheme == "wss"
+    port = parsed.port or (443 if tls else 80)
+    path = parsed.path or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    return _WsTarget(host=host, port=port, tls=tls, path=path)
+
+
+def _build_handshake(target: _WsTarget, key: str, origin: str) -> bytes:
+    """The raw HTTP/1.1 WebSocket upgrade request bytes, carrying the foreign *origin*."""
+    host_hdr = target.host if target.port in (80, 443) else f"{target.host}:{target.port}"
+    return (
+        f"GET {target.path} HTTP/1.1\r\n"
+        f"Host: {host_hdr}\r\n"
+        f"User-Agent: Hades/websocket_detect (authorised CSWSH confirmation)\r\n"
+        f"Upgrade: websocket\r\n"
+        f"Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        f"Sec-WebSocket-Version: 13\r\n"
+        f"Origin: {origin}\r\n"
+        f"\r\n"
+    ).encode()
+
+
+def _build_ping_frame(payload: bytes) -> bytes:
+    """Build a masked client PING control frame (RFC 6455 §5.5.2).
+
+    Client→server frames MUST be masked. A ping carries only a short benign nonce so the matching
+    pong can be recognised; no application data is ever sent.
+    """
+    if len(payload) > 125:
+        raise ValueError("control frame payload must be <= 125 bytes")
+    fin_opcode = 0x80 | _WS_PING_OPCODE          # FIN + ping opcode
+    mask_len = 0x80 | len(payload)               # MASK bit + 7-bit length
+    mask_key = secrets.token_bytes(4)
+    masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+    return bytes([fin_opcode, mask_len]) + mask_key + masked
+
+
+def _parse_pong(data: bytes, expected: bytes) -> bool:
+    """True when *data* begins with an (unmasked) server PONG echoing *expected* (RFC 6455 §5.5.3).
+
+    Server→client frames are never masked, so we read the 2-byte header, the 7-bit length and the raw
+    payload directly. RFC 6455 requires a pong to echo the ping's application data, so an opcode-0xA
+    frame whose payload matches our nonce proves a live, usable cross-origin channel. Anything else
+    (a different opcode, a short/garbled frame, a mismatched payload) is treated as *not* confirmed —
+    the conservative, false-positive-free choice.
+    """
+    if len(data) < 2:
+        return False
+    if (data[0] & 0x0F) != _WS_PONG_OPCODE:
+        return False
+    length = data[1] & 0x7F
+    if length > 125:                             # a control frame is never longer; refuse to over-read
+        return False
+    return data[2:2 + length] == expected
+
+
+def _active_cswsh_confirm(target: _WsTarget, origin: str) -> bool:
+    """Handshake over a raw socket with a foreign *origin*, send ONE ping, confirm a matching pong.
+
+    Returns True only on a verified ping/pong round-trip. Isolated as the single I/O seam so the
+    orchestration can be unit-tested without a real socket. Never sends a WebSocket application
+    (text/binary) frame.
+    """
+    sock: socket.socket | None = None
+    try:
+        sock = socket.create_connection((target.host, target.port), timeout=_ACTIVE_CONNECT_TIMEOUT)
+        if target.tls:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            sock = ctx.wrap_socket(sock, server_hostname=target.host)
+        sock.settimeout(_ACTIVE_READ_TIMEOUT)
+
+        key = base64.b64encode(secrets.token_bytes(16)).decode()
+        sock.sendall(_build_handshake(target, key, origin))
+
+        # Read the handshake response headers (up to the blank line).
+        buf = b""
+        while b"\r\n\r\n" not in buf and len(buf) < 8192:
+            chunk = sock.recv(1024)
+            if not chunk:
+                break
+            buf += chunk
+        header_blob, _, _ = buf.partition(b"\r\n\r\n")
+        header_text = header_blob.decode("latin-1", "replace")
+        first_line = header_text.split("\r\n", 1)[0]
+        if " 101 " not in f" {first_line} ":
+            return False
+        accept = ""
+        for line in header_text.split("\r\n")[1:]:
+            name, sep, value = line.partition(":")
+            if sep and name.strip().lower() == "sec-websocket-accept":
+                accept = value.strip()
+                break
+        if accept and accept != _expected_accept(key):
+            return False
+
+        # Live-channel proof: one benign ping, confirm the pong echo.
+        nonce = secrets.token_bytes(8)
+        sock.sendall(_build_ping_frame(nonce))
+        pong = sock.recv(1024)
+        return _parse_pong(pong, nonce)
+    except (OSError, ssl.SSLError) as exc:
+        logger.debug(f"websocket_detect: active CSWSH confirm to {target.host}:{target.port} failed: {exc}")
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
 
 def run(engine: ScanEngine) -> list[Finding]:
