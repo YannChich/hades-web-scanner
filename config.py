@@ -130,6 +130,7 @@ _WEB_ACTIVE: list[str] = [
     "scanner.web.hpp_detect",
     "scanner.web.proto_pollution",
     "scanner.web.websocket_detect",
+    "scanner.web.xmlrpc_detect",
 ]
 
 _VULNS: list[str] = [
@@ -299,6 +300,9 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "host_header":       {"cwe": "CWE-644", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "csrf_detect":       {"cwe": "CWE-352", "owasp": "A01:2021 Broken Access Control",              "mitre": ["T1190"]},
     "websocket_detect":  {"cwe": "CWE-346", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
+    # xmlrpc_detect default: an exposed dangerous RPC surface (CWE-749). Per-method findings override
+    # the CWE on themselves — pingback.ping → CWE-918 (SSRF), system.multicall → CWE-307 (brute-force).
+    "xmlrpc_detect":     {"cwe": "CWE-749", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "debug_endpoints":   {"cwe": "CWE-215", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "openapi_discovery": {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1592"]},
     # security.txt posture has no single CWE (it is a disclosure-process maturity signal, not a
@@ -482,6 +486,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "crossdomain_policy":["nuclei"],
     "csrf_detect":       ["nuclei"],
     "websocket_detect":  ["nuclei"],
+    "xmlrpc_detect":     ["nuclei"],
     "clickjacking":      ["nuclei"],
     "headers_check":     ["nuclei"],
     "security_txt":      ["nuclei"],

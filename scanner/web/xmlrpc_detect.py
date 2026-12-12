@@ -1,0 +1,180 @@
+"""
+xmlrpc_detect — discover an exposed XML-RPC endpoint and flag its high-risk methods.
+
+XML-RPC is a legacy remote-procedure-call protocol still shipped (and enabled by default for years) by
+WordPress at ``/xmlrpc.php`` and by other CMS/app stacks. Left exposed it is a well-known attack
+surface for two standard reasons, both of which Hades detects **by enumerating the advertised methods —
+never by exercising them**:
+
+* ``pingback.ping`` → a **server-side request forgery** vector (CWE-918): the server will fetch an
+  arbitrary URL the caller supplies (the "pingback" target), so it can be turned into an SSRF probe or
+  a reflective DDoS amplifier.
+* ``system.multicall`` → a **brute-force amplification** vector (CWE-307): it batches many RPC calls
+  into one HTTP request, so an attacker can attempt hundreds of ``wp.getUsersBlogs`` credential guesses
+  per request and side-step login rate-limiting / lockout.
+
+Two detection-first stages:
+
+1. **Discovery (always, a single GET).** GET each conventional XML-RPC path. WordPress answers a GET
+   with ``405`` and the banner *"XML-RPC server accepts POST requests only"*; other engines expose a
+   ``methodResponse``/``<methodName>`` shape. A match is reported INFO (endpoint present).
+
+2. **Method enumeration (active, safe-mode-gated).** Outside safe mode, POST a single benign
+   ``system.listMethods`` call (read-only — it only asks the server which methods it offers) and flag
+   ``pingback.ping`` and ``system.multicall`` when advertised. Hades never sends a pingback, never
+   issues a multicall and never submits a credential — it stops at the method list, so it stays a
+   detection tool rather than an attack framework. The method list is parsed with a plain regex (no XML
+   entity resolution), so a hostile response can never XXE the scanner itself.
+"""
+from __future__ import annotations
+
+import re
+from urllib.parse import urlparse, urlunparse
+
+import httpx
+from loguru import logger
+
+from scanner import evidence as ev
+from scanner.engine import Finding, ScanEngine, Severity
+
+MODULE = "xmlrpc_detect"
+
+# Conventional XML-RPC mount points, most common first.
+_PATHS: list[str] = ["/xmlrpc.php", "/xmlrpc", "/xml-rpc", "/RPC2", "/api/xmlrpc", "/blog/xmlrpc.php"]
+
+# Benign, read-only discovery call — asks the server only which methods it offers.
+_LIST_METHODS = (
+    '<?xml version="1.0"?>'
+    "<methodCall><methodName>system.listMethods</methodName><params></params></methodCall>"
+)
+
+# Response fingerprints that prove an XML-RPC engine even on a rejected/GET request.
+_XMLRPC_HINTS = (
+    "xml-rpc server accepts post requests only",  # WordPress GET banner
+    "<methodresponse>",
+    "<methodname>",
+    "xmlrpc_element",
+)
+
+# ``<string>methodname</string>`` entries inside a listMethods methodResponse.
+_METHOD_RE = re.compile(r"<string>\s*([a-zA-Z0-9_.]+)\s*</string>")
+
+# High-risk methods → (severity, CWE, short reason) for the finding.
+_RISKY_METHODS: dict[str, tuple[Severity, str, str]] = {
+    "pingback.ping": (
+        Severity.MEDIUM, "CWE-918",
+        "the server fetches an arbitrary caller-supplied URL (SSRF / reflective-DDoS vector)"),
+    "system.multicall": (
+        Severity.MEDIUM, "CWE-307",
+        "many RPC calls batch into one request, amplifying credential brute-force past login "
+        "rate-limiting"),
+}
+
+
+def _base(engine: ScanEngine) -> str:
+    p = urlparse(engine.url)
+    return urlunparse((p.scheme, p.netloc, "", "", "", ""))
+
+
+def _candidates(engine: ScanEngine) -> list[str]:
+    base = _base(engine)
+    urls: list[str] = [base + p for p in _PATHS]
+    seen = set(urls)
+    try:
+        for page in engine.get_crawl().pages:
+            if "xmlrpc" in page.lower() and page not in seen:
+                seen.add(page)
+                urls.append(page)
+    except Exception:  # noqa: BLE001 — crawl optional
+        pass
+    return urls
+
+
+def _looks_like_xmlrpc(resp: httpx.Response | None) -> bool:
+    """True when *resp* carries an XML-RPC fingerprint (banner or methodResponse shape)."""
+    if resp is None:
+        return False
+    low = resp.text.lower()
+    return any(h in low for h in _XMLRPC_HINTS)
+
+
+def _get(engine: ScanEngine, url: str) -> httpx.Response | None:
+    try:
+        return engine.request("GET", url)
+    except httpx.HTTPError as exc:
+        logger.debug(f"xmlrpc_detect: GET {url} → {exc}")
+        return None
+
+
+def _list_methods(engine: ScanEngine, url: str) -> httpx.Response | None:
+    try:
+        return engine.request("POST", url, content=_LIST_METHODS,
+                              headers={"Content-Type": "text/xml", "Accept": "text/xml"})
+    except httpx.HTTPError as exc:
+        logger.debug(f"xmlrpc_detect: POST {url} → {exc}")
+        return None
+
+
+def _parse_methods(resp: httpx.Response | None) -> list[str]:
+    """Method names from a listMethods response, via a plain regex (no XML entity resolution → no XXE)."""
+    if resp is None:
+        return []
+    return _METHOD_RE.findall(resp.text)
+
+
+def run(engine: ScanEngine) -> list[Finding]:
+    findings: list[Finding] = []
+    endpoint: str | None = None
+    disc_resp: httpx.Response | None = None
+
+    # Stage 1 — discovery (single GET per candidate).
+    for url in _candidates(engine):
+        resp = _get(engine, url)
+        if _looks_like_xmlrpc(resp):
+            endpoint, disc_resp = url, resp
+            break
+
+    if endpoint is None:
+        return [Finding(MODULE, "XML-RPC: No Endpoint Detected",
+                        f"Probed {len(_candidates(engine))} conventional XML-RPC path(s); none responded "
+                        "as an XML-RPC server.",
+                        Severity.INFO, "", {"confidence": "high"})]
+
+    findings.append(Finding(
+        MODULE, "XML-RPC Endpoint Exposed",
+        (f"An XML-RPC endpoint is reachable at {endpoint}. XML-RPC is a legacy RPC surface (enabled by "
+         "default in older WordPress) whose high-risk methods — notably pingback.ping (SSRF) and "
+         "system.multicall (brute-force amplification) — are a recurring source of abuse when left "
+         "exposed."),
+        Severity.INFO,
+        "Disable XML-RPC if it is unused (WordPress: a filter/plugin or a web-server block on "
+        "/xmlrpc.php); if it is required, restrict it to known clients and strip pingback/multicall.",
+        {"endpoint": endpoint, "confidence": "high",
+         "evidence": ev.from_response(disc_resp, indicator="XML-RPC fingerprint in the response")}))
+
+    # Stage 2 — method enumeration (active, gated out of safe mode).
+    if engine.is_safe_mode():
+        logger.info(f"xmlrpc_detect: endpoint at {endpoint}; method enumeration skipped (safe mode)")
+        return findings
+
+    methods = _parse_methods(_list_methods(engine, endpoint))
+    for name, (severity, cwe, reason) in _RISKY_METHODS.items():
+        if name not in methods:
+            continue
+        findings.append(Finding(
+            module=MODULE,
+            title=f"XML-RPC High-Risk Method Enabled: {name}",
+            description=(
+                f"The XML-RPC endpoint {endpoint} advertises the '{name}' method ({reason}). Hades only "
+                "enumerated the method list (system.listMethods) — it never invoked the method, sent a "
+                "pingback or submitted a credential."),
+            severity=severity,
+            recommendation=(
+                f"Remove or disable the '{name}' XML-RPC method (or disable XML-RPC entirely if unused)."),
+            cwe=cwe,
+            raw={"endpoint": endpoint, "method": name, "confidence": "high", "verified": True,
+                 "verification": "method advertised in the server's own system.listMethods response",
+                 "methods_count": len(methods)}))
+
+    logger.info(f"xmlrpc_detect: endpoint at {endpoint}, {len(methods)} method(s) advertised")
+    return findings
