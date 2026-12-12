@@ -3451,6 +3451,20 @@ class TestXmlRpcDetect:
         assert "pingback.ping" in methods and "system.multicall" in methods
         assert xmlrpc_detect._parse_methods(None) == []
 
+    def test_catch_all_suppressed(self, base_url):
+        """A server that returns the XML-RPC banner on EVERY path (catch-all) is not flagged."""
+        from scanner.web import xmlrpc_detect
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(405, text=_WP_XMLRPC_BANNER)   # every path looks like XML-RPC
+
+        eng = self._eng(base_url, _T())
+        findings = xmlrpc_detect.run(eng)
+        assert len(findings) == 1
+        assert findings[0].raw.get("suppressed") == "catch_all"
+        assert not any("Endpoint Exposed" in f.title for f in findings)
+
     def test_wired_into_active_profile_and_taxonomy(self):
         import config
 

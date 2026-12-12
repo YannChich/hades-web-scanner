@@ -29,6 +29,7 @@ Two detection-first stages:
 from __future__ import annotations
 
 import re
+import secrets
 from urllib.parse import urlparse, urlunparse
 
 import httpx
@@ -122,6 +123,17 @@ def _parse_methods(resp: httpx.Response | None) -> list[str]:
     return _METHOD_RE.findall(resp.text)
 
 
+def _is_catch_all(engine: ScanEngine) -> bool:
+    """True when a random non-existent path *also* carries the XML-RPC fingerprint.
+
+    A site whose catch-all/WAF returns the same banner (or a generic XML body) on every path would
+    otherwise false-positive. If a deliberately-bogus path looks just like the endpoint, the
+    fingerprint is worthless here, so we suppress the finding rather than raise a false positive.
+    """
+    control = _base(engine) + f"/hades-xmlrpc-{secrets.token_hex(4)}-nope"
+    return _looks_like_xmlrpc(_get(engine, control))
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     findings: list[Finding] = []
     endpoint: str | None = None
@@ -139,6 +151,17 @@ def run(engine: ScanEngine) -> list[Finding]:
                         f"Probed {len(_candidates(engine))} conventional XML-RPC path(s); none responded "
                         "as an XML-RPC server.",
                         Severity.INFO, "", {"confidence": "high"})]
+
+    # False-positive guard: a catch-all / WAF that echoes the same fingerprint on every path makes the
+    # discovery meaningless, so suppress rather than report a phantom endpoint.
+    if _is_catch_all(engine):
+        logger.info(f"xmlrpc_detect: {endpoint} matched but a bogus control path did too → catch-all, "
+                    "suppressing")
+        return [Finding(MODULE, "XML-RPC: No Endpoint Detected",
+                        "A conventional XML-RPC path returned an XML-RPC-looking response, but so did a "
+                        "random non-existent path, so the server appears to answer every path alike "
+                        "(catch-all/WAF). Suppressed to avoid a false positive.",
+                        Severity.INFO, "", {"confidence": "high", "suppressed": "catch_all"})]
 
     findings.append(Finding(
         MODULE, "XML-RPC Endpoint Exposed",
