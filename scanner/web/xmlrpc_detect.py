@@ -26,13 +26,19 @@ Two detection-first stages:
    detection tool rather than an attack framework. The method list is parsed with a plain regex (no XML
    entity resolution), so a hostile response can never XXE the scanner itself.
 
-3. **Pingback liveness confirmation (``--exploit`` only).** When ``pingback.ping`` is advertised and
-   ``--exploit`` is set, Hades sends one pingback whose source URL is an **unroutable** ``.invalid``
-   host (RFC 6761 — never resolves) and whose target is the site's own base. A pingback-family fault
-   code in the reply proves the handler actually processed the request — i.e. the SSRF vector is live —
-   without the probe ever reaching a real, let alone attacker-controlled, host. This is a
-   detection/verification step, not the SSRF itself; the full OOB-confirmed SSRF stays a separate gated
-   capability.
+3. **Pingback confirmation ladder (gated, authorised targets only).** When ``pingback.ping`` is
+   advertised, Hades can upgrade confidence in two gated ways, strongest first:
+
+   * ``--exploit`` **+** an OOB callback host (``--oob-host``) → **out-of-band proof.** Hades mints a
+     unique Hades callback URL, issues one pingback whose *source* is that URL, and marks the SSRF
+     ``verified`` / HIGH **only** when the target really fetches it (a genuine inbound hit on the
+     listener, correlated by a single-use token). No callback ⇒ nothing changes; it never fabricates.
+   * ``--exploit`` alone → **liveness.** One pingback whose source is an **unroutable** ``.invalid``
+     host (RFC 6761 — never resolves); a pingback-family fault code proves the handler processed the
+     request (the SSRF vector is live) without the probe ever reaching a real, let alone
+     attacker-controlled, host.
+
+   The default run stays method-enumeration-only.
 """
 from __future__ import annotations
 
@@ -45,6 +51,8 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.oob.listener import Interaction
+from scanner.oob.oob_confirm import OOBConfirmer, oob_confirmation_enabled
 
 MODULE = "xmlrpc_detect"
 
@@ -233,6 +241,28 @@ def _confirm_pingback(engine: ScanEngine, endpoint: str) -> dict[str, object] | 
     return {"fault_code": code, "fault_string": fstr}
 
 
+def _confirm_pingback_oob(engine: ScanEngine, endpoint: str) -> Interaction | None:
+    """Gated (``--exploit`` + ``--oob-host``) proof that pingback.ping is a live SSRF vector.
+
+    Mints a unique Hades callback URL, issues ONE pingback whose *source* is that URL (target is the
+    site's own base), waits the shared grace period, and returns the recorded callback — a real inbound
+    HTTP hit from the target proves the server fetched an attacker-supplied URL (SSRF). No callback ⇒
+    None ⇒ nothing is upgraded. Never fabricates: proof is a genuine interaction keyed by a single-use
+    token.
+    """
+    with OOBConfirmer(engine) as oob:
+        if not oob.enabled:
+            return None
+        token, url = oob.mint()
+        try:
+            engine.request("POST", endpoint, content=_pingback_xml(url, _base(engine)),
+                          headers={"Content-Type": "text/xml", "Accept": "text/xml"})
+        except httpx.HTTPError as exc:
+            logger.debug(f"xmlrpc_detect: OOB pingback POST {endpoint} → {exc}")
+        oob.wait()
+        return oob.hit(token)
+
+
 def _is_catch_all(engine: ScanEngine) -> bool:
     """True when a random non-existent path *also* carries the XML-RPC fingerprint.
 
@@ -306,9 +336,29 @@ def run(engine: ScanEngine) -> list[Finding]:
             "verification": "method advertised in the server's own system.listMethods response",
             "methods_count": len(methods)}
 
-        # Detection-first functional confirmation for pingback.ping, gated behind --exploit. A single
-        # benign ping with an unroutable .invalid source proves the handler is live without an SSRF.
-        if name == "pingback.ping" and getattr(engine, "exploit", False):
+        # Confirmation ladder for pingback.ping (both gated, authorised targets only):
+        #   • --exploit + --oob-host → OOB proof: the server fetches a unique Hades callback → SSRF
+        #     PROVEN, finding upgraded MEDIUM → HIGH.
+        #   • --exploit alone        → liveness: a benign unroutable .invalid source yields a pingback
+        #     fault, proving the handler is live without the probe reaching any real host.
+        if name == "pingback.ping" and oob_confirmation_enabled(engine):
+            hit = _confirm_pingback_oob(engine, endpoint)
+            if hit is not None:
+                severity = Severity.HIGH
+                raw["pingback_live"] = True
+                raw["oob_confirmed"] = True
+                raw["source_ip"] = hit.source_ip
+                raw["verification"] = (
+                    f"out-of-band callback from {hit.source_ip} ({hit.method}) — the server fetched a "
+                    "unique Hades pingback source URL, proving the SSRF vector is live")
+                description += (
+                    " Under --exploit with an OOB host, Hades proved the SSRF out-of-band: it issued one "
+                    "pingback whose source was a unique callback URL, and the server really fetched it "
+                    f"(inbound HTTP {hit.method} from {hit.source_ip}) — so this is HIGH, proven.")
+            else:
+                raw["pingback_live"] = False
+                raw["oob_confirmed"] = False
+        elif name == "pingback.ping" and getattr(engine, "exploit", False):
             detail = _confirm_pingback(engine, endpoint)
             if detail is not None:
                 raw["pingback_live"] = True

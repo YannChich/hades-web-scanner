@@ -3673,6 +3673,56 @@ class TestXmlRpcDetect:
         assert xmlrpc_detect._fault(None) == (None, "")
         assert xmlrpc_detect._fault(httpx.Response(200, text="no fault here")) == (None, "")
 
+    def test_pingback_proven_out_of_band(self, base_url):
+        """--exploit + --oob-host: the server really fetches the callback source → SSRF proven HIGH."""
+        import re as _re
+
+        from scanner.web import xmlrpc_detect
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "POST":
+                    body = req.content.decode("utf-8", "replace")
+                    if "pingback.ping" in body:
+                        # Mimic a WordPress server fetching the pingback *source* URL (blind SSRF).
+                        src = _re.search(r"<string>(http[^<]+)</string>", body)
+                        if src:
+                            try:
+                                httpx.get(src.group(1), timeout=2)
+                            except Exception:
+                                pass
+                        return httpx.Response(200, headers={"content-type": "text/xml"},
+                                             text=_PINGBACK_FAULT_XML)
+                    return httpx.Response(200, headers={"content-type": "text/xml"}, text=_LIST_METHODS_XML)
+                if req.url.path == "/xmlrpc.php":
+                    return httpx.Response(405, text=_WP_XMLRPC_BANNER)
+                return httpx.Response(404, text="not found")
+
+        eng = self._eng(base_url, _T())
+        eng.exploit = True
+        eng.oob_host = "127.0.0.1"
+        eng.oob_port = 0
+        eng.oob_wait = 0.5
+        pb = next(f for f in xmlrpc_detect.run(eng) if f.raw.get("method") == "pingback.ping")
+        assert pb.severity == Severity.HIGH
+        assert pb.raw["oob_confirmed"] is True
+        assert pb.raw["source_ip"] == "127.0.0.1"
+        assert pb.verified is True
+
+    def test_pingback_oob_no_callback_stays_medium(self, base_url):
+        """OOB gate met but the server never calls back → stays MEDIUM, not oob_confirmed."""
+        from scanner.web import xmlrpc_detect
+
+        # A server that answers listMethods but silently drops the pingback (no callback).
+        eng = self._eng(base_url, self._pingback_transport(pingback_xml=_PINGBACK_FAULT_XML))
+        eng.exploit = True
+        eng.oob_host = "127.0.0.1"
+        eng.oob_port = 0
+        eng.oob_wait = 0.3
+        pb = next(f for f in xmlrpc_detect.run(eng) if f.raw.get("method") == "pingback.ping")
+        assert pb.severity == Severity.MEDIUM
+        assert pb.raw["oob_confirmed"] is False
+
     def test_auth_surface_flagged_with_multicall_amplification(self, base_url):
         from scanner.web import xmlrpc_detect
 
