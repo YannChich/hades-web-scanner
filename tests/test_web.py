@@ -3749,3 +3749,90 @@ class TestXmlRpcDetect:
         eng = self._eng(base_url, self._transport())   # pingback + multicall + demo only
         findings = xmlrpc_detect.run(eng)
         assert not any("Authentication Surface" in f.title for f in findings)
+
+
+class TestHttp2Check:
+    """http2_check — passive ALPN HTTP/2 negotiation posture."""
+
+    class _FakeClient:
+        """A stand-in for an http2-capable httpx client with a fixed negotiated version."""
+
+        def __init__(self, version=None, exc=None):
+            self._version = version
+            self._exc = exc
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, **kwargs):
+            if self._exc is not None:
+                raise self._exc
+            return httpx.Response(200, extensions={"http_version": self._version.encode()})
+
+    def _eng(self, base_url):
+        return ScanEngine(base_url, rate_delay=0)
+
+    def test_http2_negotiated(self, base_url, monkeypatch):
+        from scanner.web import http2_check
+
+        monkeypatch.setattr(http2_check, "_http2_client",
+                            lambda engine: self._FakeClient("HTTP/2"))
+        findings = http2_check.run(self._eng(base_url))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "Negotiated (ALPN h2)" in findings[0].title
+        assert findings[0].raw["alpn"] == "h2"
+        assert findings[0].raw["smuggling_scaffold"] is True
+
+    def test_http1_only(self, base_url, monkeypatch):
+        from scanner.web import http2_check
+
+        monkeypatch.setattr(http2_check, "_http2_client",
+                            lambda engine: self._FakeClient("HTTP/1.1"))
+        findings = http2_check.run(self._eng(base_url))
+        assert "Not Negotiated" in findings[0].title
+        assert findings[0].raw["smuggling_scaffold"] is False
+        assert findings[0].raw["http_version"] == "HTTP/1.1"
+
+    def test_skip_when_h2_not_installed(self, base_url, monkeypatch):
+        from scanner.web import http2_check
+
+        def _raise(engine):
+            raise ImportError("No module named 'h2'")
+
+        monkeypatch.setattr(http2_check, "_http2_client", _raise)
+        findings = http2_check.run(self._eng(base_url))
+        assert "h2 Not Installed" in findings[0].title
+        assert findings[0].raw["skipped"] == "not_installed"
+
+    def test_skip_on_connection_error(self, base_url, monkeypatch):
+        from scanner.web import http2_check
+
+        monkeypatch.setattr(http2_check, "_http2_client",
+                            lambda engine: self._FakeClient(exc=httpx.ConnectError("refused")))
+        findings = http2_check.run(self._eng(base_url))
+        assert "Probe Failed" in findings[0].title
+        assert findings[0].raw["skipped"].startswith("error:")
+
+    def test_no_hostname(self, monkeypatch):
+        from scanner.web import http2_check
+
+        findings = http2_check.run(ScanEngine("file:///tmp/x", rate_delay=0))
+        assert "No Hostname" in findings[0].title
+
+    def test_cleartext_note_for_http_target(self, monkeypatch):
+        from scanner.web import http2_check
+
+        monkeypatch.setattr(http2_check, "_http2_client",
+                            lambda engine: self._FakeClient("HTTP/1.1"))
+        findings = http2_check.run(ScanEngine("http://plain.test", rate_delay=0))
+        assert "negotiated over TLS" in findings[0].description
+
+    def test_wired_into_passive_profile_and_taxonomy(self):
+        import config
+
+        assert "scanner.web.http2_check" in config.PROFILE_MODULES["passive"]
+        assert "scanner.web.http2_check" in config.PROFILE_MODULES["full"]
+        assert config.FINDING_TAXONOMY["http2_check"]["owasp"].startswith("A05")

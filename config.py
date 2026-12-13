@@ -113,6 +113,7 @@ _WEB_PASSIVE: list[str] = [
     "scanner.web.secrets_scan",
     "scanner.web.dir_listing",
     "scanner.web.blacklist_check",
+    "scanner.web.http2_check",
     "scanner.web.screenshot",
 ]
 
@@ -297,6 +298,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "dir_scan":          {"cwe": "CWE-538", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1083"]},
     "admin_panel":       {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "graphql_detect":    {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
+    "http2_check":       {"cwe": "CWE-16",  "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "host_header":       {"cwe": "CWE-644", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "csrf_detect":       {"cwe": "CWE-352", "owasp": "A01:2021 Broken Access Control",              "mitre": ["T1190"]},
     "websocket_detect":  {"cwe": "CWE-346", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
