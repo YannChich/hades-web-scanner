@@ -3471,3 +3471,38 @@ class TestXmlRpcDetect:
         assert "scanner.web.xmlrpc_detect" in config.PROFILE_MODULES["full"]
         assert config.FINDING_TAXONOMY["xmlrpc_detect"]["cwe"] == "CWE-749"
         assert config.FINDING_TAXONOMY["xmlrpc_detect"]["owasp"].startswith("A05")
+
+    def test_wordpress_engine_labelled(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        eng = self._eng(base_url, self._transport())
+        exposed = next(f for f in xmlrpc_detect.run(eng) if "Endpoint Exposed" in f.title)
+        assert exposed.raw["engine"] == "wordpress"
+
+    def test_non_wordpress_drupal_endpoint_discovered(self, base_url):
+        """A Drupal-style methodResponse (no WordPress banner) is still discovered and labelled."""
+        from scanner.web import xmlrpc_detect
+
+        drupal_body = "<methodResponse><params/></methodResponse>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "POST":
+                    return httpx.Response(200, headers={"content-type": "text/xml"},
+                                         text=_LIST_METHODS_BENIGN)
+                if req.url.path == "/services/xmlrpc":
+                    return httpx.Response(200, headers={"x-generator": "Drupal 10 (https://drupal.org)"},
+                                         text=drupal_body)
+                return httpx.Response(404, text="not found")
+
+        eng = self._eng(base_url, _T())
+        exposed = next(f for f in xmlrpc_detect.run(eng) if "Endpoint Exposed" in f.title)
+        assert exposed.raw["endpoint"].endswith("/services/xmlrpc")
+        assert exposed.raw["engine"] == "drupal"
+
+    def test_guess_engine_generic_when_unknown(self):
+        from scanner.web import xmlrpc_detect
+
+        resp = httpx.Response(200, text="<methodResponse><params/></methodResponse>")
+        assert xmlrpc_detect._guess_engine(resp) == "generic"
+        assert xmlrpc_detect._guess_engine(None) == "generic"

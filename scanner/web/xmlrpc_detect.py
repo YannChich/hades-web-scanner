@@ -40,8 +40,13 @@ from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "xmlrpc_detect"
 
-# Conventional XML-RPC mount points, most common first.
-_PATHS: list[str] = ["/xmlrpc.php", "/xmlrpc", "/xml-rpc", "/RPC2", "/api/xmlrpc", "/blog/xmlrpc.php"]
+# Conventional XML-RPC mount points, most common first. Covers WordPress (``/xmlrpc.php``),
+# Drupal (core ``/xmlrpc.php`` + the contrib *Services* module at ``/services/xmlrpc``), Ghost's
+# legacy pingback endpoint and generic ``/RPC2`` servers.
+_PATHS: list[str] = [
+    "/xmlrpc.php", "/xmlrpc", "/xml-rpc", "/RPC2", "/api/xmlrpc", "/blog/xmlrpc.php",
+    "/wp/xmlrpc.php", "/services/xmlrpc", "/ghost/api/content/xmlrpc", "/xmlrpc/",
+]
 
 # Benign, read-only discovery call — asks the server only which methods it offers.
 _LIST_METHODS = (
@@ -49,12 +54,30 @@ _LIST_METHODS = (
     "<methodCall><methodName>system.listMethods</methodName><params></params></methodCall>"
 )
 
-# Response fingerprints that prove an XML-RPC engine even on a rejected/GET request.
+# Response fingerprints that prove an XML-RPC engine even on a rejected/GET request. Kept engine-
+# agnostic on purpose — WordPress' GET banner plus the generic XML-RPC document shapes every engine
+# (WordPress, Drupal, Ghost, standalone RPC2 servers) emits.
 _XMLRPC_HINTS = (
     "xml-rpc server accepts post requests only",  # WordPress GET banner
     "<methodresponse>",
     "<methodname>",
     "xmlrpc_element",
+    "xmlrpc server accepts",                      # banner variants without the hyphen
+    "<fault>",                                    # a bare XML-RPC fault document
+)
+
+# Engine fingerprints: ordered (marker, label) pairs matched against the response body + headers.
+# First hit wins, so the most specific markers come first. Purely informational — it tells the
+# operator which stack is exposing XML-RPC; it never changes what Hades probes.
+_ENGINE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("xml-rpc server accepts post requests only", "wordpress"),
+    ("wp-", "wordpress"),
+    ("x-pingback", "wordpress"),
+    ("drupal", "drupal"),
+    ("x-generator: drupal", "drupal"),
+    ("services_xmlrpc", "drupal"),
+    ("ghost", "ghost"),
+    ("x-powered-by: express", "ghost"),
 )
 
 # ``<string>methodname</string>`` entries inside a listMethods methodResponse.
@@ -97,6 +120,18 @@ def _looks_like_xmlrpc(resp: httpx.Response | None) -> bool:
         return False
     low = resp.text.lower()
     return any(h in low for h in _XMLRPC_HINTS)
+
+
+def _guess_engine(resp: httpx.Response | None) -> str:
+    """Best-effort guess of the stack behind an XML-RPC endpoint (body + headers), else ``generic``."""
+    if resp is None:
+        return "generic"
+    hay = resp.text.lower()
+    hay += "\n" + "\n".join(f"{k.lower()}: {v.lower()}" for k, v in resp.headers.items())
+    for marker, label in _ENGINE_MARKERS:
+        if marker in hay:
+            return label
+    return "generic"
 
 
 def _get(engine: ScanEngine, url: str) -> httpx.Response | None:
@@ -163,16 +198,19 @@ def run(engine: ScanEngine) -> list[Finding]:
                         "(catch-all/WAF). Suppressed to avoid a false positive.",
                         Severity.INFO, "", {"confidence": "high", "suppressed": "catch_all"})]
 
+    engine_label = _guess_engine(disc_resp)
+    engine_note = "" if engine_label == "generic" else f" The stack looks like {engine_label}."
     findings.append(Finding(
         MODULE, "XML-RPC Endpoint Exposed",
-        (f"An XML-RPC endpoint is reachable at {endpoint}. XML-RPC is a legacy RPC surface (enabled by "
-         "default in older WordPress) whose high-risk methods — notably pingback.ping (SSRF) and "
-         "system.multicall (brute-force amplification) — are a recurring source of abuse when left "
-         "exposed."),
+        (f"An XML-RPC endpoint is reachable at {endpoint}.{engine_note} XML-RPC is a legacy RPC surface "
+         "(enabled by default in older WordPress, also shipped by Drupal and other CMS/app stacks) "
+         "whose high-risk methods — notably pingback.ping (SSRF) and system.multicall (brute-force "
+         "amplification) — are a recurring source of abuse when left exposed."),
         Severity.INFO,
         "Disable XML-RPC if it is unused (WordPress: a filter/plugin or a web-server block on "
-        "/xmlrpc.php); if it is required, restrict it to known clients and strip pingback/multicall.",
-        {"endpoint": endpoint, "confidence": "high",
+        "/xmlrpc.php; Drupal: disable the XML-RPC/Services endpoint); if it is required, restrict it to "
+        "known clients and strip pingback/multicall.",
+        {"endpoint": endpoint, "engine": engine_label, "confidence": "high",
          "evidence": ev.from_response(disc_resp, indicator="XML-RPC fingerprint in the response")}))
 
     # Stage 2 — method enumeration (active, gated out of safe mode).
