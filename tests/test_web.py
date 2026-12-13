@@ -520,6 +520,9 @@ class TestGraphqlDetect:
             def handle_request(self, req):
                 if not req.url.path.rstrip("/").endswith("/graphql"):
                     return httpx.Response(404, text="not found")
+                # JSON-POST only: isolates the introspection check from the CSRF/batch probes.
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
                 q = TestGraphqlDetect._query_of(req)
                 if "__schema" in q:
                     return httpx.Response(200, json=schema)
@@ -539,6 +542,8 @@ class TestGraphqlDetect:
             def handle_request(self, req):
                 if not req.url.path.rstrip("/").endswith("/graphql"):
                     return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
                 q = TestGraphqlDetect._query_of(req)
                 if "__schema" in q:
                     return httpx.Response(200, json={"errors": [{"message": "introspection is disabled"}]})
@@ -555,6 +560,8 @@ class TestGraphqlDetect:
             def handle_request(self, req):
                 if not req.url.path.rstrip("/").endswith("/graphql"):
                     return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
                 q = TestGraphqlDetect._query_of(req)
                 if "__typenamee" in q:
                     return httpx.Response(200, json={"errors": [{"message": "Did you mean \"__typename\"?"}]})
@@ -564,6 +571,74 @@ class TestGraphqlDetect:
 
         findings = run(self._eng(base_url, _T()))
         assert any(f.severity == Severity.LOW and "Field Suggestions" in f.title for f in findings)
+
+    def test_query_batching_flagged(self, base_url):
+        """A JSON-array POST answered in full → batching/amplification indicator (LOW, CWE-770)."""
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only json POST")
+                import json as _j
+                body = _j.loads(req.content.decode())
+                if isinstance(body, list):                       # batch → answer every operation
+                    return httpx.Response(200, json=[{"data": {f"b{i}": "Query"}} for i in range(len(body))])
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        batch = [f for f in findings if "Query Batching" in f.title]
+        assert batch and batch[0].severity == Severity.LOW and batch[0].cwe == "CWE-770"
+        assert batch[0].raw["batch_answered"] == 5 and batch[0].raw["verified"] is True
+
+    def test_batching_not_flagged_when_only_first_answered(self, base_url):
+        """A server that ignores the array (returns a single object) is not flagged for batching."""
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only json POST")
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        assert not any("Query Batching" in f.title for f in findings)
+
+    def test_csrf_missing_defence_flagged(self, base_url):
+        """Endpoint resolving a form-POST and a GET query → missing CSRF defence (MEDIUM, CWE-352)."""
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                # Accept JSON POST, form POST and GET alike (the vulnerable config); the batch array
+                # POST gets a single object back (not an array), so batching is not flagged here.
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        csrf = [f for f in findings if "Missing CSRF Defence" in f.title]
+        assert csrf and csrf[0].severity == Severity.MEDIUM and csrf[0].cwe == "CWE-352"
+        assert "form-POST" in csrf[0].raw["csrf_vectors"] and "GET" in csrf[0].raw["csrf_vectors"]
+
+    def test_csrf_not_flagged_for_json_only_endpoint(self, base_url):
+        """A JSON-only endpoint (rejects form/GET) is CSRF-safe and not flagged."""
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        assert not any("Missing CSRF Defence" in f.title for f in findings)
 
     def test_no_graphql_endpoint_returns_info(self, base_url):
         from scanner.web.graphql_detect import run

@@ -13,10 +13,14 @@ a GraphQL-shaped error), then reports:
 
 * endpoint present → INFO,
 * introspection enabled (schema types returned) → MEDIUM (schema disclosure),
+* query batching with no per-request cap (a small aliased array POST is answered in full) → LOW
+  (DoS amplifier / rate-limit bypass),
+* missing CSRF defence (the endpoint resolves a form-encoded POST or a `?query=` GET) → MEDIUM,
 * field suggestions in errors ("Did you mean") → LOW (field-name leak).
 
-Read-only recon: it sends only benign, minimal queries and never a deeply-nested or mutating one, so
-it is safe to run against an authorised target and is not gated behind `--exploit`.
+Read-only recon: it sends only benign, minimal queries (`__typename` only — never a deeply-nested or
+mutating one, and the batch probe is a tiny bounded array), so it is safe to run against an authorised
+target and is not gated behind `--exploit`.
 """
 from __future__ import annotations
 
@@ -43,6 +47,12 @@ _PROBE_Q = "{__typename}"
 _INTROSPECT_Q = "query{__schema{queryType{name} types{name kind}}}"
 # A deliberately wrong field to trigger "Did you mean" suggestions, if enabled.
 _SUGGEST_Q = "{__typenamee}"
+
+# Batching probe: a *small*, bounded JSON array of aliased __typename operations. If the server answers
+# all of them in one response it supports request batching with no per-request operation cap — a DoS
+# multiplier (one HTTP request → N resolver runs). Deliberately tiny and benign (never nested/mutating).
+_BATCH_N = 5
+_BATCH_BODY = [{"query": f"{{b{i}:__typename}}"} for i in range(_BATCH_N)]
 
 # GraphQL-shaped error fragments (proves a GraphQL engine even when the query is rejected).
 _GQL_ERROR_HINTS = (
@@ -91,6 +101,68 @@ def _as_json(resp: httpx.Response | None) -> dict | None:
     except (ValueError, _json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _has_data(data: dict | None) -> bool:
+    """True when a GraphQL response carries a non-empty resolved ``data`` object (not just an error)."""
+    return isinstance(data, dict) and isinstance(data.get("data"), dict) and bool(data["data"])
+
+
+def _batch_answered(engine: ScanEngine, url: str) -> int | None:
+    """Return how many of a small aliased batch the server answered, or None if batching is unsupported.
+
+    Sends ONE POST with a JSON array of ``_BATCH_N`` ``__typename`` operations. A JSON *array* reply
+    whose entries resolve means the endpoint executes a batch with no per-request operation cap.
+    """
+    try:
+        resp = engine.request("POST", url, json=_BATCH_BODY, headers={"Accept": "application/json"})
+    except httpx.HTTPError as exc:
+        logger.debug(f"graphql_detect: batch POST {url} → {exc}")
+        return None
+    body = _as_json_any(resp)
+    if not isinstance(body, list):
+        return None
+    answered = sum(1 for item in body if _has_data(item if isinstance(item, dict) else None))
+    return answered if answered >= 2 else None
+
+
+def _csrf_vectors(engine: ScanEngine, url: str) -> list[str]:
+    """Which CSRF-able 'simple request' transports the endpoint accepts (form-POST / GET query).
+
+    A JSON-only GraphQL endpoint forces a CORS preflight cross-origin, which blocks CSRF. If it also
+    answers a ``application/x-www-form-urlencoded`` POST or a ``?query=`` GET, those are simple requests
+    an attacker page can forge. Benign ``__typename`` only.
+    """
+    vectors: list[str] = []
+    try:
+        form = engine.request("POST", url, data={"query": _PROBE_Q},
+                              headers={"Accept": "application/json"})
+        if _has_data(_as_json(form)):
+            vectors.append("form-POST")
+    except httpx.HTTPError as exc:
+        logger.debug(f"graphql_detect: form POST {url} → {exc}")
+    try:
+        get = engine.request("GET", url, params={"query": _PROBE_Q},
+                             headers={"Accept": "application/json"})
+        if _has_data(_as_json(get)):
+            vectors.append("GET")
+    except httpx.HTTPError as exc:
+        logger.debug(f"graphql_detect: GET {url} → {exc}")
+    return vectors
+
+
+def _as_json_any(resp: httpx.Response | None) -> object | None:
+    """Parse a JSON response of any top-level shape (object or array); None if not JSON."""
+    if resp is None:
+        return None
+    ctype = resp.headers.get("content-type", "")
+    stripped = resp.text.lstrip()
+    if "json" not in ctype.lower() and not (stripped.startswith("{") or stripped.startswith("[")):
+        return None
+    try:
+        return resp.json()
+    except (ValueError, _json.JSONDecodeError):
+        return None
 
 
 def _is_graphql(resp: httpx.Response | None, data: dict | None) -> bool:
@@ -145,6 +217,47 @@ def _probe_endpoint(engine: ScanEngine, url: str) -> list[Finding]:
             raw={"endpoint": url, "types": type_count, "confidence": "high", "verified": True,
                  "verification": "full schema returned by a standard introspection query",
                  "evidence": ev.from_response(intro, indicator=f"__schema returned {type_count} types")},
+        ))
+
+    # Query batching with no per-request operation cap → a DoS amplifier (one HTTP request, N runs).
+    answered = _batch_answered(engine, url)
+    if answered:
+        findings.append(Finding(
+            module=MODULE,
+            title=f"GraphQL Query Batching Enabled: {urlparse(url).path or '/'}",
+            description=(f"The endpoint {url} answered {answered}/{_BATCH_N} operations from a single "
+                         "batched POST (a JSON array of queries). Unbounded batching is a "
+                         "denial-of-service multiplier — one request triggers many resolver runs — and "
+                         "lets an attacker side-step per-request rate limiting (e.g. batched "
+                         "login/mutation attempts). Hades sent only benign __typename operations."),
+            severity=Severity.LOW,
+            recommendation=("Disable array/batched requests in production or cap the batch size, and "
+                            "enforce query cost/complexity and rate limits per operation, not per HTTP "
+                            "request."),
+            cwe="CWE-770",
+            raw={"endpoint": url, "batch_answered": answered, "batch_sent": _BATCH_N,
+                 "confidence": "high", "verified": True,
+                 "verification": "server returned a JSON array resolving multiple batched operations"},
+        ))
+
+    # Missing CSRF defence: the endpoint accepts CSRF-able 'simple requests' (form-POST / GET query).
+    vectors = _csrf_vectors(engine, url)
+    if vectors:
+        findings.append(Finding(
+            module=MODULE,
+            title=f"GraphQL Missing CSRF Defence: {urlparse(url).path or '/'}",
+            description=(f"The endpoint {url} accepts GraphQL queries via {', '.join(vectors)} "
+                         "(application/x-www-form-urlencoded / query-string). These are CORS 'simple "
+                         "requests' that trigger no preflight, so a malicious page can forge "
+                         "cross-origin requests (CSRF) against mutations when cookies carry the session. "
+                         "Hades sent only a benign __typename query."),
+            severity=Severity.MEDIUM,
+            recommendation=("Accept GraphQL only over application/json (and/or require a custom header or "
+                            "CSRF token), and reject GET/form-encoded mutations so cross-origin requests "
+                            "require a CORS preflight."),
+            cwe="CWE-352",
+            raw={"endpoint": url, "csrf_vectors": vectors, "confidence": "high", "verified": True,
+                 "verification": "endpoint resolved a __typename query sent as a simple request"},
         ))
 
     # Field suggestions ("Did you mean …") leak field names even without introspection.
