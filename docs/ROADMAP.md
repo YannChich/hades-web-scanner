@@ -270,6 +270,36 @@ natively for Hades' Python CLI architecture — no code is copied.
   gracefully to an INFO skip when the optional `h2` extra is absent, and honours the engagement scope.
   Wired into passive/full + taxonomy (CWE-16, A05). 7 tests; suite 1118 → 1125.)*
 
+> **Fresh backlog (added 2026-12-13, force-de-proposition).** The 2026-12-12 backlog is now fully
+> shipped (all four items landed today). These are the next high-value, in-scope, detection-first gaps
+> (verified absent on 2026-12-13), keeping the three-track rotation and the detection-first / `--exploit`-
+> gated discipline. Several build directly on today's work.
+
+- [ ] **Track-1 — HTTP/3 / QUIC advertisement posture** (extend `http2_check` or a sibling): parse the
+  `Alt-Svc` response header for an advertised `h3`/`h3-29` service and report HTTP/3 availability as
+  INFO. Purely passive (reads a header already fetched), no QUIC handshake. Rounds out the
+  protocol-version picture next to today's HTTP/2 ALPN check.
+- [ ] **Track-2 — HTTP/2-downgrade request-smuggling *indicator*** (`--exploit`, builds on today's
+  `smuggling_scaffold`): when an HTTP/2 front-end is detected, send ONE benign, bounded probe that
+  reveals whether the front-end forwards an ambiguous `Content-Length`/`Transfer-Encoding` to an
+  HTTP/1.1 back-end (an H2.CL/H2.TE *precondition*), flagged as an indicator. It must NOT perform a real
+  desync, split a victim request, or send a second smuggled request — detection/verification only, and
+  skipped behind a proxy. Default run stays the passive posture.
+- [ ] **Track-3 — `xmlrpc_detect` `system.multicall` functional confirmation** (`--exploit`): send one
+  benign `system.multicall` batching two read-only calls (e.g. `demo.sayHello` / `system.listMethods`)
+  and confirm the server returns a batched array response — proving the amplification vector is live —
+  without ever batching a credential guess or a pingback. Upgrades the multicall finding's
+  `verification`, mirroring today's pingback liveness check. Default stays enumeration-only.
+- [ ] **Track-3 — `graphql_detect` query-depth-limit indicator**: send one bounded, modestly-nested
+  (`__typename`-only, depth ≈ 6) query and flag the *absence* of a depth/complexity limit (LOW) when it
+  is answered rather than rejected — a DoS-hardening gap complementing today's batching indicator.
+  Benign and bounded; never a deeply-nested or mutating query.
+- [ ] **Track-2 — gated host-header cache-poisoning confirmation** (`--exploit`): `host_header` already
+  flags unkeyed-input *indicators* and leaves active confirmation to `--exploit`. Add a verification
+  that reflects a harmless unique marker via an unkeyed header, requests the page twice with a cache
+  buster, and marks the finding `verified` only when the benign marker is observed served from cache —
+  proving cache poisoning without storing any malicious payload.
+
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
 - [x] **XXE detection** (`scanner/vulns/xxe_detect.py`): probe XML-accepting endpoints for external-
