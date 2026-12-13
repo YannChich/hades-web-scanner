@@ -222,11 +222,19 @@ natively for Hades' Python CLI architecture — no code is copied.
 > These are the next high-value, in-scope, detection-first gaps (verified absent on 2026-12-12), kept
 > detection-first with any active step gated behind `--exploit`. Keep the three-track rotation going.
 
-- [ ] **Track-1 — `xmlrpc_detect` breadth.** Extend today's new module: confirm the `pingback.ping`
+- [x] **Track-1 — `xmlrpc_detect` breadth.** Extend today's new module: confirm the `pingback.ping`
   SSRF vector detection-first by checking whether the endpoint *accepts* a benign callback-shaped
   pingback request (a `faultCode` for a bad URL vs a fetch attempt) **without** actually making it
   fetch an attacker host; add Ghost/Drupal/other non-WordPress XML-RPC fingerprints; and surface
   `wp.getUsersBlogs`/`metaWeblog.*` as an auth-surface note. Keep method-enumeration-only by default.
+  *(Shipped 2026-12-13: discovery broadened to Drupal `/services/xmlrpc`, Ghost and generic `/RPC2`
+  paths with engine-agnostic fingerprints, and the endpoint finding now labels the stack
+  (wordpress/drupal/ghost/generic) from body+headers. Added a `--exploit`-gated pingback **liveness**
+  confirmation: one ping with an unroutable `.invalid` source (RFC 6761, never resolves) — a
+  pingback-family fault code proves the SSRF handler is live without the probe reaching any real host,
+  and distinguishes a wired handler from a listed-but-unimplemented `-32601`. Added an
+  authentication-surface note for `wp.*`/`metaWeblog.*`/`blogger.*`/`mt.*` credential methods (LOW +
+  CWE-307 when `system.multicall` amplifies brute force, else INFO). 10 new tests; suite 1102 → 1112.)*
 - [ ] **Track-1 — `graphql_detect` hardening.** Add a batching/alias-amplification *indicator* (a
   single POST carrying a small array of aliased `__typename` queries — if all are answered in one
   response the endpoint allows query batching with no per-operation limit, a DoS multiplier) and flag a
@@ -369,6 +377,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-13 — **Track-1: `xmlrpc_detect` breadth.** Broadened discovery beyond WordPress (Drupal
+  `/services/xmlrpc`, Ghost and generic `/RPC2` paths + engine-agnostic fingerprints) and labelled the
+  detected stack in the endpoint finding. Added a `--exploit`-gated, detection-first pingback liveness
+  confirmation (one ping to an unroutable `.invalid` source — a pingback-family fault proves the SSRF
+  handler is live without reaching any real host) and an auth-surface note for `wp.*`/`metaWeblog.*`
+  credential methods (LOW/CWE-307 under multicall amplification, else INFO). 10 tests; 1102 → 1112.
 - 2026-12-12 — **Track-1 (force-de-proposition): new `xmlrpc_detect` module + Track-3 FP hardening.**
   A standard, previously-uncovered surface: an exposed XML-RPC endpoint (WordPress `/xmlrpc.php` and
   other conventional mounts). Two detection-first stages — a single GET discovers the endpoint by its

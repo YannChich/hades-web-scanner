@@ -16,6 +16,14 @@ JSON report backward-compatible.
   scanner can't be XXE'd), and a catch-all/WAF that echoes the fingerprint on a random bogus path is
   suppressed to avoid a false positive. Hades never sends a pingback, issues a multicall or submits a
   credential. Wired into the `full` profile, taxonomy (default CWE-749) and nuclei map. 8 tests.
+  *Extended 2026-12-13:* discovery broadened to Drupal `/services/xmlrpc`, Ghost and generic `/RPC2`
+  mounts with engine-agnostic fingerprints, and the endpoint finding now labels the stack
+  (wordpress/drupal/ghost/generic). A `--exploit`-gated, detection-first **pingback liveness**
+  confirmation sends one ping with an unroutable `.invalid` source (RFC 6761): a pingback-family fault
+  proves the SSRF handler is live without the probe reaching any real host, and tells a wired handler
+  apart from a listed-but-unimplemented `-32601`. An **authentication-surface** note flags advertised
+  `wp.*`/`metaWeblog.*`/`blogger.*`/`mt.*` credential methods (LOW + CWE-307 when `system.multicall`
+  amplifies brute force, else INFO + CWE-287). +10 tests.
 - **`websocket_detect` — gated active CSWSH confirmation (`--exploit`).** After a cross-origin
   handshake is accepted, `--exploit` opens a raw socket, repeats the foreign-`Origin` handshake and
   sends a single RFC 6455 ping control frame; a matching pong upgrades the CSWSH finding MEDIUM → HIGH

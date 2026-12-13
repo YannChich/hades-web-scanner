@@ -36,7 +36,7 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 `js_libs` (known-vulnerable JS libraries by version, retire.js-style &mdash; jQuery/jQuery&nbsp;UI/jQuery&nbsp;Validation/AngularJS/Vue&nbsp;2/Bootstrap&nbsp;[JS&nbsp;&amp;&nbsp;CSS]/Lodash/Underscore/Moment/Handlebars/DOMPurify/Select2/TinyMCE/Axios/SWFObject) &middot;
 `secrets_scan` (exposed cloud/SaaS credentials &amp; private keys) &middot;
 `websocket_detect` (WebSocket endpoint discovery + cross-site WebSocket hijacking / CSWSH indicator, active confirmation gated behind `--exploit`) &middot;
-`xmlrpc_detect` (exposed XML-RPC endpoint + high-risk pingback.ping / system.multicall methods)
+`xmlrpc_detect` (exposed XML-RPC endpoint across WordPress/Drupal/Ghost/generic stacks + high-risk pingback.ping / system.multicall methods and credential-method auth surface, with `--exploit`-gated pingback liveness confirmation)
 
 ## Vulnerability Detection (21)
 
