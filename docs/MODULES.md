@@ -15,7 +15,7 @@ relevant RedTeam tools. Full plain-language explanations live in
 endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (exposed `.git`) &middot;
 `wayback` (archive URL mining)
 
-## Website & Misconfiguration (34)
+## Website & Misconfiguration (35)
 
 `headers_check` &middot; `robots_txt` &middot; `sitemap` &middot; `cms_detect` &middot; `admin_panel`
 &middot; `dir_scan` &middot; `subdomain_scan` (+ takeover) &middot; `broken_links` &middot;
@@ -36,7 +36,8 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 `js_libs` (known-vulnerable JS libraries by version, retire.js-style &mdash; jQuery/jQuery&nbsp;UI/jQuery&nbsp;Validation/AngularJS/Vue&nbsp;2/Bootstrap&nbsp;[JS&nbsp;&amp;&nbsp;CSS]/Lodash/Underscore/Moment/Handlebars/DOMPurify/Select2/TinyMCE/Axios/SWFObject) &middot;
 `secrets_scan` (exposed cloud/SaaS credentials &amp; private keys) &middot;
 `websocket_detect` (WebSocket endpoint discovery + cross-site WebSocket hijacking / CSWSH indicator, active confirmation gated behind `--exploit`) &middot;
-`xmlrpc_detect` (exposed XML-RPC endpoint across WordPress/Drupal/Ghost/generic stacks + high-risk pingback.ping / system.multicall methods and credential-method auth surface, with `--exploit`-gated pingback liveness confirmation)
+`xmlrpc_detect` (exposed XML-RPC endpoint across WordPress/Drupal/Ghost/generic stacks + high-risk pingback.ping / system.multicall methods and credential-method auth surface, with `--exploit`-gated pingback liveness confirmation and OOB SSRF proof) &middot;
+`http2_check` (passive ALPN HTTP/2 negotiation posture &mdash; HTTP/2 vs HTTP/1.1-only, scaffold for H2-downgrade request-smuggling detection)
 
 ## Vulnerability Detection (21)
 

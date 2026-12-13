@@ -7,6 +7,13 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **`http2_check` — passive HTTP/2 negotiation posture.** A new read-only recon module that opens one
+  HTTP/2-capable connection and reports whether the target negotiates HTTP/2 over TLS (ALPN `h2`) or is
+  HTTP/1.1 only. HTTP/2 → INFO plus a `smuggling_scaffold` marker (groundwork for a later H2-downgrade
+  request-smuggling indicator); HTTP/1.1-only → INFO downgrade-only posture. Sends no smuggling payload,
+  is not gated behind `--exploit`, honours the engagement scope, and degrades gracefully to an INFO
+  "skipped" finding when the optional `h2` package is absent. Wired into the passive/full profiles and
+  taxonomy (CWE-16, A05). 7 tests.
 - **`graphql_detect` — batching-amplification and missing-CSRF-defence indicators.** Two new
   detection-first checks on a discovered GraphQL endpoint, both sending only benign `__typename`
   payloads: a single bounded 5-operation JSON-array POST flags unbounded query batching (LOW, CWE-770)

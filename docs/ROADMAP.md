@@ -261,9 +261,14 @@ natively for Hades' Python CLI architecture — no code is copied.
   **only** on a genuine inbound hit — real proof the server fetches attacker-supplied URLs. No callback
   leaves it untouched; OOB proof takes precedence over the `.invalid` liveness check. +2 tests;
   suite 1116 → 1118.)*
-- [ ] **Track-1 — HTTP/2-specific posture** (`scanner/web/http2_check.py`): detect whether the target
+- [x] **Track-1 — HTTP/2-specific posture** (`scanner/web/http2_check.py`): detect whether the target
   negotiates HTTP/2 (ALPN `h2`) and flag the absence of HTTP/2 as INFO plus any downgrade-only posture;
-  a scaffold for a later h2-specific request-smuggling indicator. Passive/recon, INFO.
+  a scaffold for a later h2-specific request-smuggling indicator. Passive/recon, INFO. *(Shipped
+  2026-12-13: a read-only module opens one HTTP/2-capable connection and reports the negotiated
+  version — HTTP/2 (ALPN h2) → INFO + a `smuggling_scaffold` marker for a later H2-downgrade smuggling
+  indicator; HTTP/1.1-only → INFO downgrade-only posture, with a cleartext-`http://` note. Degrades
+  gracefully to an INFO skip when the optional `h2` extra is absent, and honours the engagement scope.
+  Wired into passive/full + taxonomy (CWE-16, A05). 7 tests; suite 1118 → 1125.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -388,6 +393,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-13 — **Track-1: `http2_check` — passive HTTP/2 posture.** New read-only module reporting
+  whether the target negotiates HTTP/2 (ALPN h2) or is HTTP/1.1-only, with a `smuggling_scaffold`
+  marker as groundwork for a later H2-downgrade request-smuggling indicator. Graceful skip without the
+  optional `h2` extra. 7 tests; 1118 → 1125.
 - 2026-12-13 — **Track-2: gated OOB SSRF proof via XML-RPC pingback.** With `--exploit` + `--oob-host`,
   `xmlrpc_detect` issues one `pingback.ping` whose source is a unique Hades callback URL and upgrades the
   finding MEDIUM → HIGH / verified / `oob_confirmed` only on a real inbound hit (reusing `scanner/oob`).
