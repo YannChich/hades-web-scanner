@@ -113,6 +113,11 @@ _PINGBACK_FAULTS: frozenset[int] = frozenset({0, 16, 17, 32, 33, 48, 49})
 _PINGBACK_FAULT_HINTS = ("source url", "target url", "source uri", "target uri", "is there no link",
                          "pingback already", "pingbacks are not")
 
+# Credential-accepting method namespaces. Every ``wp.*``/``metaWeblog.*``/``blogger.*``/``mt.*`` call
+# takes a username+password pair as its leading arguments, so an exposed set of them is an
+# authentication attack surface — and, combined with ``system.multicall``, a brute-force amplifier.
+_AUTH_SURFACE_PREFIXES: tuple[str, ...] = ("wp.", "metaWeblog.", "blogger.", "mt.")
+
 # High-risk methods → (severity, CWE, short reason) for the finding.
 _RISKY_METHODS: dict[str, tuple[Severity, str, str]] = {
     "pingback.ping": (
@@ -327,6 +332,33 @@ def run(engine: ScanEngine) -> list[Finding]:
                 f"Remove or disable the '{name}' XML-RPC method (or disable XML-RPC entirely if unused)."),
             cwe=cwe,
             raw=raw))
+
+    # Authentication-surface note: credential-accepting methods (wp.*/metaWeblog.* etc.). Detection
+    # only — Hades never submits a credential; it just reports that the surface is reachable.
+    auth_methods = sorted(m for m in methods if m.startswith(_AUTH_SURFACE_PREFIXES))
+    if auth_methods:
+        amplified = "system.multicall" in methods
+        sample = ", ".join(auth_methods[:8]) + ("…" if len(auth_methods) > 8 else "")
+        findings.append(Finding(
+            module=MODULE,
+            title="XML-RPC Authentication Surface Exposed",
+            description=(
+                f"The XML-RPC endpoint {endpoint} advertises {len(auth_methods)} credential-accepting "
+                f"method(s) ({sample}). Each takes a username/password pair, so the endpoint is an "
+                "authentication attack surface reachable without the normal login form"
+                + (" — and because system.multicall is also enabled, hundreds of guesses can be batched "
+                   "into a single request to side-step login rate-limiting/lockout (CWE-307)."
+                   if amplified else ". Hades only enumerated the method list; it never submitted a "
+                   "credential.")),
+            severity=Severity.LOW if amplified else Severity.INFO,
+            recommendation=(
+                "If XML-RPC is not required, disable it. If it is, restrict it to known clients, remove "
+                "system.multicall to stop brute-force amplification, and ensure login lockout/rate-"
+                "limiting also covers the XML-RPC path."),
+            cwe="CWE-307" if amplified else "CWE-287",
+            raw={"endpoint": endpoint, "auth_methods": auth_methods, "multicall_amplified": amplified,
+                 "confidence": "high", "verified": True,
+                 "verification": "methods advertised in the server's own system.listMethods response"}))
 
     logger.info(f"xmlrpc_detect: endpoint at {endpoint}, {len(methods)} method(s) advertised")
     return findings

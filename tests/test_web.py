@@ -3366,6 +3366,22 @@ _LIST_METHODS_BENIGN = (
     "<value><string>demo.sayHello</string></value>"
     "</data></array></value></param></params></methodResponse>"
 )
+# A list including credential-accepting methods (auth surface) — with and without multicall.
+_LIST_METHODS_AUTH_XML = (
+    '<?xml version="1.0"?><methodResponse><params><param><value><array><data>'
+    "<value><string>system.listMethods</string></value>"
+    "<value><string>system.multicall</string></value>"
+    "<value><string>wp.getUsersBlogs</string></value>"
+    "<value><string>metaWeblog.newPost</string></value>"
+    "<value><string>metaWeblog.getRecentPosts</string></value>"
+    "</data></array></value></param></params></methodResponse>"
+)
+_LIST_METHODS_AUTH_NO_MULTICALL_XML = (
+    '<?xml version="1.0"?><methodResponse><params><param><value><array><data>'
+    "<value><string>system.listMethods</string></value>"
+    "<value><string>wp.getUsersBlogs</string></value>"
+    "</data></array></value></param></params></methodResponse>"
+)
 # A WordPress-style pingback validation fault (source URL does not exist) — proves the handler ran.
 _PINGBACK_FAULT_XML = (
     '<?xml version="1.0"?><methodResponse><fault><value><struct>'
@@ -3581,3 +3597,30 @@ class TestXmlRpcDetect:
             16, "The source URL does not exist.")
         assert xmlrpc_detect._fault(None) == (None, "")
         assert xmlrpc_detect._fault(httpx.Response(200, text="no fault here")) == (None, "")
+
+    def test_auth_surface_flagged_with_multicall_amplification(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        eng = self._eng(base_url, self._transport(methods_xml=_LIST_METHODS_AUTH_XML))
+        auth = next(f for f in xmlrpc_detect.run(eng) if "Authentication Surface" in f.title)
+        assert auth.severity == Severity.LOW
+        assert auth.cwe == "CWE-307"
+        assert auth.raw["multicall_amplified"] is True
+        assert "wp.getUsersBlogs" in auth.raw["auth_methods"]
+        assert "metaWeblog.newPost" in auth.raw["auth_methods"]
+
+    def test_auth_surface_info_without_multicall(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        eng = self._eng(base_url, self._transport(methods_xml=_LIST_METHODS_AUTH_NO_MULTICALL_XML))
+        auth = next(f for f in xmlrpc_detect.run(eng) if "Authentication Surface" in f.title)
+        assert auth.severity == Severity.INFO
+        assert auth.cwe == "CWE-287"
+        assert auth.raw["multicall_amplified"] is False
+
+    def test_no_auth_surface_note_when_no_credential_methods(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        eng = self._eng(base_url, self._transport())   # pingback + multicall + demo only
+        findings = xmlrpc_detect.run(eng)
+        assert not any("Authentication Surface" in f.title for f in findings)
