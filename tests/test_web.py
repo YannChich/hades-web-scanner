@@ -3366,6 +3366,20 @@ _LIST_METHODS_BENIGN = (
     "<value><string>demo.sayHello</string></value>"
     "</data></array></value></param></params></methodResponse>"
 )
+# A WordPress-style pingback validation fault (source URL does not exist) — proves the handler ran.
+_PINGBACK_FAULT_XML = (
+    '<?xml version="1.0"?><methodResponse><fault><value><struct>'
+    "<member><name>faultCode</name><value><int>16</int></value></member>"
+    "<member><name>faultString</name><value><string>The source URL does not exist.</string>"
+    "</value></member></struct></value></fault></methodResponse>"
+)
+# A "method not implemented" fault — the method is listed but not actually wired to a handler.
+_METHOD_MISSING_FAULT_XML = (
+    '<?xml version="1.0"?><methodResponse><fault><value><struct>'
+    "<member><name>faultCode</name><value><int>-32601</int></value></member>"
+    "<member><name>faultString</name><value><string>requested method pingback.ping does not exist"
+    "</string></value></member></struct></value></fault></methodResponse>"
+)
 
 
 class TestXmlRpcDetect:
@@ -3506,3 +3520,64 @@ class TestXmlRpcDetect:
         resp = httpx.Response(200, text="<methodResponse><params/></methodResponse>")
         assert xmlrpc_detect._guess_engine(resp) == "generic"
         assert xmlrpc_detect._guess_engine(None) == "generic"
+
+    def _pingback_transport(self, *, pingback_xml, spy=None):
+        """GET banner on /xmlrpc.php; listMethods POST → full list; pingback POST → pingback_xml."""
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "POST":
+                    body = req.content.decode("utf-8", "replace")
+                    if "pingback.ping" in body:
+                        if spy is not None:
+                            spy["pingback"] = body
+                        return httpx.Response(200, headers={"content-type": "text/xml"},
+                                             text=pingback_xml)
+                    return httpx.Response(200, headers={"content-type": "text/xml"}, text=_LIST_METHODS_XML)
+                if req.url.path == "/xmlrpc.php":
+                    return httpx.Response(405, text=_WP_XMLRPC_BANNER)
+                return httpx.Response(404, text="not found")
+        return _T()
+
+    def test_pingback_confirmed_under_exploit(self, base_url):
+        """--exploit sends one benign pingback; a validation fault confirms the SSRF handler is live."""
+        from scanner.web import xmlrpc_detect
+
+        spy = {}
+        eng = self._eng(base_url, self._pingback_transport(pingback_xml=_PINGBACK_FAULT_XML, spy=spy))
+        eng.exploit = True
+        findings = xmlrpc_detect.run(eng)
+        pb = next(f for f in findings if f.raw.get("method") == "pingback.ping")
+        assert pb.raw["pingback_live"] is True
+        assert pb.raw["pingback_fault_code"] == 16
+        assert "live" in pb.raw["verification"].lower()
+        # The probe used an unroutable .invalid source and never an attacker host.
+        assert ".invalid" in spy["pingback"]
+
+    def test_pingback_not_live_when_method_unimplemented(self, base_url):
+        from scanner.web import xmlrpc_detect
+
+        eng = self._eng(base_url, self._pingback_transport(pingback_xml=_METHOD_MISSING_FAULT_XML))
+        eng.exploit = True
+        findings = xmlrpc_detect.run(eng)
+        pb = next(f for f in findings if f.raw.get("method") == "pingback.ping")
+        assert pb.raw["pingback_live"] is False
+        assert "pingback_fault_code" not in pb.raw
+
+    def test_pingback_not_probed_without_exploit(self, base_url):
+        """Default (no --exploit): method is flagged from the list only, no pingback POST is sent."""
+        from scanner.web import xmlrpc_detect
+
+        spy = {}
+        eng = self._eng(base_url, self._pingback_transport(pingback_xml=_PINGBACK_FAULT_XML, spy=spy))
+        findings = xmlrpc_detect.run(eng)
+        pb = next(f for f in findings if f.raw.get("method") == "pingback.ping")
+        assert "pingback_live" not in pb.raw
+        assert "pingback" not in spy                             # no pingback.ping was ever sent
+
+    def test_fault_parser(self):
+        from scanner.web import xmlrpc_detect
+
+        assert xmlrpc_detect._fault(httpx.Response(200, text=_PINGBACK_FAULT_XML)) == (
+            16, "The source URL does not exist.")
+        assert xmlrpc_detect._fault(None) == (None, "")
+        assert xmlrpc_detect._fault(httpx.Response(200, text="no fault here")) == (None, "")

@@ -21,10 +21,18 @@ Two detection-first stages:
 
 2. **Method enumeration (active, safe-mode-gated).** Outside safe mode, POST a single benign
    ``system.listMethods`` call (read-only — it only asks the server which methods it offers) and flag
-   ``pingback.ping`` and ``system.multicall`` when advertised. Hades never sends a pingback, never
-   issues a multicall and never submits a credential — it stops at the method list, so it stays a
+   ``pingback.ping`` and ``system.multicall`` when advertised. By default Hades never sends a pingback,
+   never issues a multicall and never submits a credential — it stops at the method list, so it stays a
    detection tool rather than an attack framework. The method list is parsed with a plain regex (no XML
    entity resolution), so a hostile response can never XXE the scanner itself.
+
+3. **Pingback liveness confirmation (``--exploit`` only).** When ``pingback.ping`` is advertised and
+   ``--exploit`` is set, Hades sends one pingback whose source URL is an **unroutable** ``.invalid``
+   host (RFC 6761 — never resolves) and whose target is the site's own base. A pingback-family fault
+   code in the reply proves the handler actually processed the request — i.e. the SSRF vector is live —
+   without the probe ever reaching a real, let alone attacker-controlled, host. This is a
+   detection/verification step, not the SSRF itself; the full OOB-confirmed SSRF stays a separate gated
+   capability.
 """
 from __future__ import annotations
 
@@ -82,6 +90,28 @@ _ENGINE_MARKERS: tuple[tuple[str, str], ...] = (
 
 # ``<string>methodname</string>`` entries inside a listMethods methodResponse.
 _METHOD_RE = re.compile(r"<string>\s*([a-zA-Z0-9_.]+)\s*</string>")
+
+# XML-RPC ``<fault>`` scalars: faultCode (int/i4) and faultString (string).
+_FAULT_CODE_RE = re.compile(
+    r"faultCode\s*</name>\s*<value>\s*<(?:int|i4)>\s*(-?\d+)\s*</(?:int|i4)>", re.IGNORECASE)
+_FAULT_STRING_RE = re.compile(
+    r"faultString\s*</name>\s*<value>\s*<string>(.*?)</string>", re.IGNORECASE | re.DOTALL)
+
+# Benign, deliberately **unroutable** pingback source. ``.invalid`` is a reserved TLD (RFC 6761) that
+# never resolves, so a server that processes the pingback fails DNS and returns a pingback *fault*
+# without any traffic ever reaching a real — let alone attacker-controlled — host. This is what lets
+# Hades confirm the handler is live without exercising the SSRF.
+_PINGBACK_SOURCE = "http://hades-pingback-probe.invalid/"
+
+# Fault codes the WordPress / standard pingback handler returns while validating a ping (source/target
+# checks). Any of these proves ``pingback.ping`` is a *real, implemented* method — as opposed to a
+# generic "method does not exist" fault (-32601 / 1) returned when it is merely listed but not wired.
+_PINGBACK_FAULTS: frozenset[int] = frozenset({0, 16, 17, 32, 33, 48, 49})
+# Fault-string shapes that mean the *pingback validation logic* ran (as opposed to a generic
+# "method does not exist"). Deliberately excludes a bare "pingback" token, which also appears in a
+# ``requested method pingback.ping does not exist`` not-implemented fault.
+_PINGBACK_FAULT_HINTS = ("source url", "target url", "source uri", "target uri", "is there no link",
+                         "pingback already", "pingbacks are not")
 
 # High-risk methods → (severity, CWE, short reason) for the finding.
 _RISKY_METHODS: dict[str, tuple[Severity, str, str]] = {
@@ -158,6 +188,46 @@ def _parse_methods(resp: httpx.Response | None) -> list[str]:
     return _METHOD_RE.findall(resp.text)
 
 
+def _pingback_xml(source: str, target: str) -> str:
+    """A single, benign pingback.ping call with an unroutable source and the site's own base as target."""
+    return (
+        '<?xml version="1.0"?><methodCall><methodName>pingback.ping</methodName><params>'
+        f"<param><value><string>{source}</string></value></param>"
+        f"<param><value><string>{target}</string></value></param>"
+        "</params></methodCall>")
+
+
+def _fault(resp: httpx.Response | None) -> tuple[int | None, str]:
+    """Extract (faultCode, faultString) from an XML-RPC fault document (regex only → no XXE)."""
+    if resp is None:
+        return None, ""
+    code_m = _FAULT_CODE_RE.search(resp.text)
+    str_m = _FAULT_STRING_RE.search(resp.text)
+    return (int(code_m.group(1)) if code_m else None), (str_m.group(1).strip() if str_m else "")
+
+
+def _confirm_pingback(engine: ScanEngine, endpoint: str) -> dict[str, object] | None:
+    """Detection-first confirmation that pingback.ping is a live handler (gated behind ``--exploit``).
+
+    Sends ONE pingback.ping whose source is an unroutable ``.invalid`` URL and whose target is the
+    site's own base, then reads the fault. A pingback-family fault code (or a source/target-shaped
+    fault string) proves the server actually ran the pingback logic — an SSRF-capable handler — without
+    the probe ever pointing it at a real or attacker host. Returns the fault detail on confirmation,
+    else None.
+    """
+    try:
+        resp = engine.request("POST", endpoint, content=_pingback_xml(_PINGBACK_SOURCE, _base(engine)),
+                              headers={"Content-Type": "text/xml", "Accept": "text/xml"})
+    except httpx.HTTPError as exc:
+        logger.debug(f"xmlrpc_detect: pingback confirm POST {endpoint} → {exc}")
+        return None
+    code, fstr = _fault(resp)
+    confirmed = code in _PINGBACK_FAULTS or any(h in fstr.lower() for h in _PINGBACK_FAULT_HINTS)
+    if not confirmed:
+        return None
+    return {"fault_code": code, "fault_string": fstr}
+
+
 def _is_catch_all(engine: ScanEngine) -> bool:
     """True when a random non-existent path *also* carries the XML-RPC fingerprint.
 
@@ -222,20 +292,41 @@ def run(engine: ScanEngine) -> list[Finding]:
     for name, (severity, cwe, reason) in _RISKY_METHODS.items():
         if name not in methods:
             continue
+        description = (
+            f"The XML-RPC endpoint {endpoint} advertises the '{name}' method ({reason}). Hades only "
+            "enumerated the method list (system.listMethods) — it never invoked the method, sent a "
+            "pingback or submitted a credential.")
+        raw: dict[str, object] = {
+            "endpoint": endpoint, "method": name, "confidence": "high", "verified": True,
+            "verification": "method advertised in the server's own system.listMethods response",
+            "methods_count": len(methods)}
+
+        # Detection-first functional confirmation for pingback.ping, gated behind --exploit. A single
+        # benign ping with an unroutable .invalid source proves the handler is live without an SSRF.
+        if name == "pingback.ping" and getattr(engine, "exploit", False):
+            detail = _confirm_pingback(engine, endpoint)
+            if detail is not None:
+                raw["pingback_live"] = True
+                raw["pingback_fault_code"] = detail["fault_code"]
+                raw["verification"] = (
+                    "pingback.ping returned a pingback-family fault to a benign unroutable (.invalid) "
+                    f"source — the SSRF handler is live (fault {detail['fault_code']})")
+                description += (
+                    " Under --exploit, Hades confirmed the handler is live by sending one pingback with "
+                    "an unroutable .invalid source URL: the server returned a pingback validation fault "
+                    "(so it processed the request) without the probe ever reaching a real host.")
+            else:
+                raw["pingback_live"] = False
+
         findings.append(Finding(
             module=MODULE,
             title=f"XML-RPC High-Risk Method Enabled: {name}",
-            description=(
-                f"The XML-RPC endpoint {endpoint} advertises the '{name}' method ({reason}). Hades only "
-                "enumerated the method list (system.listMethods) — it never invoked the method, sent a "
-                "pingback or submitted a credential."),
+            description=description,
             severity=severity,
             recommendation=(
                 f"Remove or disable the '{name}' XML-RPC method (or disable XML-RPC entirely if unused)."),
             cwe=cwe,
-            raw={"endpoint": endpoint, "method": name, "confidence": "high", "verified": True,
-                 "verification": "method advertised in the server's own system.listMethods response",
-                 "methods_count": len(methods)}))
+            raw=raw))
 
     logger.info(f"xmlrpc_detect: endpoint at {endpoint}, {len(methods)} method(s) advertised")
     return findings
