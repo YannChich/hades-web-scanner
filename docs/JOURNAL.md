@@ -4,6 +4,69 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-13 — on muscle XML-RPC et GraphQL, et un nouveau module HTTP/2
+
+Aujourd'hui j'ai vidé toute la liste « à faire » de la feuille de route (quatre tâches), puis je l'ai
+re-remplie avec de nouvelles idées pour les prochains jours. Trois des quatre tâches prolongent le
+travail d'hier (le module XML-RPC et le module GraphQL), et la dernière est un module tout neuf sur
+HTTP/2. Tout reste « détection d'abord » : les actions un peu plus intrusives ne se déclenchent qu'avec
+l'option volontaire `--exploit`, réservée aux cibles autorisées.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **XML-RPC détecte maintenant plus que WordPress.** Hier le module ne reconnaissait bien que WordPress.
+  Il repère désormais aussi Drupal, Ghost et d'autres moteurs, et il indique dans le rapport quel type
+  de site se cache derrière la porte XML-RPC. Plus on reconnaît de technologies, plus l'outil est utile
+  sur des cibles variées.
+- **Une vraie preuve que la faille « pingback » (SSRF) fonctionne.** Avant, Hades disait seulement « cette
+  fonction dangereuse est proposée ». Maintenant, avec `--exploit`, il peut le prouver de deux façons :
+  soit en envoyant une demande vers une adresse volontairement impossible (le serveur répond par une
+  erreur typique qui prouve que le mécanisme est actif, sans jamais contacter une vraie adresse) ; soit,
+  si on lui fournit une « adresse de rappel » à lui, en vérifiant que le serveur vient réellement la
+  contacter — c'est la preuve en béton que la faille est exploitable. Sans rappel reçu, Hades ne change
+  rien : il n'invente jamais un résultat.
+- **XML-RPC signale les fonctions qui demandent un mot de passe.** Certaines fonctions XML-RPC acceptent
+  un identifiant et un mot de passe : c'est une « porte de connexion » cachée, en dehors du formulaire
+  habituel. Hades la signale, surtout quand elle est combinée avec la fonction qui permet d'essayer plein
+  de mots de passe d'un coup.
+- **GraphQL : détection du « traitement par lots » non limité.** Hades envoie maintenant un petit paquet
+  de 5 requêtes inoffensives en une seule fois. Si le serveur répond aux 5, c'est qu'il n'a pas de
+  limite — un attaquant pourrait en envoyer des milliers d'un coup pour saturer le site ou contourner
+  les limites anti-abus. Signalé comme un point faible.
+- **GraphQL : détection d'une protection anti-CSRF manquante.** Si l'endpoint accepte des requêtes
+  envoyées « à l'ancienne » (via un simple formulaire ou dans l'adresse), une page piégée peut agir à la
+  place de la victime connectée. Hades le signale (niveau moyen).
+- **Nouveau module HTTP/2.** Il regarde, sans rien forcer, si le site parle le protocole moderne HTTP/2
+  ou seulement l'ancien HTTP/1.1. C'est une information de base et une première brique pour détecter plus
+  tard une attaque spécifique à HTTP/2 (le « request smuggling »).
+
+**Les mots nouveaux**
+
+- **ALPN / HTTP/2** : HTTP/2 est la version moderne du langage entre un navigateur et un site (plus
+  rapide) ; « ALPN » est le petit moment, pendant la connexion sécurisée, où les deux se mettent d'accord
+  sur la version à utiliser.
+- **Request smuggling (contrebande de requêtes)** : quand deux serveurs qui se parlent ne comprennent pas
+  une requête de la même manière, un attaquant peut « glisser » une requête cachée. (Pas encore détecté
+  par Hades — le nouveau module HTTP/2 prépare juste le terrain.)
+- **Traitement par lots (batching)** : envoyer plusieurs demandes regroupées dans un seul message.
+- **CSRF** : une page piégée fait exécuter une action à votre place sur un site où vous êtes connecté,
+  en profitant de votre session.
+- **Endpoint** : une adresse précise d'un service sur un site (ici, l'adresse où l'on parle à GraphQL).
+- **Out-of-band / adresse de rappel (OOB)** : au lieu de lire la réponse directe, on donne au serveur une
+  adresse à nous ; s'il vient la contacter tout seul, c'est la preuve qu'on a réussi à le faire agir.
+
+**Pourquoi ça compte**
+
+Un bon scanner ne doit pas seulement dire « il y a peut-être un problème » : il doit, quand c'est permis,
+le **prouver** et éviter les fausses alertes. Aujourd'hui Hades gagne sur les deux tableaux — des preuves
+plus solides (SSRF prouvée pour de vrai) et une couverture plus large (plus de moteurs reconnus, plus de
+points faibles GraphQL, un premier regard sur HTTP/2) — ce qui le rend plus crédible pour un pentester.
+
+**La suite**
+
+Prochaine tâche prévue : regarder si le site propose aussi HTTP/3 (encore plus récent) en lisant un
+simple en-tête, pour compléter le panorama des protocoles.
+
 ## 2026-12-12 — preuve réelle d'une faille WebSocket, et nouveau module « XML-RPC »
 
 Journée en deux temps. D'abord j'ai terminé la dernière tâche qui restait dans la feuille de route
