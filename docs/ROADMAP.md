@@ -251,10 +251,16 @@ natively for Hades' Python CLI architecture — no code is copied.
   2026-12-12 in the same session the module landed: after a conventional path matches, a random bogus
   control path is fetched; if it carries the same XML-RPC fingerprint the server answers every path
   alike, so the finding is suppressed as `catch_all`. 1 regression test.)*
-- [ ] **Track-2 — gated SSRF confirmation via XML-RPC pingback** (`--exploit` + an OOB host): reuse the
+- [x] **Track-2 — gated SSRF confirmation via XML-RPC pingback** (`--exploit` + an OOB host): reuse the
   existing `scanner/oob/` listener — issue a single `pingback.ping` whose source URL is a unique
   callback token and mark the SSRF `verified` only on a real inbound interaction. Detection stays
   method-enumeration-only by default; this upgrades confidence to proof on an authorised target.
+  *(Shipped 2026-12-13: reuses `OOBConfirmer`/`oob_confirmation_enabled`. With `--exploit` + `--oob-host`,
+  mints a unique callback URL, sends one pingback whose source is that URL, and upgrades the
+  `pingback.ping` finding MEDIUM → HIGH / `verified` / `oob_confirmed` with the caller `source_ip`
+  **only** on a genuine inbound hit — real proof the server fetches attacker-supplied URLs. No callback
+  leaves it untouched; OOB proof takes precedence over the `.invalid` liveness check. +2 tests;
+  suite 1116 → 1118.)*
 - [ ] **Track-1 — HTTP/2-specific posture** (`scanner/web/http2_check.py`): detect whether the target
   negotiates HTTP/2 (ALPN `h2`) and flag the absence of HTTP/2 as INFO plus any downgrade-only posture;
   a scaffold for a later h2-specific request-smuggling indicator. Passive/recon, INFO.
@@ -382,6 +388,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-13 — **Track-2: gated OOB SSRF proof via XML-RPC pingback.** With `--exploit` + `--oob-host`,
+  `xmlrpc_detect` issues one `pingback.ping` whose source is a unique Hades callback URL and upgrades the
+  finding MEDIUM → HIGH / verified / `oob_confirmed` only on a real inbound hit (reusing `scanner/oob`).
+  +2 tests; 1116 → 1118.
 - 2026-12-13 — **Track-1: `graphql_detect` hardening.** Added a query-batching amplification indicator
   (one bounded aliased JSON-array POST → LOW/CWE-770 when answered in full) and a missing-CSRF-defence
   indicator (endpoint resolves a form-encoded POST or `?query=` GET → MEDIUM/CWE-352). Detection-only,

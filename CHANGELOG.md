@@ -29,7 +29,10 @@ JSON report backward-compatible.
   proves the SSRF handler is live without the probe reaching any real host, and tells a wired handler
   apart from a listed-but-unimplemented `-32601`. An **authentication-surface** note flags advertised
   `wp.*`/`metaWeblog.*`/`blogger.*`/`mt.*` credential methods (LOW + CWE-307 when `system.multicall`
-  amplifies brute force, else INFO + CWE-287). +10 tests.
+  amplifies brute force, else INFO + CWE-287). A further gated stage (`--exploit` **+** `--oob-host`)
+  reuses the `scanner/oob` listener: Hades sends one pingback whose source is a unique callback URL and
+  upgrades the finding MEDIUM → HIGH / `verified` / `oob_confirmed` **only** on a genuine inbound hit —
+  real out-of-band proof the SSRF vector is live, never fabricated. +12 tests total.
 - **`websocket_detect` — gated active CSWSH confirmation (`--exploit`).** After a cross-origin
   handshake is accepted, `--exploit` opens a raw socket, repeats the foreign-`Origin` handshake and
   sends a single RFC 6455 ping control frame; a matching pong upgrades the CSWSH finding MEDIUM → HIGH
