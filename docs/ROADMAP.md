@@ -235,11 +235,16 @@ natively for Hades' Python CLI architecture — no code is copied.
   and distinguishes a wired handler from a listed-but-unimplemented `-32601`. Added an
   authentication-surface note for `wp.*`/`metaWeblog.*`/`blogger.*`/`mt.*` credential methods (LOW +
   CWE-307 when `system.multicall` amplifies brute force, else INFO). 10 new tests; suite 1102 → 1112.)*
-- [ ] **Track-1 — `graphql_detect` hardening.** Add a batching/alias-amplification *indicator* (a
+- [x] **Track-1 — `graphql_detect` hardening.** Add a batching/alias-amplification *indicator* (a
   single POST carrying a small array of aliased `__typename` queries — if all are answered in one
   response the endpoint allows query batching with no per-operation limit, a DoS multiplier) and flag a
   missing CSRF defence when the endpoint accepts `application/x-www-form-urlencoded` GET/POST queries.
-  Detection-only, benign bounded payloads; never a deeply-nested or mutating query.
+  Detection-only, benign bounded payloads; never a deeply-nested or mutating query. *(Shipped
+  2026-12-13: one bounded 5-operation JSON-array POST of aliased `__typename` queries — a reply that
+  resolves ≥2 of them flags unbounded batching LOW/CWE-770 (DoS multiplier / per-request rate-limit
+  bypass); and a form-encoded POST + `?query=` GET probe flags a missing CSRF defence MEDIUM/CWE-352
+  when the endpoint resolves those CORS 'simple requests'. Both detection-only, `__typename` only. +4
+  tests; suite 1112 → 1116.)*
 - [x] **Track-3 — `xmlrpc_detect` false-positive hardening + `verified` discipline.** Calibrate the
   discovery fingerprint against a soft-404/catch-all baseline (a site that returns the banner text on
   every path must not false-positive) and add regression tests for a WAF/catch-all shape. *(Shipped
@@ -377,6 +382,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-13 — **Track-1: `graphql_detect` hardening.** Added a query-batching amplification indicator
+  (one bounded aliased JSON-array POST → LOW/CWE-770 when answered in full) and a missing-CSRF-defence
+  indicator (endpoint resolves a form-encoded POST or `?query=` GET → MEDIUM/CWE-352). Detection-only,
+  benign `__typename` payloads. +4 tests; 1112 → 1116.
 - 2026-12-13 — **Track-1: `xmlrpc_detect` breadth.** Broadened discovery beyond WordPress (Drupal
   `/services/xmlrpc`, Ghost and generic `/RPC2` paths + engine-agnostic fingerprints) and labelled the
   detected stack in the endpoint finding. Added a `--exploit`-gated, detection-first pingback liveness

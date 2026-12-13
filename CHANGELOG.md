@@ -7,6 +7,12 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **`graphql_detect` — batching-amplification and missing-CSRF-defence indicators.** Two new
+  detection-first checks on a discovered GraphQL endpoint, both sending only benign `__typename`
+  payloads: a single bounded 5-operation JSON-array POST flags unbounded query batching (LOW, CWE-770)
+  when the server resolves the whole array — a DoS multiplier that also bypasses per-request rate
+  limiting; and a form-encoded POST + `?query=` GET probe flags a missing CSRF defence (MEDIUM,
+  CWE-352) when the endpoint answers those CORS "simple requests" that skip the preflight. +4 tests.
 - **`xmlrpc_detect` — exposed XML-RPC endpoint + high-risk method detection.** A new detection-first
   web module. A single GET discovers a conventional XML-RPC endpoint (WordPress `/xmlrpc.php` and
   others) by its fingerprint; then, outside safe mode, one benign read-only `system.listMethods` POST
