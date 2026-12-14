@@ -290,6 +290,13 @@ natively for Hades' Python CLI architecture — no code is copied.
   HTTP/1.1 back-end (an H2.CL/H2.TE *precondition*), flagged as an indicator. It must NOT perform a real
   desync, split a victim request, or send a second smuggled request — detection/verification only, and
   skipped behind a proxy. Default run stays the passive posture.
+  > *Note (2026-12-14): deliberately held for a dedicated session — it is the riskiest item in the
+  > backlog and needs careful, correct design. `httpx` manages HTTP/2 framing and does not expose a
+  > reliable way to emit an ambiguous `Content-Length`/`Transfer-Encoding` over h2 without a raw-socket
+  > h2 client, so a rushed version would be both unsound and at risk of drifting toward an "attack
+  > framework". When taken, it must be reframed strictly as a **precondition posture check** (does the
+  > edge reject vs. forward a benign, well-formed framing hint to an h1 back-end?) with no desync — not
+  > a splitting probe. Prefer this reframing; see the ethics note at the top of this file.*
 - [x] **Track-3 — `xmlrpc_detect` `system.multicall` functional confirmation** (`--exploit`): send one
   benign `system.multicall` batching two read-only calls (e.g. `demo.sayHello` / `system.listMethods`)
   and confirm the server returns a batched array response — proving the amplification vector is live —
@@ -318,6 +325,31 @@ natively for Hades' Python CLI architecture — no code is copied.
   if the marker is still served it was cached → finding upgraded to HIGH "Web-Cache Poisoning Confirmed"
   with `cache_poisoning_confirmed`. No malicious payload is stored and only a throwaway URL variant is
   affected. +4 tests, suite 1136 → 1140.)*
+
+> **Fresh backlog (added 2026-12-14, force-de-proposition).** The 2026-12-13 batch is now fully shipped
+> except the HTTP/2-downgrade smuggling indicator (deliberately held — see its note above). These are
+> the next high-value, in-scope, detection-first gaps (verified absent on 2026-12-14), keeping the
+> three-track rotation and the detection-first / `--exploit`-gated discipline.
+
+- [ ] **Track-3 — `graphql_detect` alias-amplification depth tuning.** Complement today's depth-limit
+  indicator with a bounded *field-aliasing* amplification check: send one small query repeating a single
+  benign scalar (e.g. `__typename`) under ~10 aliases and flag the absence of an alias/complexity cap
+  (LOW) when all are resolved — the other half of the GraphQL DoS surface. Bounded (≤10 aliases), benign,
+  never nested or mutating; mirrors the batching/depth low-FP stance (flag only on a fully-resolved reply).
+- [ ] **Track-1 — `security_headers` Permissions-Policy / COOP / COEP / CORP coverage.** Extend the
+  response-header posture module to report a missing or overly-permissive `Permissions-Policy` and the
+  cross-origin isolation trio (`Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`,
+  `Cross-Origin-Resource-Policy`) as INFO/LOW hardening gaps. Purely passive (reads headers already
+  fetched), one CWE-693 taxonomy tag, low-FP (only flag clearly-absent/`unsafe-none` values).
+- [ ] **Track-3 — `cors_check` reflected-origin + credentials confirmation.** Where `cors_check` sees a
+  reflected `Access-Control-Allow-Origin`, add a bounded second probe with a distinct attacker-style
+  `Origin` and flag MEDIUM→HIGH only when the reflection reproduces *and* `Access-Control-Allow-Credentials:
+  true` is present (the exploitable shape), separating a true account-data-exposing misconfig from a benign
+  wildcard. Detection-only, two requests, low-FP (requires reproduction).
+- [ ] **Track-1 — `dns_check` CAA/DNSSEC per-severity tuning** (the small follow-up deferred on
+  2026-12-05): split the single DNS posture finding so a missing `CAA` record and an unsigned zone
+  (no DNSSEC) each carry their own severity and CWE rather than sharing one, improving signal for an
+  operator triaging DNS hardening. Pure accuracy win, no new probing.
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
