@@ -241,6 +241,55 @@ def _confirm_pingback(engine: ScanEngine, endpoint: str) -> dict[str, object] | 
     return {"fault_code": code, "fault_string": fstr}
 
 
+# Benign, read-only ``system.multicall`` batching TWO ``system.listMethods`` calls. Both inner calls
+# are the same no-argument discovery call Hades already issued in stage 2, so neither mutates anything,
+# submits a credential nor contacts a third party — and because ``listMethods`` is guaranteed to exist
+# wherever multicall is advertised, each inner call succeeds (no inner fault muddies the result). A
+# server that actually executes the batch returns a top-level *array* with each call's method list,
+# proving the amplification mechanism is live — the whole point of the gated confirmation.
+_MULTICALL_INNER = (
+    "<value><struct>"
+    "<member><name>methodName</name><value><string>system.listMethods</string></value></member>"
+    "<member><name>params</name><value><array><data></data></array></value></member>"
+    "</struct></value>"
+)
+_MULTICALL_XML = (
+    '<?xml version="1.0"?>'
+    "<methodCall><methodName>system.multicall</methodName><params><param><value><array><data>"
+    + 2 * _MULTICALL_INNER
+    + "</data></array></value></param></params></methodCall>"
+)
+
+
+def _confirm_multicall(engine: ScanEngine, endpoint: str) -> dict[str, object] | None:
+    """Gated (``--exploit``) functional confirmation that ``system.multicall`` executes a batch.
+
+    Sends ONE benign ``system.multicall`` batching two read-only ``system.listMethods`` calls and
+    confirms the server returns a *batched array* response (each inner call's method list), proving the
+    amplification vector is live. It never batches a credential guess, a pingback, or a mutating call —
+    just the discovery call Hades already used. Returns a small detail dict on confirmation, else None:
+    a top-level fault (multicall not implemented, or any inner fault) yields None, so the check stays
+    conservative and never fabricates a result.
+    """
+    try:
+        resp = engine.request("POST", endpoint, content=_MULTICALL_XML,
+                              headers={"Content-Type": "text/xml", "Accept": "text/xml"})
+    except httpx.HTTPError as exc:
+        logger.debug(f"xmlrpc_detect: multicall confirm POST {endpoint} → {exc}")
+        return None
+    if resp is None:
+        return None
+    code, _ = _fault(resp)
+    if code is not None:          # top-level fault → multicall not executed (or an inner call faulted)
+        return None
+    low = resp.text.lower()
+    # Each of the two batched listMethods results contains the 'system.listMethods' token, so a genuine
+    # batched array shows it at least twice inside an <array> structure. A single/empty reply does not.
+    if low.count("system.listmethods") >= 2 and "<array>" in low:
+        return {"calls": 2, "batched": True}
+    return None
+
+
 def _confirm_pingback_oob(engine: ScanEngine, endpoint: str) -> Interaction | None:
     """Gated (``--exploit`` + ``--oob-host``) proof that pingback.ping is a live SSRF vector.
 
@@ -372,6 +421,22 @@ def run(engine: ScanEngine) -> list[Finding]:
                     "(so it processed the request) without the probe ever reaching a real host.")
             else:
                 raw["pingback_live"] = False
+
+        # Gated (--exploit) functional confirmation for system.multicall: prove the batch actually
+        # executes (a batched array comes back) without ever batching a credential or a pingback.
+        elif name == "system.multicall" and getattr(engine, "exploit", False):
+            detail = _confirm_multicall(engine, endpoint)
+            if detail is not None:
+                raw["multicall_live"] = True
+                raw["verification"] = (
+                    "system.multicall executed a benign batch of two read-only system.listMethods "
+                    "calls and returned a batched array — the amplification vector is live")
+                description += (
+                    " Under --exploit, Hades confirmed the batching mechanism is live: one "
+                    "system.multicall batching two read-only system.listMethods calls returned a "
+                    "batched array response. No credential or pingback was ever batched.")
+            else:
+                raw["multicall_live"] = False
 
         findings.append(Finding(
             module=MODULE,
