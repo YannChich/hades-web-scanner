@@ -24,7 +24,7 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 (change-password / MTA-STS / OpenID Connect posture) &middot; `email_exposure`
 &middot; `favicon_hash` &middot; `cors_check` &middot; `clickjacking` &middot; `dir_listing` &middot;
 `blacklist_check` &middot; `screenshot` &middot; `graphql_detect` (introspection, query-batching amplification, missing query-depth limit, missing CSRF defence, field suggestions) &middot;
-`host_header` (injection / cache-poisoning indicators) &middot;
+`host_header` (injection / cache-poisoning indicators, with `--exploit`-gated web-cache-poisoning confirmation via a benign cache-buster marker) &middot;
 `csrf_detect` (missing anti-CSRF token on state-changing forms) &middot;
 `mixed_content` (cleartext http:// resources on HTTPS pages) &middot;
 `cache_audit` (sensitive responses served cacheable + web-cache deception) &middot;

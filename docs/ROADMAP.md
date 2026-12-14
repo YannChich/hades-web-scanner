@@ -308,11 +308,16 @@ natively for Hades' Python CLI architecture — no code is copied.
   (LOW, CWE-770) only when the server resolves it rather than rejecting it with a depth/complexity error.
   Three-state helper keeps it low-FP: a rejection, introspection being disabled, or a non-JSON reply all
   flag nothing. +3 tests, suite 1130 → 1133.)*
-- [ ] **Track-2 — gated host-header cache-poisoning confirmation** (`--exploit`): `host_header` already
+- [x] **Track-2 — gated host-header cache-poisoning confirmation** (`--exploit`): `host_header` already
   flags unkeyed-input *indicators* and leaves active confirmation to `--exploit`. Add a verification
   that reflects a harmless unique marker via an unkeyed header, requests the page twice with a cache
   buster, and marks the finding `verified` only when the benign marker is observed served from cache —
-  proving cache poisoning without storing any malicious payload.
+  proving cache poisoning without storing any malicious payload. *(Shipped 2026-12-14: for a body
+  reflection via an unkeyed forwarded header, `--exploit` sends a bogus `.invalid` marker in that header
+  against a unique `?hades_cb=` cache-buster URL, then re-requests the same URL with no injected header;
+  if the marker is still served it was cached → finding upgraded to HIGH "Web-Cache Poisoning Confirmed"
+  with `cache_poisoning_confirmed`. No malicious payload is stored and only a throwaway URL variant is
+  affected. +4 tests, suite 1136 → 1140.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -436,6 +441,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-14 — **Track-2: `host_header` — gated web-cache-poisoning confirmation.** Under `--exploit`,
+  a body reflection via an unkeyed forwarded header is confirmed by caching a benign `.invalid` marker on
+  a `?hades_cb=` cache-buster URL and seeing it served back on a header-less re-request → upgraded to HIGH
+  "Web-Cache Poisoning Confirmed"; no malicious payload is stored. +4 tests (1136 → 1140).
 
 - 2026-12-14 — **Track-3/2: `xmlrpc_detect` — gated `system.multicall` confirmation.** Under `--exploit`,
   batches two benign read-only `system.listMethods` calls and upgrades the multicall finding's
