@@ -295,10 +295,15 @@ natively for Hades' Python CLI architecture — no code is copied.
   and confirm the server returns a batched array response — proving the amplification vector is live —
   without ever batching a credential guess or a pingback. Upgrades the multicall finding's
   `verification`, mirroring today's pingback liveness check. Default stays enumeration-only.
-- [ ] **Track-3 — `graphql_detect` query-depth-limit indicator**: send one bounded, modestly-nested
+- [x] **Track-3 — `graphql_detect` query-depth-limit indicator**: send one bounded, modestly-nested
   (`__typename`-only, depth ≈ 6) query and flag the *absence* of a depth/complexity limit (LOW) when it
   is answered rather than rejected — a DoS-hardening gap complementing today's batching indicator.
-  Benign and bounded; never a deeply-nested or mutating query.
+  Benign and bounded; never a deeply-nested or mutating query. *(Shipped 2026-12-14: sends ONE bounded
+  ~depth-6 query nested through the introspection type system's `ofType` field — schema-agnostic and
+  cheap (`ofType` resolves to null on non-wrapping types) — and flags a missing depth/complexity limit
+  (LOW, CWE-770) only when the server resolves it rather than rejecting it with a depth/complexity error.
+  Three-state helper keeps it low-FP: a rejection, introspection being disabled, or a non-JSON reply all
+  flag nothing. +3 tests, suite 1130 → 1133.)*
 - [ ] **Track-2 — gated host-header cache-poisoning confirmation** (`--exploit`): `host_header` already
   flags unkeyed-input *indicators* and leaves active confirmation to `--exploit`. Add a verification
   that reflects a harmless unique marker via an unkeyed header, requests the page twice with a cache
@@ -427,6 +432,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-14 — **Track-3: `graphql_detect` — missing query-depth-limit indicator.** Sends one bounded
+  ~depth-6 nested query (introspection `ofType` chain, schema-agnostic and cheap) and flags a missing
+  depth/complexity limit (LOW, CWE-770) only when it is resolved rather than rejected; a rejection or
+  disabled introspection flags nothing. +3 tests (1130 → 1133).
 
 - 2026-12-14 — **Track-1: `http2_check` — HTTP/3 posture via `Alt-Svc`.** Extended the protocol-version
   module to read the `Alt-Svc` response header and report advertised HTTP/3 (`h3`/`h3-29`/`h3-*`) as an

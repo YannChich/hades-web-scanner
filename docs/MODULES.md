@@ -23,7 +23,7 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 `redirect_chain` &middot; `security_txt` (RFC 9116 disclosure posture) &middot; `wellknown`
 (change-password / MTA-STS / OpenID Connect posture) &middot; `email_exposure`
 &middot; `favicon_hash` &middot; `cors_check` &middot; `clickjacking` &middot; `dir_listing` &middot;
-`blacklist_check` &middot; `screenshot` &middot; `graphql_detect` (introspection, query-batching amplification, missing CSRF defence, field suggestions) &middot;
+`blacklist_check` &middot; `screenshot` &middot; `graphql_detect` (introspection, query-batching amplification, missing query-depth limit, missing CSRF defence, field suggestions) &middot;
 `host_header` (injection / cache-poisoning indicators) &middot;
 `csrf_detect` (missing anti-CSRF token on state-changing forms) &middot;
 `mixed_content` (cleartext http:// resources on HTTPS pages) &middot;
