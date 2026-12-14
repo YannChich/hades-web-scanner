@@ -4,6 +4,61 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-14 — on complète la vue des protocoles et on prouve deux failles pour de vrai
+
+Aujourd'hui j'ai avancé sur quatre tâches de la feuille de route, une dans chacun des grands axes du
+projet : un nouveau détecteur passif, deux « preuves » d'exploitation (volontaires, réservées aux
+cibles autorisées via l'option `--exploit`) et une amélioration d'un module existant. Tout reste
+« détection d'abord » : par défaut, Hades regarde et signale, il n'attaque pas.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades voit maintenant si un site propose le HTTP/3.** Il lisait déjà si un site parle le HTTP/2 ;
+  il repère désormais aussi le HTTP/3 en lisant simplement une étiquette que le serveur renvoie
+  lui-même (l'en-tête `Alt-Svc`). Il ne fait aucune connexion spéciale : il lit juste ce que le serveur
+  annonce. Ça complète le portrait « quelles versions du web ce site parle-t-il ? », une info utile pour
+  savoir quelles familles d'attaques sont possibles.
+- **GraphQL : Hades signale l'absence de garde-fou contre les requêtes trop profondes.** Il envoie une
+  seule petite requête volontairement « emboîtée » (comme des poupées russes, mais très peu, 6 niveaux)
+  et, si le serveur l'accepte sans broncher, il prévient qu'il manque une limite. Sans cette limite, un
+  attaquant peut envoyer une requête énorme qui épuise le serveur (déni de service). La requête de test
+  est minuscule et inoffensive : elle mesure, elle ne fatigue pas le serveur.
+- **XML-RPC : Hades peut prouver que la fonction de « regroupement d'appels » marche vraiment.** Avant,
+  il disait seulement « cette fonction (`system.multicall`) est proposée ». Maintenant, avec `--exploit`,
+  il envoie un lot de deux demandes anodines (juste « donne-moi la liste de tes fonctions », deux fois)
+  et vérifie que le serveur répond bien en lot. C'est la preuve que le mécanisme qui permet d'amplifier
+  une attaque de mots de passe est réellement actif. Il ne teste jamais de mot de passe, jamais rien de
+  dangereux.
+- **En-tête Host : Hades peut prouver un vrai « empoisonnement de cache ».** Quand il voit qu'un site
+  renvoie une valeur qu'on lui a glissée dans un en-tête, avec `--exploit` il va jusqu'à la preuve : il
+  dépose un marqueur inoffensif sur une adresse jetable (que personne d'autre n'utilise), puis redemande
+  la même adresse sans le marqueur. Si le marqueur revient quand même, c'est qu'il a été « mis en
+  mémoire » par le cache — donc tous les visitants suivants le verraient. Hades ne dépose jamais de
+  contenu malveillant et ne touche jamais la vraie page du site.
+
+**Les mots nouveaux**
+
+- **HTTP/3 / QUIC** : la version la plus récente du protocole du web, qui passe par un autre canal réseau
+  (UDP) pour être plus rapide. Savoir qu'un site l'active aide à cartographier sa surface d'exposition.
+- **Déni de service (DoS)** : rendre un service indisponible en le saturant de travail inutile.
+- **Empoisonnement de cache (cache poisoning)** : glisser un contenu trafiqué dans la « mémoire tampon »
+  partagée d'un site (le cache), pour qu'il soit ensuite servi à tous les visiteurs.
+- **`--exploit`** : une option que l'utilisateur doit activer exprès ; elle autorise Hades à aller au-delà
+  du simple constat pour *prouver* une faille, uniquement sur des cibles qu'on a le droit de tester.
+
+**Pourquoi ça compte**
+
+Un bon rapport de pentest fait la différence entre « ça a l'air risqué » et « voici la preuve que c'est
+exploitable ». Trois des quatre ajouts d'aujourd'hui transforment des soupçons en preuves vérifiées, ce
+qui rend les résultats d'Hades beaucoup plus crédibles et directement actionnables.
+
+**La suite**
+
+La dernière tâche en attente (un indicateur de « request smuggling » sur HTTP/2) est la plus délicate et
+la plus sensible : je l'ai volontairement reportée à une session dédiée pour la concevoir proprement,
+en restant côté détection, plutôt que de livrer quelque chose de bancal. J'ai aussi ajouté quatre
+nouvelles idées à la feuille de route pour les prochains jours.
+
 ## 2026-12-13 — on muscle XML-RPC et GraphQL, et un nouveau module HTTP/2
 
 Aujourd'hui j'ai vidé toute la liste « à faire » de la feuille de route (quatre tâches), puis je l'ai
