@@ -3520,6 +3520,24 @@ _METHOD_MISSING_FAULT_XML = (
     "<member><name>faultString</name><value><string>requested method pingback.ping does not exist"
     "</string></value></member></struct></value></fault></methodResponse>"
 )
+# A genuine system.multicall batched array: two results, each a [[method list]] per the multicall spec.
+_MULTICALL_OK_XML = (
+    '<?xml version="1.0"?><methodResponse><params><param><value><array><data>'
+    + 2 * (
+        "<value><array><data><value><array><data>"
+        "<value><string>system.listMethods</string></value>"
+        "<value><string>system.multicall</string></value>"
+        "</data></array></value></data></array></value>"
+    )
+    + "</data></array></value></param></params></methodResponse>"
+)
+# A top-level fault: system.multicall is advertised but not actually implemented (no batched array).
+_MULTICALL_MISSING_XML = (
+    '<?xml version="1.0"?><methodResponse><fault><value><struct>'
+    "<member><name>faultCode</name><value><int>-32601</int></value></member>"
+    "<member><name>faultString</name><value><string>requested method system.multicall does not exist"
+    "</string></value></member></struct></value></fault></methodResponse>"
+)
 
 
 class TestXmlRpcDetect:
@@ -3713,6 +3731,59 @@ class TestXmlRpcDetect:
         pb = next(f for f in findings if f.raw.get("method") == "pingback.ping")
         assert "pingback_live" not in pb.raw
         assert "pingback" not in spy                             # no pingback.ping was ever sent
+
+    def _multicall_transport(self, *, multicall_xml, spy=None):
+        """GET banner on /xmlrpc.php; a system.multicall POST → multicall_xml; else → full list."""
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "POST":
+                    body = req.content.decode("utf-8", "replace")
+                    if "system.multicall" in body:            # the confirmation batch
+                        if spy is not None:
+                            spy["multicall"] = body
+                        return httpx.Response(200, headers={"content-type": "text/xml"},
+                                             text=multicall_xml)
+                    return httpx.Response(200, headers={"content-type": "text/xml"}, text=_LIST_METHODS_XML)
+                if req.url.path == "/xmlrpc.php":
+                    return httpx.Response(405, text=_WP_XMLRPC_BANNER)
+                return httpx.Response(404, text="not found")
+        return _T()
+
+    def test_multicall_confirmed_under_exploit(self, base_url):
+        """--exploit batches two read-only listMethods calls; a batched array proves multicall is live."""
+        from scanner.web import xmlrpc_detect
+
+        spy = {}
+        eng = self._eng(base_url, self._multicall_transport(multicall_xml=_MULTICALL_OK_XML, spy=spy))
+        eng.exploit = True
+        findings = xmlrpc_detect.run(eng)
+        mc = next(f for f in findings if f.raw.get("method") == "system.multicall")
+        assert mc.raw["multicall_live"] is True
+        assert "live" in mc.raw["verification"].lower()
+        # The confirmation batched only the benign discovery call — never a credential or a pingback.
+        assert "system.listMethods" in spy["multicall"]
+        assert "pingback" not in spy["multicall"] and "password" not in spy["multicall"].lower()
+
+    def test_multicall_not_live_when_unimplemented(self, base_url):
+        """A top-level fault (multicall advertised but not wired) → not confirmed live."""
+        from scanner.web import xmlrpc_detect
+
+        eng = self._eng(base_url, self._multicall_transport(multicall_xml=_MULTICALL_MISSING_XML))
+        eng.exploit = True
+        findings = xmlrpc_detect.run(eng)
+        mc = next(f for f in findings if f.raw.get("method") == "system.multicall")
+        assert mc.raw["multicall_live"] is False
+
+    def test_multicall_not_probed_without_exploit(self, base_url):
+        """Default (no --exploit): multicall is flagged from the list only; no batch POST is sent."""
+        from scanner.web import xmlrpc_detect
+
+        spy = {}
+        eng = self._eng(base_url, self._multicall_transport(multicall_xml=_MULTICALL_OK_XML, spy=spy))
+        findings = xmlrpc_detect.run(eng)
+        mc = next(f for f in findings if f.raw.get("method") == "system.multicall")
+        assert "multicall_live" not in mc.raw
+        assert "multicall" not in spy                           # no system.multicall batch was sent
 
     def test_fault_parser(self):
         from scanner.web import xmlrpc_detect

@@ -38,6 +38,13 @@ Two detection-first stages:
      request (the SSRF vector is live) without the probe ever reaching a real, let alone
      attacker-controlled, host.
 
+4. **Multicall functional confirmation (gated — ``--exploit``).** When ``system.multicall`` is
+   advertised, ``--exploit`` sends ONE benign multicall batching two read-only ``system.listMethods``
+   calls and upgrades the finding's ``verification`` to live **only** when the server returns a batched
+   array (each call's method list) — proving the amplification mechanism actually executes. It never
+   batches a credential guess, a pingback, or a mutating call, and a top-level fault leaves the finding
+   as an enumeration-only indicator.
+
    The default run stays method-enumeration-only.
 """
 from __future__ import annotations
