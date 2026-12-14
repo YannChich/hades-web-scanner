@@ -290,11 +290,15 @@ natively for Hades' Python CLI architecture — no code is copied.
   HTTP/1.1 back-end (an H2.CL/H2.TE *precondition*), flagged as an indicator. It must NOT perform a real
   desync, split a victim request, or send a second smuggled request — detection/verification only, and
   skipped behind a proxy. Default run stays the passive posture.
-- [ ] **Track-3 — `xmlrpc_detect` `system.multicall` functional confirmation** (`--exploit`): send one
+- [x] **Track-3 — `xmlrpc_detect` `system.multicall` functional confirmation** (`--exploit`): send one
   benign `system.multicall` batching two read-only calls (e.g. `demo.sayHello` / `system.listMethods`)
   and confirm the server returns a batched array response — proving the amplification vector is live —
   without ever batching a credential guess or a pingback. Upgrades the multicall finding's
-  `verification`, mirroring today's pingback liveness check. Default stays enumeration-only.
+  `verification`, mirroring today's pingback liveness check. Default stays enumeration-only. *(Shipped
+  2026-12-14: batches two read-only `system.listMethods` calls — both guaranteed to succeed, so no inner
+  fault muddies the result — and marks `multicall_live` only when the reply is a batched array (the
+  advertised token appears ≥2× inside an `<array>`); a top-level fault leaves it enumeration-only. No
+  credential or pingback is ever batched. +3 tests, suite 1133 → 1136.)*
 - [x] **Track-3 — `graphql_detect` query-depth-limit indicator**: send one bounded, modestly-nested
   (`__typename`-only, depth ≈ 6) query and flag the *absence* of a depth/complexity limit (LOW) when it
   is answered rather than rejected — a DoS-hardening gap complementing today's batching indicator.
@@ -432,6 +436,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-14 — **Track-3/2: `xmlrpc_detect` — gated `system.multicall` confirmation.** Under `--exploit`,
+  batches two benign read-only `system.listMethods` calls and upgrades the multicall finding's
+  `verification` to live only when a batched array comes back; never batches a credential or pingback,
+  and a top-level fault stays enumeration-only. +3 tests (1133 → 1136).
 
 - 2026-12-14 — **Track-3: `graphql_detect` — missing query-depth-limit indicator.** Sends one bounded
   ~depth-6 nested query (introspection `ofType` chain, schema-agnostic and cheap) and flags a missing
