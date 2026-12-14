@@ -3757,9 +3757,10 @@ class TestHttp2Check:
     class _FakeClient:
         """A stand-in for an http2-capable httpx client with a fixed negotiated version."""
 
-        def __init__(self, version=None, exc=None):
+        def __init__(self, version=None, exc=None, alt_svc=None):
             self._version = version
             self._exc = exc
+            self._alt_svc = alt_svc
 
         def __enter__(self):
             return self
@@ -3770,7 +3771,9 @@ class TestHttp2Check:
         def get(self, url, **kwargs):
             if self._exc is not None:
                 raise self._exc
-            return httpx.Response(200, extensions={"http_version": self._version.encode()})
+            headers = {"alt-svc": self._alt_svc} if self._alt_svc is not None else None
+            return httpx.Response(200, extensions={"http_version": self._version.encode()},
+                                  headers=headers)
 
     def _eng(self, base_url):
         return ScanEngine(base_url, rate_delay=0)
@@ -3829,6 +3832,69 @@ class TestHttp2Check:
                             lambda engine: self._FakeClient("HTTP/1.1"))
         findings = http2_check.run(ScanEngine("http://plain.test", rate_delay=0))
         assert "negotiated over TLS" in findings[0].description
+
+    # ── HTTP/3 posture (Alt-Svc advertisement) ────────────────────────────────────────────────
+
+    def test_parse_alt_svc_extracts_h3_ids(self):
+        from scanner.web import http2_check
+
+        assert http2_check._parse_alt_svc('h3=":443"; ma=86400') == ["h3"]
+        assert http2_check._parse_alt_svc('h3=":443", h3-29=":443"') == ["h3", "h3-29"]
+        # h2 (TCP) advertisements are not HTTP/3 and must be ignored.
+        assert http2_check._parse_alt_svc('h2=":443", h3=":443"') == ["h3"]
+        # de-dup, order preserved, quoted/spacey variants tolerated.
+        assert http2_check._parse_alt_svc(' h3-29=":443" ,  h3=":443", h3-29=":443"') == ["h3-29", "h3"]
+        # no HTTP/3 → empty; "clear" withdraws everything; None/empty → empty.
+        assert http2_check._parse_alt_svc('h2=":443"') == []
+        assert http2_check._parse_alt_svc("clear") == []
+        assert http2_check._parse_alt_svc(None) == []
+        assert http2_check._parse_alt_svc("") == []
+
+    def test_http3_advertised_alongside_http2(self, base_url, monkeypatch):
+        from scanner.web import http2_check
+
+        monkeypatch.setattr(http2_check, "_http2_client",
+                            lambda engine: self._FakeClient("HTTP/2", alt_svc='h3=":443"; ma=86400'))
+        findings = http2_check.run(self._eng(base_url))
+        assert len(findings) == 2
+        assert "Negotiated (ALPN h2)" in findings[0].title
+        h3 = findings[1]
+        assert h3.title == "HTTP/3 Advertised (Alt-Svc h3)"
+        assert h3.severity == Severity.INFO
+        assert h3.raw["http3_advertised"] is True
+        assert h3.raw["h3_ids"] == ["h3"]
+        assert h3.raw["transport"] == "QUIC/UDP"
+
+    def test_no_http3_finding_when_not_advertised(self, base_url, monkeypatch):
+        from scanner.web import http2_check
+
+        monkeypatch.setattr(http2_check, "_http2_client",
+                            lambda engine: self._FakeClient("HTTP/1.1", alt_svc='h2=":443"'))
+        findings = http2_check.run(self._eng(base_url))
+        assert len(findings) == 1
+        assert all("HTTP/3" not in f.title for f in findings)
+
+    def test_http3_read_falls_back_when_h2_not_installed(self, base_url, monkeypatch):
+        from scanner.web import http2_check
+
+        def _raise(engine):
+            raise ImportError("No module named 'h2'")
+
+        monkeypatch.setattr(http2_check, "_http2_client", _raise)
+        monkeypatch.setattr(http2_check, "_read_alt_svc_header", lambda engine: 'h3-29=":443"')
+        findings = http2_check.run(self._eng(base_url))
+        assert len(findings) == 2
+        assert "h2 Not Installed" in findings[0].title
+        assert findings[1].title == "HTTP/3 Advertised (Alt-Svc h3)"
+        assert findings[1].raw["h3_ids"] == ["h3-29"]
+
+    def test_read_alt_svc_header_swallows_errors(self, base_url, monkeypatch):
+        from scanner.web import http2_check
+
+        eng = self._eng(base_url)
+        monkeypatch.setattr(eng, "request",
+                            lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError("refused")))
+        assert http2_check._read_alt_svc_header(eng) is None
 
     def test_wired_into_passive_profile_and_taxonomy(self):
         import config
