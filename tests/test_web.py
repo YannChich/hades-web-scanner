@@ -1202,6 +1202,67 @@ class TestHostHeader:
         findings = run(self._eng(base_url, _T()))
         assert all(f.severity == Severity.INFO for f in findings)
 
+    class _CacheTransport(httpx.BaseTransport):
+        """Reflects X-Forwarded-Host into the body; when poisonable, caches that body per URL (unkeyed)."""
+
+        def __init__(self, poisonable=True):
+            self.cache = {}
+            self.poisonable = poisonable
+
+        def handle_request(self, req):
+            xfh = req.headers.get("x-forwarded-host")
+            key = str(req.url)                      # includes the ?hades_cb cache buster
+            if xfh:
+                body = f"<link rel=canonical href=https://{xfh}/>"
+                if self.poisonable:
+                    self.cache[key] = body          # the unkeyed header value lands in the cache
+                return httpx.Response(200, headers={"x-cache": "MISS"}, text=body)
+            if self.poisonable and key in self.cache:
+                return httpx.Response(200, headers={"x-cache": "HIT"}, text=self.cache[key])
+            host = req.headers.get("host", "")      # clean response: only the real host echoes
+            return httpx.Response(200, headers={"x-cache": "MISS"},
+                                 text=f"<link rel=canonical href=https://{host}/>")
+
+    def test_cache_poisoning_confirmed_under_exploit(self, base_url):
+        """--exploit: marker served from cache on a header-less re-request → poisoning confirmed HIGH."""
+        from scanner.web.host_header import run
+
+        eng = self._eng(base_url, self._CacheTransport(poisonable=True))
+        eng.exploit = True
+        findings = run(eng)
+        xfh = next(f for f in findings if f.raw.get("vector") == "X-Forwarded-Host")
+        assert xfh.severity == Severity.HIGH
+        assert "Web-Cache Poisoning Confirmed" in xfh.title
+        assert xfh.raw["cache_poisoning_confirmed"] is True
+        assert xfh.raw["cache_marker"].endswith(".invalid") and xfh.raw["cache_buster"]
+
+    def test_cache_poisoning_not_confirmed_stays_indicator(self, base_url):
+        """--exploit but the reflection is not cached → stays a LOW body-reflection indicator."""
+        from scanner.web.host_header import run
+
+        eng = self._eng(base_url, self._CacheTransport(poisonable=False))
+        eng.exploit = True
+        findings = run(eng)
+        xfh = next(f for f in findings if f.raw.get("vector") == "X-Forwarded-Host")
+        assert xfh.severity == Severity.LOW
+        assert "cache_poisoning_confirmed" not in xfh.raw
+        assert xfh.raw["reflected_in"] == "response body"
+
+    def test_cache_poisoning_not_probed_without_exploit(self, base_url):
+        """Default (no --exploit): the body reflection is a LOW indicator; no confirmation is attempted."""
+        from scanner.web.host_header import run
+
+        findings = run(self._eng(base_url, self._CacheTransport(poisonable=True)))
+        xfh = next(f for f in findings if f.raw.get("vector") == "X-Forwarded-Host")
+        assert xfh.severity == Severity.LOW
+        assert "cache_poisoning_confirmed" not in xfh.raw
+
+    def test_cache_buster_adds_unique_param(self):
+        from scanner.web import host_header
+
+        out = host_header._with_cache_buster("https://t.example/path?a=1", "deadbeef")
+        assert "hades_cb=deadbeef" in out and "a=1" in out and out.startswith("https://t.example/path?")
+
 
 class TestSecurityTxt:
     def _eng(self, base_url, transport):
