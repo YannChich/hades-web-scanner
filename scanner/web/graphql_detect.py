@@ -15,12 +15,14 @@ a GraphQL-shaped error), then reports:
 * introspection enabled (schema types returned) → MEDIUM (schema disclosure),
 * query batching with no per-request cap (a small aliased array POST is answered in full) → LOW
   (DoS amplifier / rate-limit bypass),
+* missing query-depth limit (a bounded ~depth-6 nested query is resolved rather than rejected) → LOW
+  (DoS-hardening gap),
 * missing CSRF defence (the endpoint resolves a form-encoded POST or a `?query=` GET) → MEDIUM,
 * field suggestions in errors ("Did you mean") → LOW (field-name leak).
 
-Read-only recon: it sends only benign, minimal queries (`__typename` only — never a deeply-nested or
-mutating one, and the batch probe is a tiny bounded array), so it is safe to run against an authorised
-target and is not gated behind `--exploit`.
+Read-only recon: it sends only benign, minimal queries (`__typename` / a *bounded* ~depth-6 probe —
+never a deeply-nested or mutating one, and the batch probe is a tiny bounded array), so it is safe to
+run against an authorised target and is not gated behind `--exploit`.
 """
 from __future__ import annotations
 
@@ -53,6 +55,25 @@ _SUGGEST_Q = "{__typenamee}"
 # multiplier (one HTTP request → N resolver runs). Deliberately tiny and benign (never nested/mutating).
 _BATCH_N = 5
 _BATCH_BODY = [{"query": f"{{b{i}:__typename}}"} for i in range(_BATCH_N)]
+
+# Depth-limit probe: a single, bounded, non-mutating query nested via the introspection type system's
+# `ofType` field (present on every GraphQL schema). A server that enforces a query-depth/complexity
+# limit rejects this with a depth/complexity error; one with no such limit happily parses and resolves
+# it. The nesting is deliberately shallow (~6) and `ofType` resolves cheaply (null on non-wrapping
+# types), so the probe is benign — it measures *whether depth is bounded*, it does not stress the
+# server. Because it rides the introspection meta-fields, it best detects a missing limit where
+# `__type` is reachable; when introspection is disabled the probe is rejected and nothing is flagged.
+_DEPTH = 6
+
+
+def _depth_query() -> str:
+    inner = "name"
+    for _ in range(_DEPTH):
+        inner = f"ofType{{{inner}}}"
+    return f'query{{__type(name:"Query"){{{inner}}}}}'
+
+
+_DEPTH_Q = _depth_query()
 
 # GraphQL-shaped error fragments (proves a GraphQL engine even when the query is rejected).
 _GQL_ERROR_HINTS = (
@@ -124,6 +145,25 @@ def _batch_answered(engine: ScanEngine, url: str) -> int | None:
         return None
     answered = sum(1 for item in body if _has_data(item if isinstance(item, dict) else None))
     return answered if answered >= 2 else None
+
+
+def _depth_limit_missing(engine: ScanEngine, url: str) -> bool | None:
+    """Return True when a bounded nested query is answered (no depth limit), else False/None.
+
+    True  → the server parsed & resolved the ~depth-6 query with no error → no depth/complexity limit.
+    False → it was rejected (a depth limiter, or introspection being disabled) → not an indicator.
+    None  → inconclusive (non-JSON / transport error) → nothing flagged.
+    """
+    resp = _post_query(engine, url, _DEPTH_Q)
+    data = _as_json(resp)
+    if not isinstance(data, dict):
+        return None
+    if data.get("errors"):                       # explicitly rejected → a limit (or introspection off)
+        return False
+    inner = data.get("data")
+    if isinstance(inner, dict) and "__type" in inner:
+        return True
+    return None
 
 
 def _csrf_vectors(engine: ScanEngine, url: str) -> list[str]:
@@ -238,6 +278,26 @@ def _probe_endpoint(engine: ScanEngine, url: str) -> list[Finding]:
             raw={"endpoint": url, "batch_answered": answered, "batch_sent": _BATCH_N,
                  "confidence": "high", "verified": True,
                  "verification": "server returned a JSON array resolving multiple batched operations"},
+        ))
+
+    # Missing query-depth limit → a DoS-hardening gap (deeply nested queries are not bounded).
+    if _depth_limit_missing(engine, url) is True:
+        findings.append(Finding(
+            module=MODULE,
+            title=f"GraphQL Missing Query-Depth Limit: {urlparse(url).path or '/'}",
+            description=(f"The endpoint {url} answered a bounded, deliberately nested query (depth ≈ "
+                         f"{_DEPTH}, benign introspection-type `ofType` chain) without rejecting it. A "
+                         "server with no query-depth or complexity limit lets an attacker send a single "
+                         "deeply-nested query that forces the resolver into expensive, potentially "
+                         "exponential work — a denial-of-service vector. Hades sent one shallow, "
+                         "non-mutating probe and never nested deeply enough to stress the server."),
+            severity=Severity.LOW,
+            recommendation=("Enforce a maximum query depth and a cost/complexity budget (e.g. "
+                            "graphql-depth-limit, Apollo's complexity plugins, or a validation rule) so "
+                            "overly nested or expensive queries are rejected before execution."),
+            cwe="CWE-770",
+            raw={"endpoint": url, "probe_depth": _DEPTH, "confidence": "high",
+                 "verification": "a bounded depth-6 nested query was resolved rather than rejected"},
         ))
 
     # Missing CSRF defence: the endpoint accepts CSRF-able 'simple requests' (form-POST / GET query).
