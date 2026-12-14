@@ -275,10 +275,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 > (verified absent on 2026-12-13), keeping the three-track rotation and the detection-first / `--exploit`-
 > gated discipline. Several build directly on today's work.
 
-- [ ] **Track-1 — HTTP/3 / QUIC advertisement posture** (extend `http2_check` or a sibling): parse the
+- [x] **Track-1 — HTTP/3 / QUIC advertisement posture** (extend `http2_check` or a sibling): parse the
   `Alt-Svc` response header for an advertised `h3`/`h3-29` service and report HTTP/3 availability as
   INFO. Purely passive (reads a header already fetched), no QUIC handshake. Rounds out the
-  protocol-version picture next to today's HTTP/2 ALPN check.
+  protocol-version picture next to today's HTTP/2 ALPN check. *(Shipped 2026-12-14: `http2_check` now
+  parses the probe response's `Alt-Svc` header for any `h3`/`h3-29`/`h3-*` token and emits a second INFO
+  finding "HTTP/3 Advertised (Alt-Svc h3)" when present; TCP `h2=` entries and `clear` are ignored and
+  the id list is de-duplicated/order-preserving. When the optional `h2` extra is absent the module does
+  one plain `engine.request` GET so the HTTP/3 read still works; no QUIC/UDP handshake is ever attempted.
+  +5 tests, suite 1125 → 1130.)*
 - [ ] **Track-2 — HTTP/2-downgrade request-smuggling *indicator*** (`--exploit`, builds on today's
   `smuggling_scaffold`): when an HTTP/2 front-end is detected, send ONE benign, bounded probe that
   reveals whether the front-end forwards an ambiguous `Content-Length`/`Transfer-Encoding` to an
@@ -422,6 +427,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-14 — **Track-1: `http2_check` — HTTP/3 posture via `Alt-Svc`.** Extended the protocol-version
+  module to read the `Alt-Svc` response header and report advertised HTTP/3 (`h3`/`h3-29`/`h3-*`) as an
+  INFO finding, passively and with no QUIC handshake; falls back to one plain GET when the `h2` extra is
+  absent so the HTTP/3 read still runs. +5 tests (1125 → 1130).
 
 - 2026-12-13 — **Track-1: `http2_check` — passive HTTP/2 posture.** New read-only module reporting
   whether the target negotiates HTTP/2 (ALPN h2) or is HTTP/1.1-only, with a `smuggling_scaffold`
