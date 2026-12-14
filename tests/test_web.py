@@ -608,6 +608,55 @@ class TestGraphqlDetect:
         findings = run(self._eng(base_url, _T()))
         assert not any("Query Batching" in f.title for f in findings)
 
+    def test_missing_depth_limit_flagged(self, base_url):
+        """A server that resolves the bounded nested probe → missing depth limit (LOW, CWE-770)."""
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
+                q = TestGraphqlDetect._query_of(req)
+                if "ofType" in q:                       # the depth probe → resolved, not rejected
+                    return httpx.Response(200, json={"data": {"__type": {"ofType": None}}})
+                if "__schema" in q:                     # keep introspection out of the picture
+                    return httpx.Response(200, json={"errors": [{"message": "disabled"}]})
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        depth = [f for f in findings if "Missing Query-Depth Limit" in f.title]
+        assert depth and depth[0].severity == Severity.LOW and depth[0].cwe == "CWE-770"
+        assert depth[0].raw["probe_depth"] == 6
+
+    def test_depth_limit_present_not_flagged(self, base_url):
+        """A server that rejects the nested probe with a depth/complexity error is not flagged."""
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
+                q = TestGraphqlDetect._query_of(req)
+                if "ofType" in q:
+                    return httpx.Response(
+                        200, json={"errors": [{"message": "Query depth 7 exceeds maximum depth 5"}]})
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        assert not any("Missing Query-Depth Limit" in f.title for f in findings)
+
+    def test_depth_probe_is_bounded_and_nonmutating(self):
+        """The depth probe is a shallow, read-only introspection chain — never deep or mutating."""
+        from scanner.web import graphql_detect as g
+
+        assert g._DEPTH_Q.count("ofType") == g._DEPTH == 6
+        assert "mutation" not in g._DEPTH_Q and "__type(" in g._DEPTH_Q
+        assert g._depth_limit_missing.__doc__  # documented three-state return
+
     def test_csrf_missing_defence_flagged(self, base_url):
         """Endpoint resolving a form-POST and a GET query → missing CSRF defence (MEDIUM, CWE-352)."""
         from scanner.web.graphql_detect import run
