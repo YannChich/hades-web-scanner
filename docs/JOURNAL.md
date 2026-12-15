@@ -4,6 +4,67 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-15 — on muscle GraphQL, les en-têtes d'isolement et surtout le module CORS
+
+Aujourd'hui j'ai avancé sur les quatre tâches « prêtes » de la feuille de route, puis j'ai enchaîné sur
+deux améliorations supplémentaires du module CORS pour bien remplir la session. Tout reste « détection
+d'abord » : par défaut Hades regarde et signale, il n'attaque pas. Rien n'a été lancé contre une vraie
+cible : je développe l'outil et je le teste avec des réponses de serveur simulées.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **GraphQL : Hades repère une 2ᵉ façon de surcharger un serveur (les « alias »).** Il savait déjà
+  signaler les requêtes trop profondes ; maintenant il envoie une petite requête qui répète 10 fois la
+  même question inoffensive sous des noms différents (des « alias »). Si le serveur répond aux 10 sans
+  broncher, c'est qu'il n'a pas de garde-fou : un attaquant pourrait répéter une question coûteuse des
+  centaines de fois en une seule requête. Mesure inoffensive et plafonnée (10 max).
+- **En-têtes de sécurité : Hades signale mieux les réglages « d'isolement » du navigateur.** Deux
+  réglages (COOP et COEP) servent à empêcher qu'un autre site espionne le vôtre. Hades prévient
+  désormais quand ils sont mis à `unsafe-none` (= protection explicitement désactivée), et quand le
+  réglage COEP est carrément absent — en note d'information, car l'activer a un coût de compatibilité.
+- **CORS : Hades confirme une faille avant de l'affirmer (moins de fausses alertes).** Quand un serveur
+  « renvoie en écho » l'adresse d'un site attaquant (ce qui peut permettre de voler des données), Hades
+  refait maintenant un 2ᵉ test avec une adresse d'attaquant *différente*. Il ne marque la faille comme
+  « confirmée » que si l'écho se reproduit — ce qui distingue une vraie faille d'un hasard.
+- **CORS : Hades détecte un écho d'adresse « mettable en cache ».** Si le serveur renvoie l'adresse en
+  écho mais oublie une petite étiquette (`Vary: Origin`), une mémoire tampon partagée peut servir la
+  réponse d'un visiteur à un autre — Hades le signale (niveau faible).
+- **CORS : Hades inspecte aussi la « demande d'autorisation préalable » (preflight).** Avant, il ne
+  testait que de simples lectures. Il envoie désormais une vraie demande préalable et prévient si le
+  serveur autorise trop largement les actions qui modifient des données (comme supprimer) ou n'importe
+  quel en-tête.
+- **DNS : Hades range mieux ses deux constats CAA et DNSSEC.** Le contenu ne change pas, mais chacun
+  porte maintenant la bonne « étiquette de classification » (le bon code CWE) au lieu de partager celle
+  des failles d'e-mail — ça aide à trier et prioriser les résultats.
+
+**Les mots nouveaux**
+
+- **CORS** : les règles qui disent quels *autres* sites ont le droit de lire les réponses d'un site. Mal
+  réglées, elles laissent un site malveillant lire vos données connectées.
+- **Preflight (demande préalable)** : avant certaines requêtes sensibles, le navigateur demande d'abord
+  au serveur « ai-je le droit de faire ça ? ». Si le serveur répond « oui, tout est permis », c'est trop
+  large.
+- **Alias (GraphQL)** : donner plusieurs noms à la même question dans une seule requête, ce qui permet
+  de la faire exécuter plusieurs fois d'un coup.
+- **COOP / COEP** : deux réglages qui « isolent » votre page des autres onglets/sites pour bloquer
+  certaines fuites d'information.
+- **CWE** : un catalogue standard qui donne un numéro à chaque type de faille, pour les classer et les
+  comparer entre outils.
+
+**Pourquoi ça compte**
+
+Le gros du travail d'aujourd'hui rend le module CORS nettement plus sérieux : il couvre maintenant trois
+angles (écho confirmé, cache, preflight) au lieu d'un seul, et surtout il *confirme* avant d'alarmer, ce
+qui réduit les fausses alertes — exactement ce qui fait la différence entre un rapport bruyant et un
+rapport fiable. Le reste (GraphQL, en-têtes, DNS) améliore la précision et le classement des résultats.
+
+**La suite**
+
+La seule tâche encore en attente est l'indicateur de « request smuggling » sur HTTP/2, toujours
+volontairement réservé à une session dédiée (c'est le point le plus sensible). J'ai ajouté trois
+nouvelles idées de détection à la feuille de route (validation du fichier `security.txt`, pages
+authentifiées mises en cache par erreur, introspection GraphQL via GET) pour les prochaines sessions.
+
 ## 2026-12-14 — on complète la vue des protocoles et on prouve deux failles pour de vrai
 
 Aujourd'hui j'ai avancé sur quatre tâches de la feuille de route, une dans chacun des grands axes du
