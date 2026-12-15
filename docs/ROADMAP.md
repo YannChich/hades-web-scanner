@@ -331,11 +331,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 > the next high-value, in-scope, detection-first gaps (verified absent on 2026-12-14), keeping the
 > three-track rotation and the detection-first / `--exploit`-gated discipline.
 
-- [ ] **Track-3 — `graphql_detect` alias-amplification depth tuning.** Complement today's depth-limit
+- [x] **Track-3 — `graphql_detect` alias-amplification depth tuning.** Complement today's depth-limit
   indicator with a bounded *field-aliasing* amplification check: send one small query repeating a single
   benign scalar (e.g. `__typename`) under ~10 aliases and flag the absence of an alias/complexity cap
   (LOW) when all are resolved — the other half of the GraphQL DoS surface. Bounded (≤10 aliases), benign,
   never nested or mutating; mirrors the batching/depth low-FP stance (flag only on a fully-resolved reply).
+  *(Shipped 2026-12-15: sends ONE flat query repeating `__typename` under 10 distinct aliases and flags a
+  missing alias/complexity cap (LOW, CWE-770) only when the reply resolves **all** 10 aliases — the
+  three-state helper treats a rejection, a non-JSON reply or a partially-resolved reply as "nothing". It
+  sidesteps the depth limit (never nested) and batching cap (one operation). +3 tests, suite 1140 → 1143.)*
 - [ ] **Track-1 — `security_headers` Permissions-Policy / COOP / COEP / CORP coverage.** Extend the
   response-header posture module to report a missing or overly-permissive `Permissions-Policy` and the
   cross-origin isolation trio (`Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`,
@@ -474,6 +478,9 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-15 — **Track-3: `graphql_detect` — alias-amplification cap indicator.** Flags a missing
+  alias/complexity cap (LOW, CWE-770) when a single flat query repeating `__typename` under 10 aliases is
+  fully resolved — the field-aliasing half of the GraphQL DoS surface. Benign, bounded, low-FP. +3 tests.
 - 2026-12-14 — **Track-2: `host_header` — gated web-cache-poisoning confirmation.** Under `--exploit`,
   a body reflection via an unkeyed forwarded header is confirmed by caching a benign `.invalid` marker on
   a `?hades_cb=` cache-buster URL and seeing it served back on a header-less re-request → upgraded to HIGH
