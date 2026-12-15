@@ -14,6 +14,10 @@ flag only when the misconfiguration reproduces.
 A reflected ACAO served without ``Vary: Origin`` is additionally flagged (LOW): such a response can be
 cached by a shared/CDN cache keyed on the URL alone and replayed to a different origin, making the
 reflected-origin policy exploitable through the cache.
+
+A single cross-origin preflight (OPTIONS) is also sent: an over-permissive ``Access-Control-Allow-Methods``
+(wildcard or state-changing PUT/DELETE/PATCH) or wildcard ``Access-Control-Allow-Headers`` is flagged
+LOW, or MEDIUM when the preflight reflects the attacker origin with credentials.
 """
 from __future__ import annotations
 
@@ -57,6 +61,77 @@ def _acao(resp: httpx.Response) -> str:
 
 def _acac(resp: httpx.Response) -> bool:
     return resp.headers.get("access-control-allow-credentials", "").strip().lower() == "true"
+
+
+_DANGEROUS_METHODS = {"PUT", "DELETE", "PATCH"}
+
+
+def _preflight(engine: ScanEngine) -> httpx.Response | None:
+    """One bounded CORS preflight (OPTIONS) with an attacker origin requesting a state-changing method."""
+    try:
+        return engine.request("OPTIONS", engine.url, headers={
+            "Origin": _EVIL_ORIGIN,
+            "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "x-requested-with",
+        })
+    except httpx.HTTPError as exc:
+        logger.debug(f"cors_check: preflight OPTIONS failed: {exc}")
+        return None
+
+
+def _check_preflight(engine: ScanEngine) -> Finding | None:
+    """Flag an over-permissive CORS preflight: wildcard/state-changing Allow-Methods or wildcard
+    Allow-Headers returned for a cross-origin OPTIONS. Detection-only, a single OPTIONS request."""
+    resp = _preflight(engine)
+    if resp is None:
+        return None
+    acao = _acao(resp)
+    if not acao:                      # the preflight was not answered with CORS → nothing to flag
+        return None
+
+    methods_raw = resp.headers.get("access-control-allow-methods", "")
+    headers_raw = resp.headers.get("access-control-allow-headers", "")
+    creds = _acac(resp)
+    reflected = acao in (_EVIL_ORIGIN, "*")
+    methods = {t.strip().upper() for t in methods_raw.split(",") if t.strip()}
+
+    issues: list[str] = []
+    if methods_raw.strip() == "*" or "*" in methods:
+        issues.append("Access-Control-Allow-Methods: * (every method)")
+    else:
+        dangerous = sorted(_DANGEROUS_METHODS & methods)
+        if dangerous:
+            issues.append("state-changing methods allowed cross-origin: " + ", ".join(dangerous))
+    if headers_raw.strip() == "*":
+        issues.append("Access-Control-Allow-Headers: * (any request header)")
+    if not issues:
+        return None
+
+    # Over-permissive methods/headers are a hygiene gap (LOW); they become directly meaningful when the
+    # preflight also reflects the attacker origin WITH credentials — a credentialed cross-origin
+    # state-changing request would then be permitted — so nudge to MEDIUM there.
+    severity = Severity.MEDIUM if (creds and reflected) else Severity.LOW
+    return Finding(
+        module=MODULE,
+        title="CORS: Over-Permissive Preflight Response",
+        description=(
+            f"A cross-origin preflight (OPTIONS) from '{_EVIL_ORIGIN}' was answered with "
+            f"Access-Control-Allow-Origin '{acao}' and an over-permissive policy: {'; '.join(issues)}. "
+            + ("Combined with Allow-Credentials: true and a reflected origin, an attacker page could make "
+               "credentialed cross-origin state-changing requests. " if (creds and reflected) else "")
+            + "An over-broad preflight widens what a cross-origin caller may do beyond simple requests."
+        ),
+        severity=severity,
+        recommendation=(
+            "Return only the methods and headers the endpoint actually needs in the preflight response "
+            "(never '*' alongside credentials), and restrict Access-Control-Allow-Origin to an allowlist."
+        ),
+        raw={"acao": acao, "acac": creds, "allow_methods": methods_raw, "allow_headers": headers_raw,
+             "issues": issues, "confidence": "high",
+             "evidence": ev.from_response(
+                 resp, indicator=f"OPTIONS preflight → ACAO: {acao}, "
+                 f"Allow-Methods: '{methods_raw or '(none)'}', Allow-Headers: '{headers_raw or '(none)'}'")},
+    )
 
 
 def _vary_has_origin(resp: httpx.Response) -> bool:
@@ -302,6 +377,11 @@ def run(engine: ScanEngine) -> list[Finding]:
                          resp, indicator=f"reflected Origin {origin} with Vary: "
                          f"'{resp.headers.get('vary', '(absent)')}'")},
             ))
+
+    # Preflight (OPTIONS) over-permissiveness — a surface the GET probes above do not cover.
+    preflight = _check_preflight(engine)
+    if preflight is not None:
+        _add(preflight)
 
     if not findings:
         findings.append(Finding(
