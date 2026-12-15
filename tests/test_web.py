@@ -1091,6 +1091,34 @@ class TestCorsCheck:
         refl = [x for x in cors.run(eng) if "No Credentials" in x.title]
         assert refl and refl[0].severity == Severity.HIGH and refl[0].raw["verified"] is True
 
+    def test_reflected_without_vary_origin_flagged_low(self, base_url):
+        """A reflected ACAO with no 'Vary: Origin' header → cacheable-CORS LOW finding."""
+        out = self._run(base_url, "reflect", False)   # mock sets no Vary header
+        vary = [x for x in out if "Vary: Origin" in x.title]
+        assert vary and vary[0].severity == Severity.LOW
+
+    def test_reflected_with_vary_origin_not_flagged(self, base_url):
+        """When the server DOES send 'Vary: Origin', the cacheable-CORS finding is suppressed."""
+        import scanner.web.cors_check as cors
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                origin = request.headers.get("Origin", "")
+                return httpx.Response(200, text="<html></html>", headers={
+                    "access-control-allow-origin": origin, "vary": "Accept-Encoding, Origin"})
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        assert not any("Vary: Origin" in x.title for x in cors.run(eng))
+
+    def test_vary_has_origin_parsing(self):
+        """_vary_has_origin is case-insensitive and tolerant of a comma-separated list."""
+        import scanner.web.cors_check as cors
+
+        assert cors._vary_has_origin(httpx.Response(200, headers={"vary": "accept-encoding, ORIGIN"}))
+        assert not cors._vary_has_origin(httpx.Response(200, headers={"vary": "Accept-Encoding"}))
+        assert not cors._vary_has_origin(httpx.Response(200, headers={}))
+
     def test_prefix_match_allowlist_bypass_detected(self, base_url):
         """A naive `origin.startswith('https://'+host)` allowlist is bypassed by host.evil.example."""
         from urllib.parse import urlparse
