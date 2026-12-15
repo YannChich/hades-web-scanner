@@ -10,6 +10,10 @@ origins (the exploitable shape), which both marks the finding ``verified`` and, 
 that returns ``Allow-Credentials: true`` on reproduction, escalates the no-credentials reflection from
 MEDIUM to HIGH. This keeps the credentialed-reflection finding low false-positive — two requests, and a
 flag only when the misconfiguration reproduces.
+
+A reflected ACAO served without ``Vary: Origin`` is additionally flagged (LOW): such a response can be
+cached by a shared/CDN cache keyed on the URL alone and replayed to a different origin, making the
+reflected-origin policy exploitable through the cache.
 """
 from __future__ import annotations
 
@@ -53,6 +57,12 @@ def _acao(resp: httpx.Response) -> str:
 
 def _acac(resp: httpx.Response) -> bool:
     return resp.headers.get("access-control-allow-credentials", "").strip().lower() == "true"
+
+
+def _vary_has_origin(resp: httpx.Response) -> bool:
+    """True when the response's Vary header lists 'Origin' (case-insensitive, comma-separated)."""
+    vary = resp.headers.get("vary", "")
+    return any(tok.strip().lower() == "origin" for tok in vary.split(","))
 
 
 def _subdomain_bypass_origin(target_url: str) -> str:
@@ -263,6 +273,34 @@ def run(engine: ScanEngine) -> list[Finding]:
                      "evidence": ev.from_response(
                          resp, indicator=f"sent Origin: {origin} → ACAO: {acao or '(none)'}, "
                          f"ACAC: {str(credentials).lower()}")},
+            ))
+
+        # Cacheable CORS: a *dynamically reflected* ACAO served without 'Vary: Origin' can be stored by
+        # a shared/CDN cache keyed on the URL alone and then replayed to a DIFFERENT origin — turning a
+        # per-origin ACL into a cross-origin leak, and amplifying any reflected-origin misconfig above.
+        # Reads a header already fetched (no extra request) and fires only when the origin was reflected.
+        if acao == origin and origin != "null" and not _vary_has_origin(resp):
+            _add(Finding(
+                module=MODULE,
+                title="CORS: Reflected Origin Cacheable Without 'Vary: Origin'",
+                description=(
+                    f"The server reflected the Origin '{origin}' into Access-Control-Allow-Origin but "
+                    "did not send 'Vary: Origin'. A shared or CDN cache keyed on the URL alone can store "
+                    "this per-origin response and replay it to another origin, so a victim may receive an "
+                    "ACAO minted for the attacker's origin (or vice-versa). This makes a reflected-origin "
+                    "CORS policy exploitable even where the application itself checks the Origin."
+                ),
+                severity=Severity.LOW,
+                recommendation=(
+                    "Always send 'Vary: Origin' on any response whose Access-Control-Allow-Origin depends "
+                    "on the request Origin, and mark credentialed CORS responses non-cacheable "
+                    "('Cache-Control: no-store' / 'private'). Better still, use an explicit allowlist."
+                ),
+                raw={"acao": acao, "acac": credentials, "probe_origin": origin,
+                     "vary": resp.headers.get("vary", ""), "confidence": "high",
+                     "evidence": ev.from_response(
+                         resp, indicator=f"reflected Origin {origin} with Vary: "
+                         f"'{resp.headers.get('vary', '(absent)')}'")},
             ))
 
     if not findings:
