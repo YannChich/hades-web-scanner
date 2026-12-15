@@ -421,20 +421,32 @@ def run(engine: ScanEngine) -> list[Finding]:
     # Permissions-Policy (absence + over-permissive '*' grants on sensitive features)
     findings += _check_permissions_policy(headers.get("permissions-policy", ""))
 
-    # Cross-Origin isolation headers
+    # Cross-Origin isolation trio (COOP / COEP / CORP). These harden a page against cross-origin
+    # leaks (Spectre-class side channels, cross-window references, resource hot-linking). Absence is a
+    # defence-in-depth gap (LOW/INFO, not directly exploitable); an explicit 'unsafe-none' is the browser
+    # default but, set deliberately, documents an opt-out of isolation, so it is flagged the same way.
     findings += _check_simple(
         "Cross-Origin-Opener-Policy", "cross-origin-opener-policy",
         headers.get("cross-origin-opener-policy", ""),
-        Severity.LOW, "Add 'Cross-Origin-Opener-Policy: same-origin' to isolate your browsing context.")
+        Severity.LOW, "Add 'Cross-Origin-Opener-Policy: same-origin' to isolate your browsing context.",
+        weak=(r"^\s*unsafe-none\s*$", Severity.LOW, "set to 'unsafe-none' (isolation disabled)",
+              "Set 'Cross-Origin-Opener-Policy: same-origin' so cross-origin windows cannot keep a "
+              "reference to your page's window object."))
     findings += _check_simple(
         "Cross-Origin-Resource-Policy", "cross-origin-resource-policy",
         headers.get("cross-origin-resource-policy", ""),
         Severity.LOW, "Add 'Cross-Origin-Resource-Policy: same-origin' to limit cross-origin embedding.")
 
-    # COEP is advanced/optional — only informational when absent.
-    if "cross-origin-embedder-policy" in headers:
-        findings.append(_present("Cross-Origin-Embedder-Policy", "cross-origin-embedder-policy",
-                                 headers["cross-origin-embedder-policy"]))
+    # COEP is advanced/optional: a missing or 'unsafe-none' value is an INFO hardening note (enabling it
+    # has real compatibility cost and is not expected on most sites), not a LOW gap.
+    findings += _check_simple(
+        "Cross-Origin-Embedder-Policy", "cross-origin-embedder-policy",
+        headers.get("cross-origin-embedder-policy", ""),
+        Severity.INFO,
+        "Optionally add 'Cross-Origin-Embedder-Policy: require-corp' to enable full cross-origin "
+        "isolation (required for SharedArrayBuffer and precise timers).",
+        weak=(r"^\s*unsafe-none\s*$", Severity.INFO, "set to 'unsafe-none' (isolation disabled)",
+              "Set 'Cross-Origin-Embedder-Policy: require-corp' if you need cross-origin isolation."))
 
     # Information disclosure
     findings += _check_disclosure(headers)
