@@ -371,6 +371,35 @@ natively for Hades' Python CLI architecture — no code is copied.
   present (INFO) and gap (LOW) variants. Severities kept LOW: both are genuinely defence-in-depth
   hygiene gaps, so the signal win is the distinct CWE, not inflated severity. +2 tests, 1150 → 1152.)*
 
+> **Fresh backlog (added 2026-12-15, force-de-proposition).** The 2026-12-14 batch is fully shipped
+> (only the HTTP/2-downgrade smuggling indicator remains, deliberately held — see its note above). Two
+> in-scope `cors_check` follow-ups were implemented the same session and are recorded as shipped below;
+> the remaining `[ ]` items are the next high-value, detection-first gaps (verified absent on
+> 2026-12-15), keeping the three-track rotation and the detection-first / `--exploit`-gated discipline.
+
+- [x] **Track-3 — `cors_check` cacheable-CORS (`Vary: Origin`) check.** Flag a dynamically-reflected
+  `Access-Control-Allow-Origin` served without `Vary: Origin` (LOW): such a response can be stored by a
+  shared/CDN cache keyed on the URL alone and replayed to a different origin, making the reflected-origin
+  policy exploitable through the cache. Reads a header already fetched, no extra request. *(Shipped
+  2026-12-15: `_vary_has_origin` (case-insensitive, comma-list tolerant) gates a LOW finding fired only
+  when the origin was actually reflected. +3 tests.)*
+- [x] **Track-3 — `cors_check` over-permissive preflight (OPTIONS).** Send one cross-origin preflight
+  (`Access-Control-Request-Method: DELETE`) and flag a wildcard/state-changing `Access-Control-Allow-Methods`
+  or wildcard `Access-Control-Allow-Headers` (LOW; MEDIUM when the preflight reflects the attacker origin
+  with credentials) — a surface the GET probes never covered. *(Shipped 2026-12-15: one bounded OPTIONS,
+  low-FP (flags only when the preflight is answered with CORS), detection-only. +3 tests, suite → 1158.)*
+- [ ] **Track-1 — `security_txt` field/expiry validation.** The module locates `/.well-known/security.txt`;
+  extend it to parse the file and flag RFC 9116 hygiene gaps — a missing or past `Expires` field, no
+  `Contact`, or a non-HTTPS `Canonical`/`Contact` URL — as INFO/LOW. Purely passive (parses the already-
+  fetched file), low-FP (only flag clearly-absent or expired fields).
+- [ ] **Track-1 — `cache_audit` cross-check: cacheable authenticated response.** Where a response both
+  sets a session cookie (per `cookie_analysis`) and carries a cacheable `Cache-Control` (e.g. `public`,
+  or no `no-store`/`private`), flag the WSTG-ATHN-06 gap (LOW) — a shared cache could store a per-user
+  page. Detection-only, reads headers already fetched; flag only when both conditions clearly hold.
+- [ ] **Track-3 — `graphql_detect` GET-based introspection reachability** (accuracy): today's checks POST
+  JSON; also try a single bounded `?query={__schema...}` GET and, if introspection is answered over GET,
+  note it (introspection reachable as a CORS simple request / cacheable). Benign, bounded, one request.
+
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
 - [x] **XXE detection** (`scanner/vulns/xxe_detect.py`): probe XML-accepting endpoints for external-
@@ -494,6 +523,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-15 — **Track-3: `cors_check` — over-permissive preflight (OPTIONS) detection.** One bounded
+  cross-origin preflight flags a wildcard/state-changing `Allow-Methods` or wildcard `Allow-Headers`
+  (LOW, or MEDIUM when reflected with credentials) — a surface the GET probes never covered. +3 tests.
+- 2026-12-15 — **Track-3: `cors_check` — cacheable-CORS (`Vary: Origin`) check.** Flags a reflected
+  ACAO served without `Vary: Origin` (LOW) — replayable via a shared/CDN cache to another origin. +3 tests.
 - 2026-12-15 — **Track-1: `dns_check` — CAA/DNSSEC distinct taxonomy.** CAA now carries CWE-295
   (certificate-issuance trust) and DNSSEC CWE-345 + ATT&CK T1557 (DNS-answer authenticity / AiTM),
   instead of both inheriting the module's email-spoofing CWE-290. +2 tests.
