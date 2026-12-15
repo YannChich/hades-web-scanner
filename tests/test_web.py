@@ -698,8 +698,8 @@ class TestGraphqlDetect:
 
     def test_missing_alias_cap_flagged(self, base_url):
         """A server resolving all aliases of a repeated scalar → missing alias/complexity cap (LOW)."""
-        from scanner.web.graphql_detect import run
         from scanner.web import graphql_detect as g
+        from scanner.web.graphql_detect import run
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
