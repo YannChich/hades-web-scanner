@@ -10,7 +10,9 @@
   never running Hades against live external targets.
 - Keep the project's DA: a cohesive dark Kali / red-team aesthetic, detection-only by default,
   offensive actions gated behind `--exploit`.
-- Quality gate before every push: `python tools/check_imports.py` and `pytest` must pass.
+- Quality gate before every push: `python tools/check_imports.py`, `pytest` **and** `ruff check .`
+  must pass. `ruff check` is BLOCKING in CI (the `lint + types` job), so a green `pytest` alone is not
+  enough — run `ruff check .` locally before every push (auto-fix trivial issues with `ruff check --fix .`).
   Never leave `main` broken. No filler/empty commits.
 - Atomic commits: one coherent change = one commit. Add/extend tests for new behaviour.
 - When a backlog item is done, check it off here and append a one-line entry under **Done**.
