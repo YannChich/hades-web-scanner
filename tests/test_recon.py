@@ -538,6 +538,14 @@ class TestDnsCheck:
         f = dns_check._check_caa("example.com")
         assert f.severity == Severity.LOW and f.raw["caa"] is None
 
+    def test_caa_carries_certificate_cwe_not_spoofing_default(self, monkeypatch):
+        """CAA is certificate-issuance trust (CWE-295), not the module's email-spoofing default."""
+        from scanner.recon import dns_check
+
+        self._patch_resolve(monkeypatch, {"CAA": None})
+        f = dns_check._check_caa("example.com")
+        assert f.cwe == "CWE-295" and f.cwe != "CWE-290"
+
     def test_dnssec_signed_is_info(self, monkeypatch):
         from scanner.recon import dns_check
 
@@ -551,6 +559,14 @@ class TestDnsCheck:
         self._patch_resolve(monkeypatch, {"DNSKEY": None})
         f = dns_check._check_dnssec("example.com")
         assert f.severity == Severity.LOW and f.raw["dnssec"] is False
+
+    def test_dnssec_carries_authenticity_cwe_and_aitm_technique(self, monkeypatch):
+        """DNSSEC gap is DNS-answer authenticity (CWE-345 + ATT&CK T1557), its own taxonomy."""
+        from scanner.recon import dns_check
+
+        self._patch_resolve(monkeypatch, {"DNSKEY": None})
+        f = dns_check._check_dnssec("example.com")
+        assert f.cwe == "CWE-345" and f.cwe != "CWE-290" and "T1557" in f.mitre
 
     def test_dnssec_nxdomain_tolerated(self, monkeypatch):
         from scanner.recon import dns_check
