@@ -4,8 +4,11 @@ dns_check — queries DNS records relevant to email security and domain hygiene.
 Checks MX, SPF (TXT), DMARC (_dmarc.<domain> TXT), DKIM
 (default._domainkey.<domain> TXT), CAA (certificate-issuance restriction) and DNSSEC
 (zone-signing via DNSKEY). Missing SPF/DMARC is Medium; missing CAA/DNSSEC is a Low hygiene gap.
-Also attempts a zone transfer (AXFR) against each authoritative nameserver — a successful transfer
-dumps the whole zone and is a High-severity information disclosure.
+The posture findings carry distinct taxonomy rather than one shared tag: SPF/DMARC/DKIM are email
+sender-spoofing (the module default CWE-290), CAA is certificate-issuance trust (CWE-295), and DNSSEC
+is DNS-answer authenticity / on-path forgery (CWE-345, ATT&CK T1557). Also attempts a zone transfer
+(AXFR) against each authoritative nameserver — a successful transfer dumps the whole zone and is a
+High-severity information disclosure (CWE-200).
 """
 from __future__ import annotations
 
@@ -219,6 +222,8 @@ def _check_caa(domain: str) -> Finding:
             if ca and ca != ";":
                 issuers.add(ca)
 
+    # CAA concerns certificate-issuance trust (improper/unrestricted issuance), not email spoofing, so
+    # it carries its own CWE-295 rather than the module's default CWE-290 (sender spoofing).
     if records:
         ca_list = ", ".join(sorted(issuers)) if issuers else "issuance disallowed for all CAs"
         return _finding(
@@ -227,6 +232,7 @@ def _check_caa(domain: str) -> Finding:
             "Certificate issuance is restricted to the named authorities.",
             Severity.INFO,
             raw={"caa": records, "issuers": sorted(issuers)},
+            cwe="CWE-295",
         )
     return _finding(
         "CAA Record — Missing",
@@ -237,6 +243,7 @@ def _check_caa(domain: str) -> Finding:
             "Publish a CAA record pinning issuance to your CA(s), e.g. "
             f"{domain}. IN CAA 0 issue \"letsencrypt.org\" (add 'issuewild' and an 'iodef' contact)."),
         raw={"caa": None},
+        cwe="CWE-295",
     )
 
 
@@ -257,6 +264,9 @@ def _check_dnssec(domain: str) -> Finding:
         logger.debug(f"dns_check: DNSKEY lookup failed for {domain}: {exc}")
         keys = []
 
+    # DNSSEC is about the authenticity of DNS answers (forgery/cache-poisoning), an on-path/AiTM
+    # concern — its own CWE-345 (Insufficient Verification of Data Authenticity) + ATT&CK T1557,
+    # distinct from the module's default email-spoofing CWE-290.
     if keys:
         return _finding(
             "DNSSEC — Signed",
@@ -264,6 +274,8 @@ def _check_dnssec(domain: str) -> Finding:
             "resolvers can detect forged or tampered DNS answers.",
             Severity.INFO,
             raw={"dnssec": True, "dnskey_count": len(keys)},
+            cwe="CWE-345",
+            mitre=["T1557"],
         )
     return _finding(
         "DNSSEC — Not Enabled",
@@ -273,6 +285,8 @@ def _check_dnssec(domain: str) -> Finding:
         Severity.LOW,
         recommendation="Enable DNSSEC at your DNS provider and publish a DS record at the registrar.",
         raw={"dnssec": False},
+        cwe="CWE-345",
+        mitre=["T1557"],
     )
 
 
