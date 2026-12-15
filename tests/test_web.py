@@ -657,6 +657,60 @@ class TestGraphqlDetect:
         assert "mutation" not in g._DEPTH_Q and "__type(" in g._DEPTH_Q
         assert g._depth_limit_missing.__doc__  # documented three-state return
 
+    def test_missing_alias_cap_flagged(self, base_url):
+        """A server resolving all aliases of a repeated scalar → missing alias/complexity cap (LOW)."""
+        from scanner.web.graphql_detect import run
+        from scanner.web import graphql_detect as g
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
+                q = TestGraphqlDetect._query_of(req)
+                if "a0:__typename" in q:            # the alias probe → resolve every alias
+                    return httpx.Response(
+                        200, json={"data": {f"a{i}": "Query" for i in range(g._ALIAS_N)}})
+                if "__schema" in q:                 # keep introspection out of the picture
+                    return httpx.Response(200, json={"errors": [{"message": "disabled"}]})
+                if "ofType" in q:                   # keep the depth probe out of the picture
+                    return httpx.Response(200, json={"errors": [{"message": "depth exceeds maximum"}]})
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        alias = [f for f in findings if "Missing Alias/Complexity Limit" in f.title]
+        assert alias and alias[0].severity == Severity.LOW and alias[0].cwe == "CWE-770"
+        assert alias[0].raw["aliases_sent"] == g._ALIAS_N
+
+    def test_alias_cap_present_not_flagged(self, base_url):
+        """A server rejecting the aliased probe (or resolving only some aliases) is not flagged."""
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
+                q = TestGraphqlDetect._query_of(req)
+                if "a0:__typename" in q:
+                    return httpx.Response(
+                        200, json={"errors": [{"message": "Query exceeds maximum complexity"}]})
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        assert not any("Missing Alias/Complexity Limit" in f.title for f in findings)
+
+    def test_alias_probe_is_bounded_and_nonmutating(self):
+        """The alias probe is a flat, read-only, bounded (≤10) chain of __typename aliases."""
+        from scanner.web import graphql_detect as g
+
+        assert g._ALIAS_N <= 10
+        assert g._ALIAS_Q.count("__typename") == g._ALIAS_N
+        assert "mutation" not in g._ALIAS_Q and "{" in g._ALIAS_Q and "ofType" not in g._ALIAS_Q
+        assert g._alias_cap_missing.__doc__  # documented three-state return
+
     def test_csrf_missing_defence_flagged(self, base_url):
         """Endpoint resolving a form-POST and a GET query → missing CSRF defence (MEDIUM, CWE-352)."""
         from scanner.web.graphql_detect import run
