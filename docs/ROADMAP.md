@@ -361,10 +361,15 @@ natively for Hades' Python CLI architecture — no code is copied.
   first probe is still flagged but un-verified), and a no-credentials reflection escalates MEDIUM → HIGH
   only when the distinct second origin reproduces the reflection WITH `Allow-Credentials: true`. +3 tests,
   suite 1147 → 1150.)*
-- [ ] **Track-1 — `dns_check` CAA/DNSSEC per-severity tuning** (the small follow-up deferred on
+- [x] **Track-1 — `dns_check` CAA/DNSSEC per-severity tuning** (the small follow-up deferred on
   2026-12-05): split the single DNS posture finding so a missing `CAA` record and an unsigned zone
   (no DNSSEC) each carry their own severity and CWE rather than sharing one, improving signal for an
-  operator triaging DNS hardening. Pure accuracy win, no new probing.
+  operator triaging DNS hardening. Pure accuracy win, no new probing. *(Shipped 2026-12-15: CAA and
+  DNSSEC were already separate findings but both inherited the module's email-spoofing default CWE-290.
+  Each now carries its own, accurate taxonomy — CAA → CWE-295 (certificate-issuance trust), DNSSEC →
+  CWE-345 Insufficient Verification of Data Authenticity + ATT&CK T1557 (on-path/AiTM) — on both the
+  present (INFO) and gap (LOW) variants. Severities kept LOW: both are genuinely defence-in-depth
+  hygiene gaps, so the signal win is the distinct CWE, not inflated severity. +2 tests, 1150 → 1152.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -489,6 +494,9 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-15 — **Track-1: `dns_check` — CAA/DNSSEC distinct taxonomy.** CAA now carries CWE-295
+  (certificate-issuance trust) and DNSSEC CWE-345 + ATT&CK T1557 (DNS-answer authenticity / AiTM),
+  instead of both inheriting the module's email-spoofing CWE-290. +2 tests.
 - 2026-12-15 — **Track-3: `cors_check` — reflected-origin reproduction confirmation.** A distinct
   second attacker-origin probe reproduces a reflected ACAO: credentialed reflections are marked
   `verified`, and a no-credentials reflection escalates MEDIUM → HIGH only when reproduced with
