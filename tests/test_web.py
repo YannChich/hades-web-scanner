@@ -1048,6 +1048,49 @@ class TestCorsCheck:
     def test_reflected_with_creds_is_critical(self, base_url):
         assert any(x.severity == Severity.CRITICAL for x in self._run(base_url, "reflect", True))
 
+    def test_reflected_with_creds_confirmed_verified(self, base_url):
+        """Blanket reflection + credentials reproduced by a distinct second origin → verified=True."""
+        out = self._run(base_url, "reflect", True)
+        crit = [x for x in out if "Reflected with Allow-Credentials" in x.title]
+        assert crit and crit[0].raw["verified"] is True and crit[0].raw["reproduced"] is True
+        assert "distinct" in crit[0].raw["verification"].lower()
+
+    def test_reflected_with_creds_single_probe_not_verified(self, base_url):
+        """A server reflecting ONLY the first attacker origin is still flagged but not verified."""
+        import scanner.web.cors_check as cors
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                origin = request.headers.get("Origin", "")
+                headers = {"content-type": "text/html"}
+                if origin == cors._EVIL_ORIGIN:          # reflects only this one, not the confirm origin
+                    headers["access-control-allow-origin"] = origin
+                    headers["access-control-allow-credentials"] = "true"
+                return httpx.Response(200, text="<html></html>", headers=headers)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        crit = [x for x in cors.run(eng) if "Reflected with Allow-Credentials" in x.title]
+        assert crit and crit[0].severity == Severity.CRITICAL      # still flagged
+        assert crit[0].raw["verified"] is False and crit[0].raw["reproduced"] is False
+
+    def test_reflected_no_creds_escalates_to_high_on_credentialed_reproduction(self, base_url):
+        """First probe reflects without creds; a distinct origin reproduces WITH creds → HIGH."""
+        import scanner.web.cors_check as cors
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                origin = request.headers.get("Origin", "")
+                headers = {"content-type": "text/html", "access-control-allow-origin": origin}
+                if origin == cors._CONFIRM_ORIGIN:       # credentials only appear on the confirm probe
+                    headers["access-control-allow-credentials"] = "true"
+                return httpx.Response(200, text="<html></html>", headers=headers)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        refl = [x for x in cors.run(eng) if "No Credentials" in x.title]
+        assert refl and refl[0].severity == Severity.HIGH and refl[0].raw["verified"] is True
+
     def test_prefix_match_allowlist_bypass_detected(self, base_url):
         """A naive `origin.startswith('https://'+host)` allowlist is bypassed by host.evil.example."""
         from urllib.parse import urlparse
