@@ -351,11 +351,16 @@ natively for Hades' Python CLI architecture — no code is copied.
   disabled), and COEP, previously silent when absent, now reports a missing value as an INFO hardening
   note (enabling it has real compat cost, so INFO not LOW). CORP left absence-only to stay low-FP, since
   `cross-origin` is a legitimate choice for public assets. +4 tests, suite 1143 → 1147.)*
-- [ ] **Track-3 — `cors_check` reflected-origin + credentials confirmation.** Where `cors_check` sees a
+- [x] **Track-3 — `cors_check` reflected-origin + credentials confirmation.** Where `cors_check` sees a
   reflected `Access-Control-Allow-Origin`, add a bounded second probe with a distinct attacker-style
   `Origin` and flag MEDIUM→HIGH only when the reflection reproduces *and* `Access-Control-Allow-Credentials:
   true` is present (the exploitable shape), separating a true account-data-exposing misconfig from a benign
-  wildcard. Detection-only, two requests, low-FP (requires reproduction).
+  wildcard. Detection-only, two requests, low-FP (requires reproduction). *(Shipped 2026-12-15: a single
+  memoised confirmation probe with a distinct attacker origin reproduces any reflected-origin finding. The
+  credentialed-reflection CRITICAL is now marked `verified`/`reproduced` (a server that reflects only the
+  first probe is still flagged but un-verified), and a no-credentials reflection escalates MEDIUM → HIGH
+  only when the distinct second origin reproduces the reflection WITH `Allow-Credentials: true`. +3 tests,
+  suite 1147 → 1150.)*
 - [ ] **Track-1 — `dns_check` CAA/DNSSEC per-severity tuning** (the small follow-up deferred on
   2026-12-05): split the single DNS posture finding so a missing `CAA` record and an unsigned zone
   (no DNSSEC) each carry their own severity and CWE rather than sharing one, improving signal for an
@@ -484,6 +489,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-15 — **Track-3: `cors_check` — reflected-origin reproduction confirmation.** A distinct
+  second attacker-origin probe reproduces a reflected ACAO: credentialed reflections are marked
+  `verified`, and a no-credentials reflection escalates MEDIUM → HIGH only when reproduced with
+  `Allow-Credentials: true`. Low-FP (two requests, requires reproduction). +3 tests.
 - 2026-12-15 — **Track-1: `headers_check` — COOP/COEP isolation-gap tuning.** COOP and COEP now flag an
   explicit `unsafe-none`, and COEP absence is surfaced as an INFO hardening note. (Permissions-Policy and
   the trio's absence + CWE-693 tag were already present.) +4 tests.
