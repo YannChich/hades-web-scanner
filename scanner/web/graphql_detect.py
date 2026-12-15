@@ -17,6 +17,8 @@ a GraphQL-shaped error), then reports:
   (DoS amplifier / rate-limit bypass),
 * missing query-depth limit (a bounded ~depth-6 nested query is resolved rather than rejected) → LOW
   (DoS-hardening gap),
+* missing alias/complexity cap (a single query repeating `__typename` under ~10 aliases is fully
+  resolved) → LOW (DoS amplifier via field aliasing),
 * missing CSRF defence (the endpoint resolves a form-encoded POST or a `?query=` GET) → MEDIUM,
 * field suggestions in errors ("Did you mean") → LOW (field-name leak).
 
@@ -74,6 +76,15 @@ def _depth_query() -> str:
 
 
 _DEPTH_Q = _depth_query()
+
+# Alias-amplification probe: a single, flat query that repeats one benign scalar (`__typename`) under
+# `_ALIAS_N` distinct aliases. Field aliasing lets a client request the same field many times in one
+# operation; with no alias/complexity cap the server resolves every alias, so one small query becomes N
+# resolver runs — the other half of the GraphQL DoS surface alongside batching (many ops per request)
+# and depth (one deeply-nested op). Deliberately bounded (≤10 aliases), benign (`__typename` only) and
+# never nested or mutating, so it measures *whether aliasing is capped* without stressing the server.
+_ALIAS_N = 10
+_ALIAS_Q = "{" + " ".join(f"a{i}:__typename" for i in range(_ALIAS_N)) + "}"
 
 # GraphQL-shaped error fragments (proves a GraphQL engine even when the query is rejected).
 _GQL_ERROR_HINTS = (
@@ -164,6 +175,28 @@ def _depth_limit_missing(engine: ScanEngine, url: str) -> bool | None:
     if isinstance(inner, dict) and "__type" in inner:
         return True
     return None
+
+
+def _alias_cap_missing(engine: ScanEngine, url: str) -> bool | None:
+    """Return True when the aliased probe is fully resolved (no alias/complexity cap), else False/None.
+
+    True  → the server resolved *all* ``_ALIAS_N`` aliases of ``__typename`` in one reply → no alias or
+            complexity limit (a single small query can fan out to N resolver runs).
+    False → the query was rejected with an error (an alias/complexity limiter) → not an indicator.
+    None  → inconclusive (non-JSON / transport error / only some aliases resolved) → nothing flagged.
+    """
+    resp = _post_query(engine, url, _ALIAS_Q)
+    data = _as_json(resp)
+    if not isinstance(data, dict):
+        return None
+    if data.get("errors"):                       # explicitly rejected → an alias/complexity limit
+        return False
+    inner = data.get("data")
+    if not isinstance(inner, dict):
+        return None
+    # Low-FP: only flag when every alias came back resolved (a fully-resolved reply).
+    resolved = sum(1 for i in range(_ALIAS_N) if inner.get(f"a{i}") not in (None, ""))
+    return True if resolved == _ALIAS_N else None
 
 
 def _csrf_vectors(engine: ScanEngine, url: str) -> list[str]:
@@ -298,6 +331,26 @@ def _probe_endpoint(engine: ScanEngine, url: str) -> list[Finding]:
             cwe="CWE-770",
             raw={"endpoint": url, "probe_depth": _DEPTH, "confidence": "high",
                  "verification": "a bounded depth-6 nested query was resolved rather than rejected"},
+        ))
+
+    # Missing alias/complexity limit → one small query fans out to N resolver runs via field aliasing.
+    if _alias_cap_missing(engine, url) is True:
+        findings.append(Finding(
+            module=MODULE,
+            title=f"GraphQL Missing Alias/Complexity Limit: {urlparse(url).path or '/'}",
+            description=(f"The endpoint {url} resolved a single query that repeated `__typename` under "
+                         f"{_ALIAS_N} distinct field aliases, answering all of them. With no alias or "
+                         "query-complexity cap, a client can repeat an expensive field hundreds of times "
+                         "in one small, syntactically-flat query — a denial-of-service amplifier that "
+                         "sidesteps depth limits (the query is never nested) and per-request batching "
+                         "caps (it is one operation). Hades sent only benign __typename aliases."),
+            severity=Severity.LOW,
+            recommendation=("Enforce a query cost/complexity budget that counts aliased field selections "
+                            "(e.g. graphql-cost-analysis, Apollo's complexity plugins) so a single query "
+                            "repeating a field cannot fan out without bound."),
+            cwe="CWE-770",
+            raw={"endpoint": url, "aliases_sent": _ALIAS_N, "confidence": "high",
+                 "verification": f"a single query with {_ALIAS_N} __typename aliases was fully resolved"},
         ))
 
     # Missing CSRF defence: the endpoint accepts CSRF-able 'simple requests' (form-POST / GET query).
