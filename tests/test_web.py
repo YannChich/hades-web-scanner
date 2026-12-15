@@ -1119,6 +1119,63 @@ class TestCorsCheck:
         assert not cors._vary_has_origin(httpx.Response(200, headers={"vary": "Accept-Encoding"}))
         assert not cors._vary_has_origin(httpx.Response(200, headers={}))
 
+    def test_preflight_wildcard_methods_flagged(self, base_url):
+        """A preflight returning Allow-Methods: * for a cross-origin OPTIONS → over-permissive finding."""
+        import scanner.web.cors_check as cors
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                origin = request.headers.get("Origin", "")
+                headers = {"content-type": "text/html"}
+                if request.method == "OPTIONS":
+                    headers.update({"access-control-allow-origin": origin,
+                                    "access-control-allow-methods": "*",
+                                    "access-control-allow-headers": "*",
+                                    "access-control-allow-credentials": "true"})
+                return httpx.Response(204 if request.method == "OPTIONS" else 200,
+                                     text="", headers=headers)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        pf = [x for x in cors.run(eng) if "Over-Permissive Preflight" in x.title]
+        assert pf and pf[0].severity == Severity.MEDIUM          # reflected + credentials → MEDIUM
+        assert any("every method" in i for i in pf[0].raw["issues"])
+
+    def test_preflight_state_changing_method_flagged_low(self, base_url):
+        """A preflight allowing DELETE (no credentials) is a LOW hygiene finding."""
+        import scanner.web.cors_check as cors
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                headers = {"content-type": "text/html"}
+                if request.method == "OPTIONS":
+                    headers.update({"access-control-allow-origin": "*",
+                                    "access-control-allow-methods": "GET, POST, DELETE"})
+                return httpx.Response(204 if request.method == "OPTIONS" else 200, text="", headers=headers)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        pf = [x for x in cors.run(eng) if "Over-Permissive Preflight" in x.title]
+        assert pf and pf[0].severity == Severity.LOW
+        assert any("DELETE" in i for i in pf[0].raw["issues"])
+
+    def test_preflight_tight_policy_not_flagged(self, base_url):
+        """A preflight allowing only GET/POST with no wildcard headers is not flagged."""
+        import scanner.web.cors_check as cors
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                headers = {"content-type": "text/html"}
+                if request.method == "OPTIONS":
+                    headers.update({"access-control-allow-origin": "https://app.test",
+                                    "access-control-allow-methods": "GET, POST",
+                                    "access-control-allow-headers": "content-type"})
+                return httpx.Response(204 if request.method == "OPTIONS" else 200, text="", headers=headers)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        assert not any("Over-Permissive Preflight" in x.title for x in cors.run(eng))
+
     def test_prefix_match_allowlist_bypass_detected(self, base_url):
         """A naive `origin.startswith('https://'+host)` allowlist is bypassed by host.evil.example."""
         from urllib.parse import urlparse
