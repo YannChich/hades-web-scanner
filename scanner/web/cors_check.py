@@ -3,6 +3,13 @@ cors_check — detects CORS misconfigurations that allow cross-origin credential
 
 Sends probes with crafted Origin headers and inspects Access-Control-Allow-Origin
 and Access-Control-Allow-Credentials to identify reflected-origin and wildcard issues.
+
+When a reflected origin is seen, a single bounded confirmation probe with a *distinct* attacker-style
+origin reproduces the reflection: a server that echoes that distinct origin too is reflecting arbitrary
+origins (the exploitable shape), which both marks the finding ``verified`` and, for a reflected origin
+that returns ``Allow-Credentials: true`` on reproduction, escalates the no-credentials reflection from
+MEDIUM to HIGH. This keeps the credentialed-reflection finding low false-positive — two requests, and a
+flag only when the misconfiguration reproduces.
 """
 from __future__ import annotations
 
@@ -17,6 +24,12 @@ from scanner.engine import Finding, ScanEngine, Severity
 MODULE = "cors_check"
 
 _EVIL_ORIGIN = "https://evil.example.com"
+
+# A second, deliberately distinct attacker-style origin used only to *confirm* a reflected-origin
+# finding. A server that echoes this one too is reflecting arbitrary origins (the exploitable shape);
+# one that reflects the first probe but not this distinct one may just be matching a real allowlist
+# entry that coincidentally equalled our probe — so reproduction separates a true misconfig from noise.
+_CONFIRM_ORIGIN = "https://hades-cors-confirm.example.net"
 
 # Additional probes: null origin (sandboxed iframe trick) and
 # a subdomain-prefix bypass attempt against the target itself.
@@ -65,12 +78,23 @@ def _prefix_bypass_origin(target_url: str) -> str:
 def run(engine: ScanEngine) -> list[Finding]:
     findings: list[Finding] = []
     reported: set[str] = set()   # deduplicate findings across probes
+    _confirm_cache: dict[str, tuple[bool, bool]] = {}   # one extra probe at most, memoised
 
     def _add(finding: Finding) -> None:
         key = finding.title
         if key not in reported:
             reported.add(key)
             findings.append(finding)
+
+    def _confirm_reflection(first_origin: str) -> tuple[bool, bool]:
+        """Second bounded probe with a DISTINCT attacker origin confirming the server reflects *any*
+        origin. Returns (reproduced, allow_credentials_on_second). Memoised to one extra request."""
+        if "r" not in _confirm_cache:
+            second = _CONFIRM_ORIGIN if first_origin != _CONFIRM_ORIGIN else _EVIL_ORIGIN
+            resp2 = _probe(engine, second)
+            _confirm_cache["r"] = ((_acao(resp2) == second, _acac(resp2)) if resp2 is not None
+                                   else (False, False))
+        return _confirm_cache["r"]
 
     origins_to_test = [
         _EVIL_ORIGIN,
@@ -120,6 +144,8 @@ def run(engine: ScanEngine) -> list[Finding]:
         # Case 2: reflected arbitrary origin + credentials → exploitable CSRF/data theft
         # ----------------------------------------------------------------
         elif acao == origin and origin != "null" and credentials:
+            reproduced, acac2 = _confirm_reflection(origin)
+            verified = reproduced and acac2
             _add(Finding(
                 module=MODULE,
                 title="CORS: Arbitrary Origin Reflected with Allow-Credentials",
@@ -128,6 +154,12 @@ def run(engine: ScanEngine) -> list[Finding]:
                     "Access-Control-Allow-Origin and also sets Allow-Credentials: true. "
                     "Any website can make authenticated cross-origin requests and read the response, "
                     "enabling session hijacking and data exfiltration."
+                    + (" Confirmed: a second, distinct attacker origin was reflected with "
+                       "Allow-Credentials: true, so the server reflects arbitrary origins."
+                       if verified else
+                       " (Single-probe observation — a distinct second origin did not reproduce the "
+                       "reflection, so this may be a specific allowlist match rather than blanket "
+                       "reflection.)")
                 ),
                 severity=Severity.CRITICAL,
                 recommendation=(
@@ -135,6 +167,10 @@ def run(engine: ScanEngine) -> list[Finding]:
                     "Never echo back an arbitrary Origin value."
                 ),
                 raw={"acao": acao, "acac": credentials, "probe_origin": origin,
+                     "reproduced": reproduced, "verified": verified,
+                     "verification": ("a distinct second attacker origin was also reflected with "
+                                      "Allow-Credentials: true" if verified else
+                                      "distinct second origin not reproduced (single-probe reflection)"),
                      "evidence": ev.from_response(
                          resp, indicator=f"sent Origin: {origin} → ACAO: {acao or '(none)'}, "
                          f"ACAC: {str(credentials).lower()}")},
@@ -144,6 +180,11 @@ def run(engine: ScanEngine) -> list[Finding]:
         # Case 3: reflected arbitrary origin, no credentials — still a risk
         # ----------------------------------------------------------------
         elif acao == origin and origin != "null":
+            reproduced, acac2 = _confirm_reflection(origin)
+            # Exploitable shape = blanket reflection + credentials. If the distinct second probe both
+            # reproduces the reflection AND returns Allow-Credentials: true, the first response merely
+            # omitted credentials for this path → escalate MEDIUM → HIGH. Otherwise stay MEDIUM.
+            escalate = reproduced and acac2
             _add(Finding(
                 module=MODULE,
                 title="CORS: Arbitrary Origin Reflected (No Credentials)",
@@ -152,13 +193,25 @@ def run(engine: ScanEngine) -> list[Finding]:
                     "Access-Control-Allow-Origin. Without Allow-Credentials the impact is limited "
                     "to reading non-authenticated cross-origin responses, but this still violates "
                     "the same-origin policy and may expose API data."
+                    + (" Escalated: a distinct second attacker origin was reflected WITH "
+                       "Allow-Credentials: true, so the endpoint can expose authenticated data."
+                       if escalate else
+                       (" Confirmed by a distinct second reflected origin (blanket reflection)."
+                        if reproduced else
+                        " (Single-probe observation; a distinct second origin did not reproduce it.)"))
                 ),
-                severity=Severity.MEDIUM,
+                severity=Severity.HIGH if escalate else Severity.MEDIUM,
                 recommendation=(
                     "Validate the Origin header against an allowlist. "
                     "Do not dynamically reflect arbitrary origin values."
                 ),
                 raw={"acao": acao, "acac": credentials, "probe_origin": origin,
+                     "reproduced": reproduced, "verified": reproduced,
+                     "verification": ("distinct second attacker origin reflected with credentials"
+                                      if escalate else
+                                      ("distinct second attacker origin also reflected"
+                                       if reproduced else
+                                       "distinct second origin not reproduced (single-probe reflection)")),
                      "evidence": ev.from_response(
                          resp, indicator=f"sent Origin: {origin} → ACAO: {acao or '(none)'}, "
                          f"ACAC: {str(credentials).lower()}")},
