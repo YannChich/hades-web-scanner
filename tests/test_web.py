@@ -171,6 +171,45 @@ class TestHeadersCheck:
         fs = _check_permissions_policy("")
         assert len(fs) == 1 and "missing" in fs[0].title.lower() and fs[0].severity is Severity.LOW
 
+    def test_coop_unsafe_none_flagged_low(self, engine_factory, base_url):
+        """An explicit Cross-Origin-Opener-Policy: unsafe-none is a LOW isolation-disabled gap."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory({base_url: httpx.Response(
+            200, text="<html></html>",
+            headers={"cross-origin-opener-policy": "unsafe-none"})})
+        coop = [f for f in run(eng) if "Cross-Origin-Opener-Policy" in f.title and "Weak" in f.title]
+        assert coop and coop[0].severity is Severity.LOW
+        assert coop[0].cwe == "CWE-693" and "isolation disabled" in coop[0].title.lower()
+
+    def test_coop_same_origin_not_flagged_weak(self, engine_factory, base_url):
+        """A COOP of 'same-origin' is correct and raises no weakness finding."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory({base_url: httpx.Response(
+            200, text="<html></html>",
+            headers={"cross-origin-opener-policy": "same-origin"})})
+        assert not any("Cross-Origin-Opener-Policy" in f.title and "Weak" in f.title for f in run(eng))
+
+    def test_coep_absent_is_info_not_low(self, engine_factory, base_url):
+        """COEP absence is an INFO hardening note (enabling it has real compat cost), never LOW/higher."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory({base_url: httpx.Response(200, text="<html></html>", headers={})})
+        coep = [f for f in run(eng) if "Cross-Origin-Embedder-Policy" in f.title and "Missing" in f.title]
+        assert coep and coep[0].severity is Severity.INFO and coep[0].cwe == "CWE-693"
+
+    def test_coep_present_reported_info(self, engine_factory, base_url):
+        """A present COEP value is reported as INFO (present), not flagged as a gap."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory({base_url: httpx.Response(
+            200, text="<html></html>",
+            headers={"cross-origin-embedder-policy": "require-corp"})})
+        coep = [f for f in run(eng) if "Cross-Origin-Embedder-Policy" in f.title]
+        assert coep and all(f.severity is Severity.INFO for f in coep)
+        assert any("Present" in f.title for f in coep)
+
     def test_referrer_policy_unsafe_url_is_medium(self):
         from scanner.engine import Severity as _S
         from scanner.web.headers_check import _check_simple
