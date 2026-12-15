@@ -340,11 +340,17 @@ natively for Hades' Python CLI architecture — no code is copied.
   missing alias/complexity cap (LOW, CWE-770) only when the reply resolves **all** 10 aliases — the
   three-state helper treats a rejection, a non-JSON reply or a partially-resolved reply as "nothing". It
   sidesteps the depth limit (never nested) and batching cap (one operation). +3 tests, suite 1140 → 1143.)*
-- [ ] **Track-1 — `security_headers` Permissions-Policy / COOP / COEP / CORP coverage.** Extend the
+- [x] **Track-1 — `security_headers` Permissions-Policy / COOP / COEP / CORP coverage.** Extend the
   response-header posture module to report a missing or overly-permissive `Permissions-Policy` and the
   cross-origin isolation trio (`Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`,
   `Cross-Origin-Resource-Policy`) as INFO/LOW hardening gaps. Purely passive (reads headers already
   fetched), one CWE-693 taxonomy tag, low-FP (only flag clearly-absent/`unsafe-none` values).
+  *(Shipped 2026-12-15 in `headers_check`: Permissions-Policy absence/over-permissive and COOP/CORP
+  absence were already covered and every finding already carries the module-default CWE-693 tag. This
+  session closed the remaining gaps — COOP and COEP now flag an explicit `unsafe-none` (isolation
+  disabled), and COEP, previously silent when absent, now reports a missing value as an INFO hardening
+  note (enabling it has real compat cost, so INFO not LOW). CORP left absence-only to stay low-FP, since
+  `cross-origin` is a legitimate choice for public assets. +4 tests, suite 1143 → 1147.)*
 - [ ] **Track-3 — `cors_check` reflected-origin + credentials confirmation.** Where `cors_check` sees a
   reflected `Access-Control-Allow-Origin`, add a bounded second probe with a distinct attacker-style
   `Origin` and flag MEDIUM→HIGH only when the reflection reproduces *and* `Access-Control-Allow-Credentials:
@@ -478,6 +484,9 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-15 — **Track-1: `headers_check` — COOP/COEP isolation-gap tuning.** COOP and COEP now flag an
+  explicit `unsafe-none`, and COEP absence is surfaced as an INFO hardening note. (Permissions-Policy and
+  the trio's absence + CWE-693 tag were already present.) +4 tests.
 - 2026-12-15 — **Track-3: `graphql_detect` — alias-amplification cap indicator.** Flags a missing
   alias/complexity cap (LOW, CWE-770) when a single flat query repeating `__typename` under 10 aliases is
   fully resolved — the field-aliasing half of the GraphQL DoS surface. Benign, bounded, low-FP. +3 tests.
