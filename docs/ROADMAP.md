@@ -398,10 +398,16 @@ natively for Hades' Python CLI architecture — no code is copied.
   gap — a plain-http web URI in the `Contact` or `Canonical` **field value** (RFC 9116 §2.5.2/§2.5.3)
   now raises a LOW, since a tamperable disclosure endpoint can redirect a report to an attacker.
   `mailto:`/`tel:` and `https://` URIs are not flagged. +3 tests, suite 1158 → 1161.)*
-- [ ] **Track-1 — `cache_audit` cross-check: cacheable authenticated response.** Where a response both
+- [x] **Track-1 — `cache_audit` cross-check: cacheable authenticated response.** Where a response both
   sets a session cookie (per `cookie_analysis`) and carries a cacheable `Cache-Control` (e.g. `public`,
   or no `no-store`/`private`), flag the WSTG-ATHN-06 gap (LOW) — a shared cache could store a per-user
   page. Detection-only, reads headers already fetched; flag only when both conditions clearly hold.
+  *(Shipped 2026-12-16: the shared-cache angle (session cookie + shared-cacheable → MEDIUM, CWE-525)
+  was already covered, but `private`/`no-cache` were treated as safe. Those stop shared caches yet
+  still let the **browser** store the authenticated body — recoverable via the Back button on a
+  shared/kiosk machine. Added a LOW WSTG-ATHN-06 browser-cache finding for exactly that gap: a session
+  cookie, not shared-cacheable, but missing `Cache-Control: no-store`. Passive, low-FP (only when a
+  session cookie is set). +3 tests, suite 1161 → 1164.)*
 - [ ] **Track-3 — `graphql_detect` GET-based introspection reachability** (accuracy): today's checks POST
   JSON; also try a single bounded `?query={__schema...}` GET and, if introspection is answered over GET,
   note it (introspection reachable as a CORS simple request / cacheable). Benign, bounded, one request.
@@ -529,6 +535,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-16 — **Track-1: `cache_audit` — browser-cache weakness cross-check (WSTG-ATHN-06).** A
+  session-cookie response that shared caches won't store (`private`/`no-cache`) but that still lacks
+  `Cache-Control: no-store` now raises a LOW — the browser caches the authenticated page, recoverable
+  via the Back button on a shared machine. Complements the existing shared-cache MEDIUM. +3 tests.
 - 2026-12-16 — **Track-1: `security_txt` — non-HTTPS Contact/Canonical URL check.** A plain-http web
   URI in the `Contact` or `Canonical` field value now raises a LOW (RFC 9116 §2.5.2/§2.5.3) — a
   tamperable disclosure endpoint can redirect a report to an attacker; `mailto:`/`tel:` and `https://`
