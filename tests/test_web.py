@@ -3151,10 +3151,30 @@ class TestCacheAudit:
         fs = cache_audit.run(self._engine(t))
         assert all(f.severity is Severity.INFO for f in fs)
 
-    def test_private_session_cookie_is_clean(self):
+    def test_private_session_cookie_is_browser_cache_low(self):
+        # `private` stops shared caches (no MEDIUM) but the browser still stores the body → LOW.
         from scanner.web import cache_audit
 
         t = _CacheTransport({"set-cookie": "sessionid=abc", "cache-control": "private"})
+        fs = cache_audit.run(self._engine(t))
+        assert not [f for f in fs if "Served Cacheable" in f.title]
+        hit = [f for f in fs if "browser-cache weakness" in f.title]
+        assert hit and hit[0].severity is Severity.LOW
+        assert hit[0].raw["wstg"] == "WSTG-ATHN-06"
+
+    def test_no_cache_session_cookie_is_shared_cache_medium(self):
+        # `no-cache` permits shared-cache storage (revalidated) → existing MEDIUM still fires.
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"set-cookie": "sessionid=abc", "cache-control": "no-cache"})
+        fs = cache_audit.run(self._engine(t))
+        hit = [f for f in fs if "Served Cacheable" in f.title]
+        assert hit and hit[0].severity is Severity.MEDIUM
+
+    def test_browser_cache_low_not_fired_without_session_cookie(self):
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"cache-control": "private"})  # no session cookie
         fs = cache_audit.run(self._engine(t))
         assert all(f.severity is Severity.INFO for f in fs)
 
