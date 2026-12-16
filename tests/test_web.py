@@ -3227,6 +3227,37 @@ class TestCacheAudit:
         assert hit and hit[0].severity is Severity.LOW
         assert hit[0].raw["wstg"] == "WSTG-ATHN-06"
 
+    def test_observed_cached_upgrades_finding_via_age(self):
+        # A positive Age header proves the cacheable response was served from a shared cache.
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"set-cookie": "sessionid=abc", "cache-control": "public, max-age=600",
+                             "age": "42"})
+        fs = cache_audit.run(self._engine(t))
+        hit = [f for f in fs if "Observed Served From Shared Cache" in f.title]
+        assert hit and hit[0].severity is Severity.MEDIUM
+        assert hit[0].raw["observed_cached"].startswith("Age: 42")
+
+    def test_observed_cached_upgrades_finding_via_cf_cache_status(self):
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"set-cookie": "sessionid=abc", "cache-control": "public, max-age=600",
+                             "cf-cache-status": "HIT"})
+        fs = cache_audit.run(self._engine(t))
+        hit = [f for f in fs if "Observed Served From Shared Cache" in f.title]
+        assert hit and "cf-cache-status: HIT" in hit[0].raw["observed_cached"]
+
+    def test_cacheable_without_cache_hit_headers_is_plain_medium(self):
+        # Cacheable by policy but no Age/hit header → the non-upgraded wording, observed_cached None.
+        from scanner.web import cache_audit
+
+        t = _CacheTransport({"set-cookie": "sessionid=abc", "cache-control": "public, max-age=600",
+                             "age": "0"})
+        fs = cache_audit.run(self._engine(t))
+        hit = [f for f in fs if "Served Cacheable" in f.title]
+        assert hit and hit[0].raw["observed_cached"] is None
+        assert not [f for f in fs if "Observed Served From Shared Cache" in f.title]
+
     def test_no_cache_session_cookie_is_shared_cache_medium(self):
         # `no-cache` permits shared-cache storage (revalidated) → existing MEDIUM still fires.
         from scanner.web import cache_audit
