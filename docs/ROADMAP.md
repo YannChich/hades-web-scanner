@@ -407,10 +407,15 @@ natively for Hades' Python CLI architecture — no code is copied.
   still let the **browser** store the authenticated body — recoverable via the Back button on a
   shared/kiosk machine. Added a LOW WSTG-ATHN-06 browser-cache finding for exactly that gap: a session
   cookie, not shared-cacheable, but missing `Cache-Control: no-store`. Passive, low-FP (only when a
-  session cookie is set). +3 tests, suite 1161 → 1164.)*
-- [ ] **Track-3 — `graphql_detect` GET-based introspection reachability** (accuracy): today's checks POST
+  session cookie is set). +3 tests (one existing `private` test retargeted), suite 1161 → 1163.)*
+- [x] **Track-3 — `graphql_detect` GET-based introspection reachability** (accuracy): today's checks POST
   JSON; also try a single bounded `?query={__schema...}` GET and, if introspection is answered over GET,
   note it (introspection reachable as a CORS simple request / cacheable). Benign, bounded, one request.
+  *(Shipped 2026-12-16: when introspection is confirmed enabled over POST, one bounded GET
+  `?query={__schema…}` (reusing the same types-only query) is sent; a schema returned over GET raises a
+  LOW, CWE-200 — a GET is a CORS simple request (cross-origin readable where CORS is permissive, no
+  preflight) and cacheable by browsers/CDNs. Fired only when introspection is already enabled, so one
+  extra request and low-FP. +1 test, suite 1163 → 1164.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -535,6 +540,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-16 — **Track-3: `graphql_detect` — introspection reachable over GET.** When introspection is
+  enabled, one bounded GET `?query={__schema…}` now flags a LOW (CWE-200) if the schema is returned over
+  GET — a CORS simple request (no preflight, cross-origin readable where CORS is permissive) and
+  cacheable by browsers/CDNs. Fired only when introspection is already enabled. +1 test.
 - 2026-12-16 — **Track-1: `cache_audit` — browser-cache weakness cross-check (WSTG-ATHN-06).** A
   session-cookie response that shared caches won't store (`private`/`no-cache`) but that still lacks
   `Cache-Control: no-store` now raises a LOW — the browser caches the authenticated page, recoverable
