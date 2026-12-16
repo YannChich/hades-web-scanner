@@ -4,6 +4,67 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-16 — on affine 4 modules : security.txt, le cache, GraphQL et le clickjacking
+
+Aujourd'hui la feuille de route « prêt à faire » était presque vide (il ne restait qu'une tâche risquée
+volontairement mise de côté). J'ai donc terminé les 3 dernières petites tâches en attente, puis, comme
+m'y autorise la consigne, j'ai ajouté 2 améliorations que j'ai jugées utiles moi-même, et proposé 2
+nouvelles idées pour les prochaines sessions. Tout reste « détection d'abord » : Hades regarde et
+signale, il n'attaque pas. Rien n'a été lancé contre une vraie cible — je développe l'outil et je le
+teste avec des réponses de serveur simulées.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **security.txt : Hades vérifie que l'adresse de contact est en HTTPS.** Un site peut publier un
+  petit fichier `security.txt` qui dit « pour signaler une faille, écrivez ici ». Si ce fichier donne
+  une adresse de contact en `http://` (non sécurisée) au lieu de `https://`, un attaquant pourrait
+  intercepter et détourner le signalement. Hades le signale maintenant.
+- **Cache : Hades repère une page privée qui pourrait rester dans le cache du navigateur.** Quand une
+  page affiche des infos personnelles (connexion), elle doit dire au navigateur « ne me garde pas en
+  mémoire ». Beaucoup de sites disent juste « cache privé », ce qui n'empêche PAS le navigateur de la
+  garder sur le disque — sur un ordinateur partagé, la personne suivante peut la retrouver avec le
+  bouton « précédent ». Hades signale ce cas.
+- **Cache (bis) : Hades confirme quand une page a vraiment été servie depuis un cache.** Avant, il
+  disait seulement « cette page POURRAIT être mise en cache ». Maintenant, si la réponse du serveur
+  contient une preuve qu'elle sort d'un cache partagé (en-têtes `Age`, `X-Cache: HIT`, etc.), Hades le
+  dit clairement : ce n'est plus un risque théorique, c'est constaté.
+- **GraphQL : Hades teste aussi l'accès au « plan » de l'API par simple lien (GET).** GraphQL peut
+  exposer la carte complète de l'API (« introspection »). Hades vérifiait cela via une requête POST ;
+  il essaie maintenant aussi une requête GET (un simple lien). Si ça marche en GET, c'est pire : la
+  carte devient récupérable d'un clic et peut être stockée par les caches. Signalé.
+- **Clickjacking : Hades détecte une protection « bidon » contre l'emprisonnement de page.** Pour
+  empêcher qu'un site malveillant affiche votre page dans un cadre invisible (et vole vos clics), on
+  utilise l'en-tête `X-Frame-Options`. Une vieille valeur, `ALLOW-FROM`, n'est plus comprise par les
+  navigateurs modernes : le site croit être protégé, mais ne l'est pas. Avant, Hades disait « pas
+  d'en-tête » ; maintenant il dit précisément « l'en-tête est là mais il est ignoré » — bien plus utile
+  dans un rapport.
+
+**Les mots nouveaux**
+
+- **security.txt** : un petit fichier standard, à une adresse connue, où un site indique comment lui
+  signaler une faille de sécurité.
+- **Cache** : une mémoire temporaire (dans le navigateur, ou chez un intermédiaire type CDN) qui garde
+  une copie d'une page pour la resservir plus vite. Problème si la page contient des infos privées.
+- **Introspection (GraphQL)** : une fonction qui renvoie le plan complet de l'API — pratique pour les
+  développeurs, mais une mine d'or pour un attaquant si elle est laissée ouverte en production.
+- **Clickjacking** : piéger un internaute en superposant une page légitime (invisible) sous de faux
+  boutons, pour lui faire cliquer sur des actions qu'il ne voit pas.
+- **X-Frame-Options** : l'en-tête qui dit aux navigateurs « n'autorise pas à mettre ma page dans le
+  cadre d'un autre site ».
+
+**Pourquoi ça compte**
+
+Ces cinq ajouts rendent les rapports de Hades plus justes et plus crédibles : il distingue mieux un
+vrai problème d'un faux, et quand c'est possible il apporte une preuve (« observé », « ignoré »)
+plutôt qu'un simple soupçon. C'est exactement ce qui sépare un scanner amateur d'un outil que des
+pentesters prendront au sérieux.
+
+**La suite**
+
+Prochaine tâche prévue : ajouter la détection des bannières de version (quand un serveur annonce par
+exemple « Apache 2.4.49 » dans ses en-têtes, ce qui donne à un attaquant une liste de failles connues
+à essayer).
+
 ## 2026-12-15 — on muscle GraphQL, les en-têtes d'isolement et surtout le module CORS
 
 Aujourd'hui j'ai avancé sur les quatre tâches « prêtes » de la feuille de route, puis j'ai enchaîné sur
