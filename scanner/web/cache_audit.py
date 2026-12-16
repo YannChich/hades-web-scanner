@@ -8,7 +8,10 @@ Two related misconfigurations around HTTP caching:
   not to store it (``Cache-Control: no-store`` or at least ``private``). When it is instead served
   ``public`` / with a positive ``max-age`` / with no cache directives at all, a shared cache (CDN,
   reverse proxy, corporate forward proxy) may store one user's page and hand it to the next visitor
-  (MEDIUM). A separate, lower-severity cross-check (WSTG-ATHN-06) catches the *browser*-cache angle:
+  (MEDIUM). When the response's own headers show it was actually served from a shared cache
+  (``Age: >0``, ``X-Cache: HIT``, ``CF-Cache-Status: HIT`` …) the finding is upgraded from
+  "cacheable by policy" to observed proof-of-caching. A separate, lower-severity cross-check
+  (WSTG-ATHN-06) catches the *browser*-cache angle:
   a response a shared cache will not store (``private`` / ``no-cache``) but that still lacks
   ``no-store`` is written to the browser's local/disk cache, so on a shared or kiosk machine the next
   user can recover the authenticated page via the Back button or the on-disk cache (LOW).
@@ -103,6 +106,27 @@ def _cacheable(resp: httpx.Response) -> tuple[bool, str]:
     return (False, joined or "non-cacheable directives")
 
 
+def _observed_cached(resp: httpx.Response) -> str | None:
+    """Return a short why-string if the response's OWN headers show it was served from a shared cache.
+
+    Upgrades a 'cacheable by policy' verdict to 'observed cached' proof. Signals (RFC 7234 + common
+    CDN/proxy headers), low-FP (only explicit hits / a positive Age):
+
+    * ``Age: <n>`` with n > 0 — RFC 7234: a positive Age means a shared cache stored and aged it;
+    * ``X-Cache: … HIT …`` — Varnish / CloudFront ("Hit from cloudfront");
+    * ``CF-Cache-Status: HIT`` — Cloudflare;  ``X-Cache-Status: HIT`` — Nginx proxy_cache;
+    * ``X-Drupal-Cache``/``X-Proxy-Cache: HIT`` and similar ``*-cache*: HIT`` vendor headers.
+    """
+    age = resp.headers.get("age", "").strip()
+    if age.isdigit() and int(age) > 0:
+        return f"Age: {age} (served from a shared cache)"
+    for header in ("x-cache", "cf-cache-status", "x-cache-status", "x-proxy-cache", "x-drupal-cache"):
+        val = resp.headers.get(header, "")
+        if val and "hit" in val.lower():
+            return f"{header}: {val.strip()}"
+    return None
+
+
 def _browser_storable(resp: httpx.Response) -> bool:
     """Would a *browser* write this response to its local cache? Only ``Cache-Control: no-store``
     reliably stops it — ``private`` still lets the browser store the body, and ``no-cache`` stores
@@ -125,21 +149,34 @@ def _audit_response(url: str, resp: httpx.Response) -> list[Finding]:
         return []
     cacheable, reason = _cacheable(resp)
     if cacheable:
+        observed = _observed_cached(resp)
+        if observed:
+            # Proof: the response's own headers show it came from a shared cache.
+            title = "Sensitive Response Observed Served From Shared Cache (session cookie)"
+            proof = (f" The response was actually served from a shared cache ({observed}), so this is "
+                     "not just a policy gap — a cached per-user response is being returned.")
+            verification = f"response sets '{cookie}', is cacheable ({reason}) and was served cached ({observed})"
+            indicator = f"sets session cookie '{cookie}'; {reason}; observed cached ({observed})"
+        else:
+            title = "Sensitive Response Served Cacheable (session cookie)"
+            proof = ""
+            verification = f"response sets '{cookie}' and is cacheable ({reason})"
+            indicator = f"sets session cookie '{cookie}'; {reason}"
         return [Finding(
             module=MODULE,
-            title="Sensitive Response Served Cacheable (session cookie)",
+            title=title,
             description=(f"{url} sets a session cookie ('{cookie}') but is storable by a shared cache "
                          f"({reason}). A CDN, reverse proxy or corporate forward proxy may cache this "
                          "per-user response and serve it to a different visitor, leaking the session or "
                          "the authenticated page. Detection is passive — Hades read the response's cache "
-                         "directives."),
+                         f"directives.{proof}"),
             severity=Severity.MEDIUM,
             recommendation=("Send 'Cache-Control: no-store' (or at least 'private, no-cache') on every "
                             "authenticated or per-user response, and set 'Vary' appropriately. Never serve "
                             "a response that sets a session cookie as cacheable 'public'."),
             raw={"url": url, "cookie": cookie, "cache_reason": reason, "confidence": "high",
-                 "verified": True, "verification": f"response sets '{cookie}' and is cacheable ({reason})",
-                 "evidence": ev.from_response(resp, indicator=f"sets session cookie '{cookie}'; {reason}")},
+                 "verified": True, "observed_cached": observed, "verification": verification,
+                 "evidence": ev.from_response(resp, indicator=indicator)},
         )]
     # Not shared-cacheable, but the browser may still store the authenticated body (no `no-store`).
     if _browser_storable(resp):
