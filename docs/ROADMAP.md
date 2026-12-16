@@ -423,13 +423,16 @@ natively for Hades' Python CLI architecture — no code is copied.
 > remaining gaps below are the next high-value, detection-first improvements verified absent on
 > 2026-12-16, keeping the three-track rotation and the detection-first / `--exploit`-gated discipline.
 
-- [ ] **Track-3 — `cache_audit` observed-cached confirmation (`Age` / `X-Cache` / `CF-Cache-Status`).**
+- [x] **Track-3 — `cache_audit` observed-cached confirmation (`Age` / `X-Cache` / `CF-Cache-Status`).**
   When a sensitive (session-cookie) response is flagged cacheable, also read the response's own
   cache-status headers — `Age: <n>`, `X-Cache: HIT`, `CF-Cache-Status: HIT`, `X-Cache-Status: HIT`,
   `Fastly`/`Akamai` cache hints — and, when present, upgrade the finding from "cacheable" (policy
   allows storage) to "observed served from a shared cache" (`verified`, confidence high). Purely
   passive (reads headers already fetched), low-FP (only upgrades, never a new finding), and raises the
-  credibility of the existing CWE-525 finding from a posture note to proof-of-caching.
+  credibility of the existing CWE-525 finding from a posture note to proof-of-caching. *(Shipped
+  2026-12-16: `Age>0` (RFC 7234) or a `HIT` in `X-Cache`/`CF-Cache-Status`/`X-Cache-Status`/
+  `X-Proxy-Cache`/`X-Drupal-Cache` retitles the finding "Observed Served From Shared Cache" and sets
+  `raw.observed_cached`; absent → the plain cacheable MEDIUM. +3 tests, suite 1167 → 1170.)*
 - [ ] **Track-3 — `clickjacking` meta-tag CSP `frame-ancestors` is ineffective.** A CSP delivered via an
   HTML `<meta http-equiv="Content-Security-Policy">` tag cannot carry `frame-ancestors` (the directive
   is ignored in meta per spec), so a site whose *only* frame-ancestors lives in a meta tag has no
@@ -565,6 +568,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-16 — **Track-3: `cache_audit` — observed-cached confirmation.** A cacheable session-cookie
+  response whose own headers show a cache hit (`Age>0`, `X-Cache`/`CF-Cache-Status`/`X-Cache-Status`/
+  `X-Proxy-Cache`/`X-Drupal-Cache` = HIT) is upgraded from "cacheable by policy" to "Observed Served
+  From Shared Cache" — proof-of-caching, not just a posture note. Passive, low-FP. +3 tests.
 - 2026-12-16 — **Track-3: `clickjacking` — ineffective X-Frame-Options detection (force-de-proposition).**
   `X-Frame-Options: ALLOW-FROM` (obsolete, ignored by modern browsers) and any malformed value provide
   no framing protection; the framable finding now calls out the present-but-ignored header explicitly
