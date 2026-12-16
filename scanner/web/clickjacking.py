@@ -6,6 +6,10 @@ concrete clickjacking verdict: it combines both headers into a single "framable?
 and weights severity by whether the page contains interactive elements worth hijacking
 (a login form, password field, or other forms). Framable + sensitive form → High;
 framable with forms → Medium; framable but static → Low; protected → Info.
+
+It also recognises an X-Frame-Options value that modern browsers ignore — ``ALLOW-FROM`` (removed
+from Chrome/Firefox) or any malformed directive — so a page relying on one is correctly reported as
+framable with the misleading header called out, rather than as having "no header".
 """
 from __future__ import annotations
 
@@ -19,6 +23,25 @@ from scanner.engine import Finding, ScanEngine, Severity
 MODULE = "clickjacking"
 
 _PASSWORD = re.compile(r"""type\s*=\s*['"]?password\b""", re.IGNORECASE)
+
+# The only two X-Frame-Options values honoured by modern browsers. ``ALLOW-FROM <uri>`` was removed
+# (Chrome never implemented it; Firefox dropped it), and any other/malformed value is simply ignored —
+# so a page relying on one of those has NO framing protection even though an XFO header is present.
+_XFO_EFFECTIVE = ("deny", "sameorigin")
+
+
+def _xfo_ineffective_reason(xfo_raw: str) -> str | None:
+    """If an X-Frame-Options header is present but browsers ignore it, return a short why; else None."""
+    val = xfo_raw.strip()
+    if not val:
+        return None
+    low = val.lower()
+    if low in _XFO_EFFECTIVE:
+        return None
+    if low.startswith("allow-from"):
+        return ("'ALLOW-FROM' is obsolete — Chrome never supported it and Firefox removed it, so modern "
+                "browsers ignore this header entirely")
+    return "this value is not a valid X-Frame-Options directive, so browsers ignore it"
 
 
 def _frame_ancestors(csp: str) -> list[str] | None:
@@ -73,8 +96,15 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     xfo_raw = resp.headers.get("x-frame-options", "").strip()
     fa = _frame_ancestors(resp.headers.get("content-security-policy", ""))
+    ineffective = _xfo_ineffective_reason(xfo_raw)
+    if ineffective:
+        xfo_evidence = f"X-Frame-Options: {xfo_raw} — IGNORED ({ineffective})"
+    elif xfo_raw:
+        xfo_evidence = f"X-Frame-Options: {xfo_raw}"
+    else:
+        xfo_evidence = "X-Frame-Options header absent"
     evidence = [
-        f"X-Frame-Options: {xfo_raw}" if xfo_raw else "X-Frame-Options header absent",
+        xfo_evidence,
         (f"CSP frame-ancestors: {' '.join(fa)}" if fa else "CSP frame-ancestors directive absent"),
         f"interactive targets — password field: {has_password}, form: {has_form}",
     ]
@@ -91,14 +121,24 @@ def run(engine: ScanEngine) -> list[Finding]:
         severity = Severity.LOW
         impact = "The page is framable; impact is limited as no interactive forms were detected."
 
+    if ineffective:
+        framing_cause = (f"An X-Frame-Options header is present ('{xfo_raw}') but {ineffective}, and no "
+                         "restrictive CSP frame-ancestors directive backs it up, so the page can be "
+                         "embedded in an attacker-controlled <iframe> despite the apparent protection.")
+    else:
+        framing_cause = ("Neither X-Frame-Options nor a restrictive CSP frame-ancestors directive is "
+                         "set, so the page can be embedded in an attacker-controlled <iframe>.")
+
     return [Finding(
         module=MODULE,
         title="Clickjacking: Page Is Framable",
-        description=(f"Neither X-Frame-Options nor a restrictive CSP frame-ancestors directive is set, "
-                     f"so the page can be embedded in an attacker-controlled <iframe>. {impact}"),
+        description=f"{framing_cause} {impact}",
         severity=severity,
         recommendation=("Add 'X-Frame-Options: DENY' (or SAMEORIGIN) and a "
-                        "'Content-Security-Policy: frame-ancestors 'none'' directive."),
+                        "'Content-Security-Policy: frame-ancestors 'none'' directive. Do not rely on "
+                        "'X-Frame-Options: ALLOW-FROM' — modern browsers ignore it; use CSP "
+                        "frame-ancestors to allow specific origins."),
         raw={"protected": False, "has_password": has_password, "has_form": has_form,
-             "confidence": "high", "evidence": evidence},
+             "xfo_ineffective": ineffective is not None,
+             "xfo_value": xfo_raw or None, "confidence": "high", "evidence": evidence},
     )]
