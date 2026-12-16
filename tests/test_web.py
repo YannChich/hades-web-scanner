@@ -1594,6 +1594,37 @@ class TestSecurityTxt:
         hit = [f for f in findings if "Malformed Expires" in f.title]
         assert hit and hit[0].severity == Severity.LOW
 
+    def test_non_https_contact_url_low(self, base_url):
+        from scanner.web.security_txt import run
+
+        body = f"Contact: http://example.com/report\nExpires: {self._future()}\n"
+        findings = run(self._eng(base_url, self._serve(body)))
+        hit = [f for f in findings if "Non-HTTPS" in f.title]
+        assert hit and hit[0].severity == Severity.LOW
+        assert hit[0].raw["insecure_fields"] == ["contact"]
+        assert "http://example.com/report" in hit[0].raw["insecure_urls"]
+
+    def test_non_https_canonical_url_low(self, base_url):
+        from scanner.web.security_txt import run
+
+        body = (f"Contact: mailto:security@example.com\nExpires: {self._future()}\n"
+                "Canonical: http://example.com/.well-known/security.txt\n")
+        findings = run(self._eng(base_url, self._serve(body)))
+        hit = [f for f in findings if "Non-HTTPS" in f.title]
+        assert hit and hit[0].severity == Severity.LOW
+        assert hit[0].raw["insecure_fields"] == ["canonical"]
+
+    def test_https_and_mailto_contact_not_flagged(self, base_url):
+        """mailto:/tel: and https:// web URIs are compliant — no Non-HTTPS finding."""
+        from scanner.web.security_txt import run
+
+        body = (f"Contact: mailto:security@example.com\nContact: https://example.com/report\n"
+                f"Contact: tel:+1-201-555-0123\nExpires: {self._future()}\n"
+                "Canonical: https://example.com/.well-known/security.txt\n")
+        findings = run(self._eng(base_url, self._serve(body)))
+        assert not [f for f in findings if "Non-HTTPS" in f.title]
+        assert all(f.severity == Severity.INFO for f in findings)
+
 
 class TestWellKnown:
     """`.well-known` posture breadth (scanner/web/wellknown.py): change-password / mta-sts / OIDC."""
