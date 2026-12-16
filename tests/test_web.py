@@ -988,6 +988,46 @@ class TestClickjacking:
         )
         assert run(eng)[0].raw["protected"] is False
 
+    def test_xfo_allow_from_is_framable_and_flagged_ineffective(self, engine_factory, base_url):
+        """ALLOW-FROM is ignored by modern browsers → framable, with the misleading header called out."""
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200, text="<html><form></form></html>",
+                    headers={"x-frame-options": "ALLOW-FROM https://trusted.example"},
+                ),
+            }
+        )
+        f = run(eng)[0]
+        assert f.raw["protected"] is False and f.raw["xfo_ineffective"] is True
+        assert "ALLOW-FROM" in f.raw["xfo_value"]
+        assert any("IGNORED" in e for e in f.raw["evidence"])
+        assert "ignore" in f.description.lower()
+
+    def test_xfo_garbage_value_is_framable_and_ineffective(self, engine_factory, base_url):
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200, text="<html></html>", headers={"x-frame-options": "ALLOWALL"}
+                ),
+            }
+        )
+        f = run(eng)[0]
+        assert f.raw["protected"] is False and f.raw["xfo_ineffective"] is True
+
+    def test_xfo_absent_not_marked_ineffective(self, engine_factory, base_url):
+        """No XFO header at all → framable but NOT flagged as an ineffective-header case."""
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory({base_url: httpx.Response(200, text="<html></html>")})
+        f = run(eng)[0]
+        assert f.raw["protected"] is False and f.raw["xfo_ineffective"] is False
+        assert f.raw["xfo_value"] is None
+
 
 class TestBlacklistCheck:
     def test_listed_ip_is_flagged(self, base_url, monkeypatch):
