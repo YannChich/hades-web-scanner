@@ -417,6 +417,31 @@ natively for Hades' Python CLI architecture — no code is copied.
   preflight) and cacheable by browsers/CDNs. Fired only when introspection is already enabled, so one
   extra request and low-FP. +1 test, suite 1163 → 1164.)*
 
+> **Fresh backlog (added 2026-12-16, force-de-proposition).** The 2026-12-15 batch is fully shipped
+> (only the HTTP/2-downgrade smuggling indicator remains, deliberately held — see its note above). An
+> audit this session found the header/CSP/CORS/cookie posture modules already very mature; the
+> remaining gaps below are the next high-value, detection-first improvements verified absent on
+> 2026-12-16, keeping the three-track rotation and the detection-first / `--exploit`-gated discipline.
+
+- [ ] **Track-3 — `cache_audit` observed-cached confirmation (`Age` / `X-Cache` / `CF-Cache-Status`).**
+  When a sensitive (session-cookie) response is flagged cacheable, also read the response's own
+  cache-status headers — `Age: <n>`, `X-Cache: HIT`, `CF-Cache-Status: HIT`, `X-Cache-Status: HIT`,
+  `Fastly`/`Akamai` cache hints — and, when present, upgrade the finding from "cacheable" (policy
+  allows storage) to "observed served from a shared cache" (`verified`, confidence high). Purely
+  passive (reads headers already fetched), low-FP (only upgrades, never a new finding), and raises the
+  credibility of the existing CWE-525 finding from a posture note to proof-of-caching.
+- [ ] **Track-3 — `clickjacking` meta-tag CSP `frame-ancestors` is ineffective.** A CSP delivered via an
+  HTML `<meta http-equiv="Content-Security-Policy">` tag cannot carry `frame-ancestors` (the directive
+  is ignored in meta per spec), so a site whose *only* frame-ancestors lives in a meta tag has no
+  clickjacking protection. The module already reads the body; parse a meta CSP, and when the HTTP
+  header has no (effective) framing control but a meta CSP's `frame-ancestors` is the apparent defence,
+  report the page framable with the meta-only policy called out. Detection-only, low-FP.
+- [ ] **Track-1 — `headers_check` technology/version banner disclosure.** Flag version-bearing response
+  headers — `Server: Apache/2.4.49`, `X-Powered-By: PHP/7.4.3`, `X-AspNet-Version`,
+  `X-AspNetMvc-Version`, `X-Generator`, `Via` with a product version — as an INFO/LOW information-leak
+  (CWE-200): a precise version hands an attacker a CVE shortlist. Purely passive, low-FP (only flag a
+  header whose value carries a version token, not a bare product name).
+
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
 - [x] **XXE detection** (`scanner/vulns/xxe_detect.py`): probe XML-accepting endpoints for external-
@@ -540,6 +565,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-16 — **Track-3: `clickjacking` — ineffective X-Frame-Options detection (force-de-proposition).**
+  `X-Frame-Options: ALLOW-FROM` (obsolete, ignored by modern browsers) and any malformed value provide
+  no framing protection; the framable finding now calls out the present-but-ignored header explicitly
+  (description, evidence, `raw.xfo_ineffective`) instead of reporting it as "absent", and the
+  recommendation warns against relying on ALLOW-FROM. +3 tests.
 - 2026-12-16 — **Track-3: `graphql_detect` — introspection reachable over GET.** When introspection is
   enabled, one bounded GET `?query={__schema…}` now flags a LOW (CWE-200) if the schema is returned over
   GET — a CORS simple request (no preflight, cross-origin readable where CORS is permissive) and
