@@ -390,10 +390,14 @@ natively for Hades' Python CLI architecture — no code is copied.
   or wildcard `Access-Control-Allow-Headers` (LOW; MEDIUM when the preflight reflects the attacker origin
   with credentials) — a surface the GET probes never covered. *(Shipped 2026-12-15: one bounded OPTIONS,
   low-FP (flags only when the preflight is answered with CORS), detection-only. +3 tests, suite → 1158.)*
-- [ ] **Track-1 — `security_txt` field/expiry validation.** The module locates `/.well-known/security.txt`;
+- [x] **Track-1 — `security_txt` field/expiry validation.** The module locates `/.well-known/security.txt`;
   extend it to parse the file and flag RFC 9116 hygiene gaps — a missing or past `Expires` field, no
   `Contact`, or a non-HTTPS `Canonical`/`Contact` URL — as INFO/LOW. Purely passive (parses the already-
-  fetched file), low-FP (only flag clearly-absent or expired fields).
+  fetched file), low-FP (only flag clearly-absent or expired fields). *(Shipped 2026-12-16: the parse,
+  Contact/Expires and file-transport-HTTPS checks were already present; this session closed the last
+  gap — a plain-http web URI in the `Contact` or `Canonical` **field value** (RFC 9116 §2.5.2/§2.5.3)
+  now raises a LOW, since a tamperable disclosure endpoint can redirect a report to an attacker.
+  `mailto:`/`tel:` and `https://` URIs are not flagged. +3 tests, suite 1158 → 1161.)*
 - [ ] **Track-1 — `cache_audit` cross-check: cacheable authenticated response.** Where a response both
   sets a session cookie (per `cookie_analysis`) and carries a cacheable `Cache-Control` (e.g. `public`,
   or no `no-store`/`private`), flag the WSTG-ATHN-06 gap (LOW) — a shared cache could store a per-user
@@ -525,6 +529,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-16 — **Track-1: `security_txt` — non-HTTPS Contact/Canonical URL check.** A plain-http web
+  URI in the `Contact` or `Canonical` field value now raises a LOW (RFC 9116 §2.5.2/§2.5.3) — a
+  tamperable disclosure endpoint can redirect a report to an attacker; `mailto:`/`tel:` and `https://`
+  are not flagged. Closes the last gap in the field/expiry-validation task. +3 tests.
 - 2026-12-15 — **Track-3: `cors_check` — over-permissive preflight (OPTIONS) detection.** One bounded
   cross-origin preflight flags a wildcard/state-changing `Allow-Methods` or wildcard `Allow-Headers`
   (LOW, or MEDIUM when reflected with credentials) — a surface the GET probes never covered. +3 tests.
