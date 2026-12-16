@@ -573,6 +573,31 @@ class TestGraphqlDetect:
         assert any(f.severity == Severity.INFO and "Endpoint Found" in f.title for f in findings)
         med = [f for f in findings if f.severity == Severity.MEDIUM]
         assert med and "Introspection Enabled" in med[0].title and med[0].raw["verified"] is True
+        # POST-only introspection (the GET probe hits the 400) → no "Reachable over GET" finding.
+        assert not any("Reachable over GET" in f.title for f in findings)
+
+    def test_introspection_over_get_flagged_low(self, base_url):
+        """Schema returned over a GET ?query= request → LOW (CORS simple request / cacheable)."""
+        from scanner.web.graphql_detect import run
+
+        schema = {"data": {"__schema": {"queryType": {"name": "Query"},
+                                         "types": [{"name": "User", "kind": "OBJECT"}]}}}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                q = TestGraphqlDetect._query_of(req) or req.url.params.get("query", "")
+                if "__schema" in q:                 # answer introspection over POST *and* GET
+                    return httpx.Response(200, json=schema)
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        findings = run(self._eng(base_url, _T()))
+        get_hit = [f for f in findings if "Reachable over GET" in f.title]
+        assert get_hit and get_hit[0].severity == Severity.LOW
+        assert get_hit[0].cwe == "CWE-200" and get_hit[0].raw["transport"] == "GET"
+        # The MEDIUM schema-disclosure finding is still present alongside it.
+        assert any("Introspection Enabled" in f.title for f in findings)
 
     def test_introspection_disabled_only_reports_endpoint(self, base_url):
         from scanner.web.graphql_detect import run
