@@ -7,7 +7,11 @@ Two related misconfigurations around HTTP caching:
   a response that sets a session cookie or otherwise carries per-user data should tell every cache
   not to store it (``Cache-Control: no-store`` or at least ``private``). When it is instead served
   ``public`` / with a positive ``max-age`` / with no cache directives at all, a shared cache (CDN,
-  reverse proxy, corporate forward proxy) may store one user's page and hand it to the next visitor.
+  reverse proxy, corporate forward proxy) may store one user's page and hand it to the next visitor
+  (MEDIUM). A separate, lower-severity cross-check (WSTG-ATHN-06) catches the *browser*-cache angle:
+  a response a shared cache will not store (``private`` / ``no-cache``) but that still lacks
+  ``no-store`` is written to the browser's local/disk cache, so on a shared or kiosk machine the next
+  user can recover the authenticated page via the Back button or the on-disk cache (LOW).
 
 * **Web-cache deception** (the active, gated check): many CDNs cache by file extension — a request for
   ``/account/foo.css`` is treated as a static asset and cached, even if the origin ignores the suffix
@@ -99,31 +103,67 @@ def _cacheable(resp: httpx.Response) -> tuple[bool, str]:
     return (False, joined or "non-cacheable directives")
 
 
-def _audit_response(url: str, resp: httpx.Response) -> Finding | None:
-    """Flag *resp* if it is sensitive (sets a session cookie) yet storable by a shared cache."""
+def _browser_storable(resp: httpx.Response) -> bool:
+    """Would a *browser* write this response to its local cache? Only ``Cache-Control: no-store``
+    reliably stops it — ``private`` still lets the browser store the body, and ``no-cache`` stores
+    it (revalidated). This is the WSTG-ATHN-06 (browser-cache weakness) angle, distinct from the
+    shared-cache (``_cacheable``) one."""
+    return "no-store" not in _cache_directives(resp)
+
+
+def _audit_response(url: str, resp: httpx.Response) -> list[Finding]:
+    """Flag *resp* if it is sensitive (sets a session cookie) yet storable by a cache.
+
+    Two complementary threat models:
+    * shared cache (CDN/proxy) stores a per-user page → MEDIUM (``_cacheable``);
+    * when that does not apply but the browser may still store it (``private`` / ``no-cache``) →
+      LOW browser-cache weakness (WSTG-ATHN-06): on a shared/kiosk machine the next user can
+      recover the authenticated page via the Back button or the on-disk cache.
+    """
     cookie = _session_cookie(resp)
     if not cookie:
-        return None
+        return []
     cacheable, reason = _cacheable(resp)
-    if not cacheable:
-        return None
-    severity = Severity.MEDIUM          # a cacheable response that sets a session cookie
-    return Finding(
-        module=MODULE,
-        title="Sensitive Response Served Cacheable (session cookie)",
-        description=(f"{url} sets a session cookie ('{cookie}') but is storable by a shared cache "
-                     f"({reason}). A CDN, reverse proxy or corporate forward proxy may cache this "
-                     "per-user response and serve it to a different visitor, leaking the session or "
-                     "the authenticated page. Detection is passive — Hades read the response's cache "
-                     "directives."),
-        severity=severity,
-        recommendation=("Send 'Cache-Control: no-store' (or at least 'private, no-cache') on every "
-                        "authenticated or per-user response, and set 'Vary' appropriately. Never serve "
-                        "a response that sets a session cookie as cacheable 'public'."),
-        raw={"url": url, "cookie": cookie, "cache_reason": reason, "confidence": "high",
-             "verified": True, "verification": f"response sets '{cookie}' and is cacheable ({reason})",
-             "evidence": ev.from_response(resp, indicator=f"sets session cookie '{cookie}'; {reason}")},
-    )
+    if cacheable:
+        return [Finding(
+            module=MODULE,
+            title="Sensitive Response Served Cacheable (session cookie)",
+            description=(f"{url} sets a session cookie ('{cookie}') but is storable by a shared cache "
+                         f"({reason}). A CDN, reverse proxy or corporate forward proxy may cache this "
+                         "per-user response and serve it to a different visitor, leaking the session or "
+                         "the authenticated page. Detection is passive — Hades read the response's cache "
+                         "directives."),
+            severity=Severity.MEDIUM,
+            recommendation=("Send 'Cache-Control: no-store' (or at least 'private, no-cache') on every "
+                            "authenticated or per-user response, and set 'Vary' appropriately. Never serve "
+                            "a response that sets a session cookie as cacheable 'public'."),
+            raw={"url": url, "cookie": cookie, "cache_reason": reason, "confidence": "high",
+                 "verified": True, "verification": f"response sets '{cookie}' and is cacheable ({reason})",
+                 "evidence": ev.from_response(resp, indicator=f"sets session cookie '{cookie}'; {reason}")},
+        )]
+    # Not shared-cacheable, but the browser may still store the authenticated body (no `no-store`).
+    if _browser_storable(resp):
+        directives = ",".join(sorted(_cache_directives(resp))) or "no Cache-Control directives"
+        return [Finding(
+            module=MODULE,
+            title="Authenticated Response Lacks 'no-store' (browser-cache weakness)",
+            description=(f"{url} sets a session cookie ('{cookie}') and is not stored by shared caches, "
+                         f"but it also lacks 'Cache-Control: no-store' ({directives}), so a browser will "
+                         "write the authenticated page to its local/disk cache. On a shared or kiosk "
+                         "machine the next user can recover it via the Back button or the on-disk cache "
+                         "(WSTG-ATHN-06). Detection is passive — Hades read the response's cache "
+                         "directives."),
+            severity=Severity.LOW,
+            recommendation=("Add 'Cache-Control: no-store' to authenticated / per-user responses; "
+                            "'private' alone does not stop the browser from caching the body."),
+            raw={"url": url, "cookie": cookie, "cache_directives": directives,
+                 "wstg": "WSTG-ATHN-06", "browser_cache": True, "confidence": "high",
+                 "verified": True,
+                 "verification": f"response sets '{cookie}' and omits Cache-Control: no-store",
+                 "evidence": ev.from_response(
+                     resp, indicator=f"sets session cookie '{cookie}'; no 'no-store' ({directives})")},
+        )]
+    return []
 
 
 def _deception_probe(engine: ScanEngine, url: str, base: httpx.Response) -> Finding | None:
@@ -195,9 +235,7 @@ def run(engine: ScanEngine) -> list[Finding]:
             continue
         if resp is None:
             continue
-        f = _audit_response(url, resp)
-        if f:
-            findings.append(f)
+        findings.extend(_audit_response(url, resp))
         # Remember the first session-cookie page as the deception-probe base.
         if deception_base is None and _session_cookie(resp):
             deception_base = (url, resp)
