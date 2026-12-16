@@ -13,6 +13,7 @@ a GraphQL-shaped error), then reports:
 
 * endpoint present → INFO,
 * introspection enabled (schema types returned) → MEDIUM (schema disclosure),
+* introspection also reachable over a `?query={__schema…}` GET → LOW (CORS simple request / cacheable),
 * query batching with no per-request cap (a small aliased array POST is answered in full) → LOW
   (DoS amplifier / rate-limit bypass),
 * missing query-depth limit (a bounded ~depth-6 nested query is resolved rather than rejected) → LOW
@@ -199,6 +200,26 @@ def _alias_cap_missing(engine: ScanEngine, url: str) -> bool | None:
     return True if resolved == _ALIAS_N else None
 
 
+def _introspection_over_get(engine: ScanEngine, url: str) -> bool:
+    """True when the full introspection schema is returned over a ``GET ?query=`` request.
+
+    The POST introspection check above proves the schema is downloadable; this one request shows it
+    is reachable over GET too. That matters beyond the POST case: a GET is a CORS 'simple request'
+    (no preflight, so cross-origin readable where CORS is permissive) and its response is cacheable
+    by browsers/CDNs, so the schema can be fetched by a plain link and stored in caches. One bounded
+    request reusing the same benign, types-only introspection query.
+    """
+    try:
+        resp = engine.request("GET", url, params={"query": _INTROSPECT_Q},
+                              headers={"Accept": "application/json"})
+    except httpx.HTTPError as exc:
+        logger.debug(f"graphql_detect: introspection GET {url} → {exc}")
+        return False
+    data = _as_json(resp)
+    schema = (data or {}).get("data", {}).get("__schema") if isinstance(data, dict) else None
+    return isinstance(schema, dict) and bool(schema.get("types"))
+
+
 def _csrf_vectors(engine: ScanEngine, url: str) -> list[str]:
     """Which CSRF-able 'simple request' transports the endpoint accepts (form-POST / GET query).
 
@@ -291,6 +312,26 @@ def _probe_endpoint(engine: ScanEngine, url: str) -> list[Finding]:
                  "verification": "full schema returned by a standard introspection query",
                  "evidence": ev.from_response(intro, indicator=f"__schema returned {type_count} types")},
         ))
+
+        # Introspection also reachable over a GET ?query= request (CORS simple request / cacheable).
+        if _introspection_over_get(engine, url):
+            findings.append(Finding(
+                module=MODULE,
+                title=f"GraphQL Introspection Reachable over GET: {urlparse(url).path or '/'}",
+                description=(f"The full introspection schema at {url} is returned over a GET "
+                             "`?query={__schema…}` request, not only over POST. A GET is a CORS "
+                             "'simple request' (no preflight), so the schema is readable cross-origin "
+                             "wherever CORS is permissive, and GET responses are cacheable — a browser "
+                             "or CDN may store and replay the schema. It is also fetchable with a plain "
+                             "link. Hades sent one bounded, types-only introspection query."),
+                severity=Severity.LOW,
+                recommendation=("Disable introspection in production; if a GraphQL GET endpoint is "
+                                "required, reject `__schema`/`__type` over GET and send "
+                                "`Cache-Control: no-store` so the schema is not cached."),
+                cwe="CWE-200",
+                raw={"endpoint": url, "transport": "GET", "confidence": "high", "verified": True,
+                     "verification": "a GET ?query={__schema…} request returned the full schema"},
+            ))
 
     # Query batching with no per-request operation cap → a DoS amplifier (one HTTP request, N runs).
     answered = _batch_answered(engine, url)
