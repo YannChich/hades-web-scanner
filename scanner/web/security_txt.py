@@ -16,7 +16,9 @@ rate-limiting and auth all apply), parses its fields per RFC 9116 and reports:
 * **missing ``Contact``** — the one mandatory channel is absent, so the file is unusable (MEDIUM);
 * **missing / malformed / past ``Expires``** — the file is stale and tooling should ignore it (LOW→MEDIUM);
 * **``Expires`` too far out** — RFC recommends < 1 year, long-lived files drift out of date (LOW);
-* **served without HTTPS or not as text** — RFC requires an HTTPS ``text/plain`` resource (LOW).
+* **served without HTTPS or not as text** — RFC requires an HTTPS ``text/plain`` resource (LOW);
+* **non-HTTPS ``Contact`` / ``Canonical`` URL** — a web URI in these fields served over plain HTTP
+  can be tampered with, redirecting a disclosure to an attacker (RFC 9116 §2.5.2/§2.5.3) (LOW).
 
 It also surfaces the declared ``Contact`` / ``Policy`` / ``Encryption`` endpoints as recon context
 and notes whether the file is PGP-signed. No field value is treated as a secret; the file is public
@@ -43,6 +45,23 @@ _MAX_EXPIRY_DAYS = 366
 
 # Fields whose values point at a disclosure endpoint worth surfacing as recon context.
 _RECON_FIELDS = ("contact", "policy", "encryption", "acknowledgments", "hiring", "canonical")
+
+# RFC 9116 §2.5.2 (Canonical) and §2.5.3 (Contact): a web URI in these fields MUST use https so the
+# value cannot be tampered with in transit. mailto:/tel: Contact URIs are not web URIs and are fine.
+_HTTPS_FIELDS = ("contact", "canonical")
+
+
+def _insecure_web_uris(fields: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Return {field: [plain-http values]} for fields whose values should be HTTPS web URIs.
+
+    Only ``http://`` values are flagged. ``https://`` is compliant, and non-web schemes such as
+    ``mailto:`` / ``tel:`` (valid Contact URIs) are ignored."""
+    insecure: dict[str, list[str]] = {}
+    for field in _HTTPS_FIELDS:
+        bad = [v for v in fields.get(field, []) if v.lower().startswith("http://")]
+        if bad:
+            insecure[field] = bad
+    return insecure
 
 
 def _looks_like_html(text: str) -> bool:
@@ -211,6 +230,24 @@ def _posture_findings(location: str, canonical: bool, resp: httpx.Response,
                 Severity.LOW,
                 "Set Expires to less than a year out and refresh it periodically.",
                 {"location": location, "expires": expires[0], "confidence": "high"}))
+
+    # Web URIs in Contact / Canonical must be HTTPS (RFC 9116 §2.5.2 / §2.5.3): a plain-http
+    # disclosure endpoint can be tampered with in transit, redirecting a report to an attacker.
+    insecure = _insecure_web_uris(fields)
+    if insecure:
+        bad_fields = ", ".join(sorted(f.capitalize() for f in insecure))
+        all_values = [v for vs in insecure.values() for v in vs]
+        findings.append(Finding(
+            MODULE, "security.txt Uses a Non-HTTPS Contact/Canonical URL",
+            f"The security.txt {bad_fields} field points at a plain-http URL "
+            f"({', '.join(all_values[:3])}). RFC 9116 requires web URIs in these fields to use "
+            "HTTPS so the disclosure endpoint cannot be tampered with in transit; over plain HTTP "
+            "a report could be silently redirected to an attacker.",
+            Severity.LOW,
+            "Use https:// URLs for every web-based Contact and for the Canonical field "
+            "(mailto:/tel: Contact URIs are fine).",
+            {"location": location, "insecure_fields": sorted(insecure),
+             "insecure_urls": all_values[:10], "confidence": "high"}))
 
     return findings
 
