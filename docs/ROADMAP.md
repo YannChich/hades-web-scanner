@@ -463,13 +463,17 @@ natively for Hades' Python CLI architecture — no code is copied.
 > posture surface is very mature; these are the next high-value, detection-first gaps verified absent
 > on 2026-12-17, keeping the three-track rotation and the detection-first / `--exploit`-gated discipline.
 
-- [ ] **Track-1 — `cors_check` `Access-Control-Allow-Headers` reflection.** Some servers reflect the
+- [x] **Track-1 — `cors_check` `Access-Control-Allow-Headers` reflection.** Some servers reflect the
   requested `Access-Control-Request-Headers` verbatim into `Access-Control-Allow-Headers` on a
   preflight. Where the preflight also reflects the attacker origin with credentials, a reflected
   `Allow-Headers` lets an attacker page send arbitrary custom headers (e.g. an auth header) on the
   credentialed cross-origin request. Extend `_check_preflight` to send a distinctive
   `Access-Control-Request-Headers: x-hades-probe` and flag the verbatim reflection (LOW; MEDIUM with a
   reflected credentialed origin). One extra bounded OPTIONS, detection-only, low-FP.
+  *(Shipped 2026-12-17: the existing preflight now requests a made-up `x-hades-cors-probe` header; when
+  the server echoes it back into `Access-Control-Allow-Headers` (not `*`), `_check_preflight` flags
+  verbatim reflection as an over-permissive issue — reusing the same severity logic (LOW, MEDIUM when
+  the origin is reflected with credentials). No extra request. +1 test.)*
 - [ ] **Track-1 — `headers_check` CSP `report-only` + enforcing split inconsistency.** When a site
   sends BOTH an enforcing `Content-Security-Policy` and a `Content-Security-Policy-Report-Only`, and
   the enforcing one is materially weaker than the report-only one (e.g. report-only forbids
@@ -613,6 +617,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-17 — **Track-1: `cors_check` — verbatim `Access-Control-Allow-Headers` reflection.** The
+  preflight now requests a made-up `x-hades-cors-probe` header; a server that echoes it back into
+  `Access-Control-Allow-Headers` (rather than `*` or a real allowlist entry) is reflecting requested
+  headers verbatim, letting an attacker page send arbitrary custom headers cross-origin — flagged as an
+  over-permissive issue (LOW, MEDIUM when the origin is reflected with credentials). No extra request. +1 test.
 - 2026-12-17 — **Track-3: `cookie_analysis` — persistent session cookie (CWE-539).** A session/auth
   cookie persisted to disk with a long lifetime (Max-Age/parsed Expires > 1 day) rather than being a
   browser-session cookie is now flagged LOW — it survives a browser restart and is recoverable on a
