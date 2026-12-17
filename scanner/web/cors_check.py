@@ -65,6 +65,12 @@ def _acac(resp: httpx.Response) -> bool:
 
 _DANGEROUS_METHODS = {"PUT", "DELETE", "PATCH"}
 
+# A distinctive, non-standard request-header name. A server that returns it in Access-Control-Allow-
+# Headers is reflecting the requested headers verbatim (rather than echoing a real allowlist entry),
+# which — like Allow-Headers: * — lets an attacker page send arbitrary custom headers on a
+# cross-origin request. Using a made-up name keeps this unambiguous and low-FP.
+_PROBE_HEADER = "x-hades-cors-probe"
+
 
 def _preflight(engine: ScanEngine) -> httpx.Response | None:
     """One bounded CORS preflight (OPTIONS) with an attacker origin requesting a state-changing method."""
@@ -72,7 +78,7 @@ def _preflight(engine: ScanEngine) -> httpx.Response | None:
         return engine.request("OPTIONS", engine.url, headers={
             "Origin": _EVIL_ORIGIN,
             "Access-Control-Request-Method": "DELETE",
-            "Access-Control-Request-Headers": "x-requested-with",
+            "Access-Control-Request-Headers": _PROBE_HEADER,
         })
     except httpx.HTTPError as exc:
         logger.debug(f"cors_check: preflight OPTIONS failed: {exc}")
@@ -104,6 +110,11 @@ def _check_preflight(engine: ScanEngine) -> Finding | None:
             issues.append("state-changing methods allowed cross-origin: " + ", ".join(dangerous))
     if headers_raw.strip() == "*":
         issues.append("Access-Control-Allow-Headers: * (any request header)")
+    elif _PROBE_HEADER in {t.strip().lower() for t in headers_raw.split(",")}:
+        # The server echoed our made-up requested header back into Allow-Headers → it reflects the
+        # requested headers verbatim, so an attacker can get any custom header allowed cross-origin.
+        issues.append(
+            f"Access-Control-Allow-Headers reflects the requested header verbatim ('{_PROBE_HEADER}')")
     if not issues:
         return None
 
