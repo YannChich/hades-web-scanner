@@ -433,12 +433,18 @@ natively for Hades' Python CLI architecture — no code is copied.
   2026-12-16: `Age>0` (RFC 7234) or a `HIT` in `X-Cache`/`CF-Cache-Status`/`X-Cache-Status`/
   `X-Proxy-Cache`/`X-Drupal-Cache` retitles the finding "Observed Served From Shared Cache" and sets
   `raw.observed_cached`; absent → the plain cacheable MEDIUM. +3 tests, suite 1167 → 1170.)*
-- [ ] **Track-3 — `clickjacking` meta-tag CSP `frame-ancestors` is ineffective.** A CSP delivered via an
+- [x] **Track-3 — `clickjacking` meta-tag CSP `frame-ancestors` is ineffective.** A CSP delivered via an
   HTML `<meta http-equiv="Content-Security-Policy">` tag cannot carry `frame-ancestors` (the directive
   is ignored in meta per spec), so a site whose *only* frame-ancestors lives in a meta tag has no
   clickjacking protection. The module already reads the body; parse a meta CSP, and when the HTTP
   header has no (effective) framing control but a meta CSP's `frame-ancestors` is the apparent defence,
   report the page framable with the meta-only policy called out. Detection-only, low-FP.
+  *(Shipped 2026-12-17: `_meta_csp_frame_ancestors` parses the first `<meta http-equiv=
+  Content-Security-Policy>` tag's `content`; when it carries a `frame-ancestors` that WOULD protect
+  (`'none'` or a concrete allowlist) and no effective header XFO/CSP backs it up, the framable finding
+  calls out the meta-only policy (`raw.meta_frame_ancestors_ineffective`, description, evidence,
+  tailored recommendation). A header CSP takes precedence, and a permissive/absent meta policy is not
+  flagged. +4 tests.)*
 - [ ] **Track-1 — `headers_check` technology/version banner disclosure.** Flag version-bearing response
   headers — `Server: Apache/2.4.49`, `X-Powered-By: PHP/7.4.3`, `X-AspNet-Version`,
   `X-AspNetMvc-Version`, `X-Generator`, `Via` with a product version — as an INFO/LOW information-leak
@@ -568,6 +574,14 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-17 — **Track-3: `clickjacking` — ineffective meta-tag CSP `frame-ancestors`.** A CSP
+  `frame-ancestors` directive delivered through an HTML `<meta http-equiv="Content-Security-Policy">`
+  tag is ignored by browsers (not supported in a meta policy), so a site whose only framing control
+  lives in a meta tag has no clickjacking protection. The module now parses a meta CSP and, when a
+  would-be-protective (`'none'`/concrete-allowlist) meta `frame-ancestors` is the apparent defence
+  with no effective header XFO/CSP, reports the page framable with the meta-only policy called out
+  (`raw.meta_frame_ancestors_ineffective`, description, evidence, tailored recommendation). Low-FP: a
+  header CSP takes precedence and a permissive/absent meta policy is not flagged. +4 tests.
 - 2026-12-16 — **Track-3: `cache_audit` — observed-cached confirmation.** A cacheable session-cookie
   response whose own headers show a cache hit (`Age>0`, `X-Cache`/`CF-Cache-Status`/`X-Cache-Status`/
   `X-Proxy-Cache`/`X-Drupal-Cache` = HIT) is upgraded from "cacheable by policy" to "Observed Served
