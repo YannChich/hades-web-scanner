@@ -29,14 +29,14 @@ _HSTS_MIN = 31536000  # 1 year
 # ---------------------------------------------------------------------------
 
 def _f(title: str, description: str, severity: Severity, recommendation: str,
-       header: str, value: str | None, confidence: str = "high", **extra) -> Finding:
+       header: str, value: str | None, confidence: str = "high", cwe: str = "", **extra) -> Finding:
     raw = {"header": header, "value": value, "confidence": confidence}
     raw.update(extra)
     # Evidence is the exact header state that triggered the finding (present+value, or absent).
     raw.setdefault("evidence", [f"response header '{header}': {ev.note(value)[:160]}" if value
                                 else f"response header '{header}': absent"])
     return Finding(module=MODULE, title=title, description=description,
-                   severity=severity, recommendation=recommendation, raw=raw)
+                   severity=severity, recommendation=recommendation, cwe=cwe, raw=raw)
 
 
 def _present(label: str, header: str, value: str) -> Finding:
@@ -324,6 +324,24 @@ _DISCLOSURE: list[tuple[str, str, str]] = [
 
 _VERSION_RE = re.compile(r"\d+\.\d+")
 
+# A product token carrying a version, e.g. 'Apache/2.4.49', 'varnish/6.0' — the leak worth flagging in
+# a Via header. The leading HTTP protocol version in a Via entry ('1.1 proxy') is NOT a product leak,
+# so the 'HTTP' pseudonym is excluded; a bare proxy pseudonym with no version is not flagged either.
+_PRODUCT_VERSION_RE = re.compile(r"\b([A-Za-z][\w.-]*)/(\d+(?:\.\d+)+)")
+
+# CWE-200 (Exposure of Sensitive Information) is the accurate tag for a version/banner leak — a precise
+# version hands an attacker a CVE shortlist — rather than the module-default CWE-693.
+_DISCLOSURE_CWE = "CWE-200"
+
+
+def _via_version_leak(via: str) -> str | None:
+    """Return the first product/version token leaked in a Via header, ignoring the HTTP protocol
+    version and bare proxy pseudonyms; None when the Via header leaks no product version."""
+    for name, version in _PRODUCT_VERSION_RE.findall(via):
+        if name.upper() != "HTTP":
+            return f"{name}/{version}"
+    return None
+
 
 def _check_disclosure(headers: httpx.Headers) -> list[Finding]:
     findings: list[Finding] = []
@@ -335,7 +353,7 @@ def _check_disclosure(headers: httpx.Headers) -> list[Finding]:
                            f"The Server header reveals software and version: '{server}'.",
                            Severity.LOW,
                            "Suppress the version (e.g. Apache ServerTokens Prod, nginx server_tokens off).",
-                           "server", server))
+                           "server", server, cwe=_DISCLOSURE_CWE))
 
     for header, label, what in _DISCLOSURE:
         value = headers.get(header, "")
@@ -343,7 +361,22 @@ def _check_disclosure(headers: httpx.Headers) -> list[Finding]:
             findings.append(_f(f"Information Disclosure: {label}",
                                f"The {label} header reveals {what}: '{value}'.",
                                Severity.LOW, f"Remove the {label} header from responses.",
-                               header, value))
+                               header, value, cwe=_DISCLOSURE_CWE))
+
+    # Via: a proxy/cache chain header. The leading token of each entry is the HTTP protocol version,
+    # not a leak; flag it only when it also carries a product version (e.g. a 'varnish/6.0' pseudonym
+    # or an '(Apache/2.4.49)' comment), which fingerprints the proxy/cache software for a CVE shortlist.
+    via = headers.get("via", "")
+    if via:
+        leaked = _via_version_leak(via)
+        if leaked:
+            findings.append(_f("Information Disclosure: Via proxy version",
+                               f"The Via header reveals a proxy/cache product and version "
+                               f"('{leaked}') in the chain: '{via}'.",
+                               Severity.LOW,
+                               "Configure the proxy/cache to omit its version from the Via header "
+                               "(e.g. a bare pseudonym without a version, or suppress Via).",
+                               "via", via, cwe=_DISCLOSURE_CWE))
 
     xxp = headers.get("x-xss-protection", "")
     if xxp and not xxp.strip().startswith("0"):
