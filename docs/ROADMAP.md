@@ -445,11 +445,16 @@ natively for Hades' Python CLI architecture — no code is copied.
   calls out the meta-only policy (`raw.meta_frame_ancestors_ineffective`, description, evidence,
   tailored recommendation). A header CSP takes precedence, and a permissive/absent meta policy is not
   flagged. +4 tests.)*
-- [ ] **Track-1 — `headers_check` technology/version banner disclosure.** Flag version-bearing response
+- [x] **Track-1 — `headers_check` technology/version banner disclosure.** Flag version-bearing response
   headers — `Server: Apache/2.4.49`, `X-Powered-By: PHP/7.4.3`, `X-AspNet-Version`,
   `X-AspNetMvc-Version`, `X-Generator`, `Via` with a product version — as an INFO/LOW information-leak
   (CWE-200): a precise version hands an attacker a CVE shortlist. Purely passive, low-FP (only flag a
   header whose value carries a version token, not a bare product name).
+  *(Shipped 2026-12-17: Server/X-Powered-By/X-AspNet(Mvc)-Version/X-Generator were already flagged;
+  this session added `Via` proxy/cache version-leak detection — `_via_version_leak` reports a
+  `product/version` pseudonym (`varnish/6.0`) or comment (`(Apache/2.4.49)`) while ignoring the leading
+  HTTP protocol version and bare pseudonyms (`1.1 vegur`) — and retagged the whole information-
+  disclosure family from the module-default CWE-693 to the accurate CWE-200. +3 tests.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -574,6 +579,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-17 — **Track-1: `headers_check` — `Via` proxy version leak + CWE-200 disclosure tag.** Added
+  version-gated `Via` proxy/cache fingerprint detection (`varnish/6.0` pseudonym or `(Apache/2.4.49)`
+  comment → LOW), ignoring the leading HTTP protocol version and bare pseudonyms (`1.1 vegur`), and
+  retagged the whole information-disclosure family (Server/X-Powered-By/X-AspNet*/X-Generator/Via) from
+  the module-default CWE-693 to the accurate CWE-200 (Exposure of Sensitive Information). +3 tests.
 - 2026-12-17 — **Track-3: `clickjacking` — ineffective meta-tag CSP `frame-ancestors`.** A CSP
   `frame-ancestors` directive delivered through an HTML `<meta http-equiv="Content-Security-Policy">`
   tag is ignored by browsers (not supported in a meta policy), so a site whose only framing control
