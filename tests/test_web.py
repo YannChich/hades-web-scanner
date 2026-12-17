@@ -428,6 +428,45 @@ class TestHeadersCheck:
         via = [f for f in run(eng) if f.raw.get("header") == "via"]
         assert via and "Apache/2.4.49" in via[0].description
 
+    def test_hsts_present_over_http_is_flagged_ignored(self):
+        """An HSTS header on a plain-HTTP response is ignored by browsers → flag it LOW, not INFO."""
+        from scanner.engine import ScanEngine
+        from scanner.web.headers_check import run
+
+        eng = ScanEngine("http://example.com", rate_delay=0)
+        eng._client = httpx.Client(
+            transport=MockTransport(
+                {
+                    "http://example.com": httpx.Response(
+                        200,
+                        text="<html></html>",
+                        headers={"strict-transport-security": "max-age=31536000"},
+                    )
+                }
+            ),
+            follow_redirects=True,
+            verify=False,
+        )
+        hsts = [f for f in run(eng) if f.raw.get("header") == "strict-transport-security"]
+        assert hsts and hsts[0].severity == Severity.LOW
+        assert hsts[0].raw.get("hsts_over_http") is True
+        assert "ignore" in hsts[0].description.lower()
+
+    def test_hsts_absent_over_http_is_info(self):
+        """No HSTS header over HTTP stays an INFO 'not applicable' note (no false LOW)."""
+        from scanner.engine import ScanEngine
+        from scanner.web.headers_check import run
+
+        eng = ScanEngine("http://example.com", rate_delay=0)
+        eng._client = httpx.Client(
+            transport=MockTransport({"http://example.com": httpx.Response(200, text="<html></html>")}),
+            follow_redirects=True,
+            verify=False,
+        )
+        hsts = [f for f in run(eng) if f.raw.get("header") == "strict-transport-security"]
+        assert hsts and hsts[0].severity == Severity.INFO
+        assert not hsts[0].raw.get("hsts_over_http")
+
     def test_via_without_version_not_flagged(self, engine_factory, base_url):
         """A Via header carrying only the HTTP protocol version + a bare pseudonym is not a leak."""
         from scanner.web.headers_check import run

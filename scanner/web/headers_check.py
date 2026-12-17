@@ -184,10 +184,23 @@ def _check_csp(value: str) -> list[Finding]:
 
 def _check_hsts(value: str, is_https: bool) -> list[Finding]:
     if not is_https:
+        # An HSTS header *present* on a plain-HTTP response is silently ignored by browsers (HSTS is
+        # only honoured over a secure transport, RFC 6797 §8.1) — a "looks protected but isn't"
+        # misconfiguration: the operator added HSTS to the HTTP vhost and gains nothing. Call it out
+        # (LOW) rather than reporting a flat "not applicable" INFO, which hides the mistake.
+        if value:
+            return [_f("HSTS: Present but Ignored (HTTP response)",
+                       "A Strict-Transport-Security header is set on a plain-HTTP response, but browsers "
+                       "ignore HSTS received over HTTP (RFC 6797 §8.1) — it only takes effect when served "
+                       "over HTTPS. The header gives a false sense of protection here.",
+                       Severity.LOW,
+                       "Serve the site over HTTPS and send the Strict-Transport-Security header on the "
+                       "HTTPS response; it has no effect on an HTTP response.",
+                       "strict-transport-security", value, hsts_over_http=True)]
         return [_f("HSTS: Not Applicable (HTTP target)",
                    "Strict-Transport-Security is only honoured over HTTPS; the target was scanned over HTTP.",
                    Severity.INFO, "Serve the site over HTTPS and add HSTS there.",
-                   "strict-transport-security", value or None)]
+                   "strict-transport-security", None)]
     if not value:
         return [_missing("Strict-Transport-Security (HSTS)", "strict-transport-security",
                          Severity.MEDIUM,
