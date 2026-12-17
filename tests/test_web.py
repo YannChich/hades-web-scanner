@@ -1028,6 +1028,89 @@ class TestClickjacking:
         assert f.raw["protected"] is False and f.raw["xfo_ineffective"] is False
         assert f.raw["xfo_value"] is None
 
+    def test_meta_only_frame_ancestors_is_framable_and_flagged(self, engine_factory, base_url):
+        """frame-ancestors in a <meta> CSP is ignored by browsers → framable, meta policy called out."""
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text=(
+                        "<html><head>"
+                        "<meta http-equiv=\"Content-Security-Policy\" "
+                        "content=\"frame-ancestors 'none'\">"
+                        "</head><body></body></html>"
+                    ),
+                ),
+            }
+        )
+        f = run(eng)[0]
+        assert f.raw["protected"] is False
+        assert f.raw["meta_frame_ancestors_ineffective"] is True
+        assert "'none'" in f.raw["meta_frame_ancestors"]
+        assert any("meta-tag CSP frame-ancestors" in e and "IGNORED" in e for e in f.raw["evidence"])
+        assert "meta" in f.description.lower()
+        assert "meta" in f.recommendation.lower()
+
+    def test_meta_frame_ancestors_ignored_when_header_csp_present(self, engine_factory, base_url):
+        """A real header CSP frame-ancestors takes precedence; the meta duplicate is not called out."""
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text=(
+                        "<html><head><meta http-equiv=\"Content-Security-Policy\" "
+                        "content=\"frame-ancestors 'none'\"></head></html>"
+                    ),
+                    headers={"content-security-policy": "frame-ancestors https:"},
+                ),
+            }
+        )
+        f = run(eng)[0]
+        # Header CSP is scheme-wide → still framable, but the finding is about the header, not the meta.
+        assert f.raw["protected"] is False
+        assert f.raw["meta_frame_ancestors_ineffective"] is False
+
+    def test_meta_frame_ancestors_permissive_not_flagged(self, engine_factory, base_url):
+        """A meta frame-ancestors that would not protect anyway is not reported as the lost defence."""
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text=(
+                        "<html><head><meta http-equiv='content-security-policy' "
+                        "content='frame-ancestors *'></head></html>"
+                    ),
+                ),
+            }
+        )
+        f = run(eng)[0]
+        assert f.raw["protected"] is False
+        assert f.raw["meta_frame_ancestors_ineffective"] is False
+
+    def test_meta_csp_without_frame_ancestors_not_flagged(self, engine_factory, base_url):
+        """A meta CSP carrying other directives but no frame-ancestors must not false-positive."""
+        from scanner.web.clickjacking import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text=(
+                        "<html><head><meta http-equiv=\"Content-Security-Policy\" "
+                        "content=\"default-src 'self'; script-src 'self'\"></head></html>"
+                    ),
+                ),
+            }
+        )
+        f = run(eng)[0]
+        assert f.raw["meta_frame_ancestors_ineffective"] is False
+
 
 class TestBlacklistCheck:
     def test_listed_ip_is_flagged(self, base_url, monkeypatch):
