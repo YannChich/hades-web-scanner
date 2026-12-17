@@ -4,6 +4,62 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-17 — 5 améliorations « ça a l'air protégé mais ça ne l'est pas »
+
+Aujourd'hui j'ai terminé les 2 dernières tâches « prêtes à faire » de la feuille de route, puis — comme
+la consigne m'y autorise — j'ai ajouté 3 améliorations utiles que j'ai jugées moi-même, et proposé de
+nouvelles idées pour les prochaines sessions. Un fil rouge relie presque tout : des protections que le
+site croit avoir, mais que le navigateur ignore en réalité. Tout reste « détection d'abord » : Hades
+regarde et signale, il n'attaque pas. Rien n'a été lancé contre une vraie cible — je développe l'outil
+et je le teste avec des réponses de serveur simulées.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Clickjacking : Hades repère une protection mise au mauvais endroit.** Pour empêcher qu'un site
+  malveillant affiche votre page dans un cadre piégé, on peut utiliser une règle `frame-ancestors`.
+  Mais si cette règle est écrite dans le code HTML de la page (une balise `<meta>`) au lieu d'être
+  envoyée par le serveur, les navigateurs l'ignorent totalement. Le site croit être protégé, il ne
+  l'est pas. Hades détecte maintenant ce cas précis et l'explique.
+- **En-têtes : Hades signale les numéros de version qui en disent trop.** Beaucoup de serveurs
+  annoncent leur logiciel ET sa version exacte (ex. `Apache/2.4.49`). C'est un cadeau pour un
+  attaquant : avec la version précise, il sait tout de suite quelles failles connues essayer. J'ai
+  ajouté la détection de l'en-tête `Via` (celui des serveurs relais / caches) quand il laisse fuiter
+  une version, et corrigé l'étiquette technique de toute cette famille de fuites (CWE-200, la bonne).
+- **HSTS : Hades repère une protection HTTPS posée sur une page non sécurisée.** HSTS est une règle qui
+  force un site à n'être visité qu'en HTTPS. Mais si elle est envoyée sur une page en `http://` (non
+  sécurisée), le navigateur l'ignore. Hades le signale au lieu de dire juste « non applicable ».
+- **Cookies : Hades repère un cookie de session qui reste trop longtemps sur le disque.** Un cookie de
+  connexion devrait disparaître quand on ferme le navigateur. Si le site lui met une date d'expiration
+  lointaine, il reste sur l'ordinateur — et sur une machine partagée, quelqu'un d'autre pourrait
+  réutiliser la session. Hades signale maintenant ce cas (au-delà d'1 jour de durée de vie).
+- **CORS : Hades repère un serveur trop permissif qui « renvoie en écho » les en-têtes demandés.** Le
+  CORS décide quels sites extérieurs peuvent parler à l'API. Certains serveurs acceptent docilement
+  n'importe quel en-tête qu'on leur demande (ils le renvoient tel quel). Hades envoie un en-tête bidon
+  et, s'il le voit revenir, signale ce laxisme — un site malveillant pourrait alors glisser ses propres
+  en-têtes dans une requête.
+
+**Les mots nouveaux**
+
+- **`frame-ancestors`** : la règle moderne qui dit « seuls ces sites ont le droit de m'afficher dans un
+  cadre ». Efficace seulement envoyée par le serveur, pas écrite dans le HTML.
+- **HSTS** : une consigne du serveur qui dit au navigateur « ne me visite plus jamais qu'en HTTPS ».
+- **CWE-200** : le code standard pour « fuite d'information » (ici, une version de logiciel révélée).
+- **CORS** : le mécanisme qui autorise (ou pas) un autre site web à lire les réponses de votre API.
+- **Cookie de session persistant** : un cookie de connexion enregistré sur le disque au lieu d'être
+  effacé à la fermeture du navigateur.
+
+**Pourquoi ça compte**
+
+Ces cas « ça a l'air protégé mais ça ne l'est pas » sont parmi les plus traîtres : l'équipe qui gère le
+site est convaincue d'avoir mis la bonne protection, donc personne ne vérifie. Un scanner qui les repère
+précisément (et dit *pourquoi* ça ne marche pas) fait gagner un temps réel à un pentester et rend le
+rapport bien plus crédible qu'un simple « en-tête absent ».
+
+**La suite**
+
+Prochaine tâche prévue : vérifier la cohérence entre une politique de sécurité « en test » (report-only)
+et la vraie politique appliquée, quand les deux sont présentes et que la vraie est plus faible.
+
 ## 2026-12-16 — on affine 4 modules : security.txt, le cache, GraphQL et le clickjacking
 
 Aujourd'hui la feuille de route « prêt à faire » était presque vide (il ne restait qu'une tâche risquée
