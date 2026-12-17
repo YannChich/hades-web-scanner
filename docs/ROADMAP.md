@@ -456,6 +456,37 @@ natively for Hades' Python CLI architecture — no code is copied.
   HTTP protocol version and bare pseudonyms (`1.1 vegur`) — and retagged the whole information-
   disclosure family from the module-default CWE-693 to the accurate CWE-200. +3 tests.)*
 
+> **Fresh backlog (added 2026-12-17, force-de-proposition).** The 2026-12-16 batch is now fully shipped
+> (clickjacking meta-CSP + headers_check version banners landed today, plus an HSTS-over-HTTP
+> accuracy win). The sole remaining older `[ ]` is the HTTP/2-downgrade smuggling indicator
+> (deliberately held — see its note above). An audit this session confirms the header/CSP/CORS/cookie
+> posture surface is very mature; these are the next high-value, detection-first gaps verified absent
+> on 2026-12-17, keeping the three-track rotation and the detection-first / `--exploit`-gated discipline.
+
+- [ ] **Track-1 — `cors_check` `Access-Control-Allow-Headers` reflection.** Some servers reflect the
+  requested `Access-Control-Request-Headers` verbatim into `Access-Control-Allow-Headers` on a
+  preflight. Where the preflight also reflects the attacker origin with credentials, a reflected
+  `Allow-Headers` lets an attacker page send arbitrary custom headers (e.g. an auth header) on the
+  credentialed cross-origin request. Extend `_check_preflight` to send a distinctive
+  `Access-Control-Request-Headers: x-hades-probe` and flag the verbatim reflection (LOW; MEDIUM with a
+  reflected credentialed origin). One extra bounded OPTIONS, detection-only, low-FP.
+- [ ] **Track-1 — `headers_check` CSP `report-only` + enforcing split inconsistency.** When a site
+  sends BOTH an enforcing `Content-Security-Policy` and a `Content-Security-Policy-Report-Only`, and
+  the enforcing one is materially weaker than the report-only one (e.g. report-only forbids
+  `unsafe-inline` but the enforcing policy allows it), note the gap (INFO/LOW) — a common sign the
+  team tested a strong policy in report-only but shipped a weaker enforcing one. Purely passive, reads
+  two headers already fetched, low-FP (only when both are present and the enforcing one is weaker).
+- [ ] **Track-3 — `cookie_analysis` session-cookie `Max-Age`/`Expires` persistence.** A session/auth
+  cookie served with a long-lived `Max-Age`/`Expires` (a persistent cookie rather than a browser-
+  session cookie) stays on disk after the browser closes — a session-lifetime and shared-machine
+  exposure (CWE-539). Flag a session-named cookie with an `Expires`/`Max-Age` far in the future as a
+  LOW hardening note, honouring `__Host-`/`__Secure-` handling already present. Passive, low-FP.
+- [ ] **Track-1 — `http_methods` TRACE / Cross-Site Tracing (XST) indicator.** Confirm whether the
+  server answers `TRACE` by echoing the request (a 200 with the request reflected) — the Cross-Site
+  Tracing precondition that can expose `HttpOnly` cookies / auth headers via a reflected request
+  (CWE-693/CWE-200). One safe, non-mutating `TRACE` probe; flag only on a genuine echo, INFO→LOW.
+  Detection-only, skipped in safe mode.
+
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
 - [x] **XXE detection** (`scanner/vulns/xxe_detect.py`): probe XML-accepting endpoints for external-
@@ -579,6 +610,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-17 — **Track-3: `headers_check` — HSTS served over HTTP is ignored.** An HSTS header present
+  on a plain-HTTP response is silently ignored by browsers (RFC 6797 §8.1) — a "looks protected but
+  isn't" misconfiguration. The HTTP-target branch now flags a *present* HSTS header LOW
+  (`raw.hsts_over_http`) with a call-out that it only takes effect over HTTPS, while an absent header
+  stays the INFO "not applicable" note. +2 tests.
 - 2026-12-17 — **Track-1: `headers_check` — `Via` proxy version leak + CWE-200 disclosure tag.** Added
   version-gated `Via` proxy/cache fingerprint detection (`varnish/6.0` pseudonym or `(Apache/2.4.49)`
   comment → LOW), ignoring the leading HTTP protocol version and bare pseudonyms (`1.1 vegur`), and
