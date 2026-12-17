@@ -8,6 +8,8 @@ Finding per problematic attribute per cookie.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
 import httpx
@@ -257,6 +259,73 @@ def _check_domain(cookie: _Cookie, host: str) -> Finding | None:
     )
 
 
+# A session/auth cookie that outlives the browser session by more than this is treated as a
+# persistent cookie worth flagging (CWE-539). A short "remember me" window is a deliberate design
+# choice and is not flagged, keeping this low-FP. One day in seconds.
+_PERSIST_THRESHOLD = 86400
+
+
+def _persist_seconds(cookie: _Cookie) -> int | None:
+    """Effective lifetime of *cookie* in seconds from now, or None for a non-persistent (browser-
+    session) cookie. Max-Age takes precedence over Expires (RFC 6265 §5.3)."""
+    max_age = cookie.attr_value("max-age")
+    if max_age:
+        try:
+            return int(max_age)
+        except ValueError:
+            return None
+    expires = cookie.attr_value("expires")
+    if expires:
+        try:
+            exp = parsedate_to_datetime(expires)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if exp is None:
+            return None
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        return int((exp - datetime.now(timezone.utc)).total_seconds())
+    return None
+
+
+def _check_persistence(cookie: _Cookie) -> Finding | None:
+    """Flag a session/auth cookie persisted to disk with a long lifetime (CWE-539).
+
+    A session cookie should be a browser-session cookie (no Max-Age/Expires) so it is dropped when the
+    browser closes. A long-lived Max-Age/Expires writes it to disk, where it survives a browser restart
+    and is recoverable on a shared/kiosk machine, lengthening the window for session theft.
+    """
+    if not cookie.is_session:
+        return None
+    seconds = _persist_seconds(cookie)
+    if seconds is None or seconds <= _PERSIST_THRESHOLD:
+        return None
+    days = seconds // 86400
+    lifetime = f"{days} day(s)" if days else f"{seconds} second(s)"
+    return Finding(
+        module=MODULE,
+        title=f"Persistent Session Cookie: {cookie.name}",
+        description=(
+            f"The session/auth cookie '{cookie.name}' is persisted to disk with a long lifetime "
+            f"(~{lifetime}) via Max-Age/Expires, rather than being a browser-session cookie that is "
+            "cleared when the browser closes. A persistent session cookie survives a browser restart "
+            "and can be recovered from disk on a shared or kiosk machine, widening the window for "
+            "session hijacking."
+        ),
+        severity=Severity.LOW,
+        recommendation=(
+            "Issue session/auth cookies as browser-session cookies (omit Max-Age/Expires) so they are "
+            "dropped when the browser closes, and keep server-side session lifetimes short. Use a "
+            "persistent cookie only for an explicit, separately-scoped 'remember me' token."
+        ),
+        cwe="CWE-539",
+        raw={"cookie": cookie.name, "issue": "persistent_session", "session": True,
+             "lifetime_seconds": seconds, "raw": cookie.raw,
+             "evidence": [f"Set-Cookie: {ev.note(cookie.raw)[:160]}",
+                          f"effective lifetime ~{lifetime} (> {_PERSIST_THRESHOLD}s) → persisted to disk"]},
+    )
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     findings: list[Finding] = []
 
@@ -285,7 +354,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     for cookie in cookies:
         for finding in (_check_secure(cookie, is_https), _check_httponly(cookie),
                         _check_samesite(cookie), _check_prefix(cookie),
-                        _check_domain(cookie, host)):
+                        _check_domain(cookie, host), _check_persistence(cookie)):
             if finding:
                 findings.append(finding)
 
