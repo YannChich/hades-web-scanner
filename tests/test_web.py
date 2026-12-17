@@ -983,6 +983,30 @@ class TestCookieAnalysis:
         out = self._run(["sessionid=abc; Secure; SameSite=Lax; Path=/"])
         assert not [x for x in out if x.raw.get("issue") == "broad_domain_scope"]
 
+    def test_persistent_session_cookie_maxage_flagged_low(self):
+        out = self._run(["sessionid=abc; Secure; SameSite=Lax; Path=/; Max-Age=2592000"])
+        f = [x for x in out if x.raw.get("issue") == "persistent_session"]
+        assert f and f[0].severity == Severity.LOW and f[0].cwe == "CWE-539"
+        assert f[0].raw["lifetime_seconds"] == 2592000
+
+    def test_persistent_session_cookie_expires_flagged(self):
+        out = self._run(["sid=abc; Secure; Path=/; Expires=Wed, 09 Jun 2099 10:18:14 GMT"])
+        assert [x for x in out if x.raw.get("issue") == "persistent_session"]
+
+    def test_browser_session_cookie_not_flagged_persistent(self):
+        """No Max-Age/Expires → a browser-session cookie, which is the safe default."""
+        out = self._run(["sessionid=abc; Secure; SameSite=Lax; Path=/"])
+        assert not [x for x in out if x.raw.get("issue") == "persistent_session"]
+
+    def test_short_lived_session_cookie_not_flagged_persistent(self):
+        """A short Max-Age (under the 1-day threshold) is a deliberate choice, not flagged."""
+        out = self._run(["sessionid=abc; Secure; SameSite=Lax; Path=/; Max-Age=600"])
+        assert not [x for x in out if x.raw.get("issue") == "persistent_session"]
+
+    def test_persistent_non_session_cookie_not_flagged(self):
+        out = self._run(["prefs=dark; Secure; Path=/; Max-Age=31536000"])
+        assert not [x for x in out if x.raw.get("issue") == "persistent_session"]
+
     def test_tracking_cookie_with_domain_not_flagged(self):
         # Broad scope on a non-session cookie is negligible -> stays low-FP, no finding.
         out = self._run(["_ga=GA1; Secure; SameSite=Lax; Domain=t.test"])
