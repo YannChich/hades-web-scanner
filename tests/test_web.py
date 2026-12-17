@@ -1409,6 +1409,26 @@ class TestCorsCheck:
         assert pf and pf[0].severity == Severity.MEDIUM          # reflected + credentials → MEDIUM
         assert any("every method" in i for i in pf[0].raw["issues"])
 
+    def test_preflight_reflects_requested_header_flagged(self, base_url):
+        """A preflight that echoes the requested header verbatim into Allow-Headers → over-permissive."""
+        import scanner.web.cors_check as cors
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                headers = {"content-type": "text/html"}
+                if request.method == "OPTIONS":
+                    requested = request.headers.get("access-control-request-headers", "")
+                    headers.update({"access-control-allow-origin": request.headers.get("Origin", ""),
+                                    "access-control-allow-methods": "GET, POST",
+                                    # Reflect the requested header back verbatim (not '*').
+                                    "access-control-allow-headers": requested})
+                return httpx.Response(204 if request.method == "OPTIONS" else 200, text="", headers=headers)
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        pf = [x for x in cors.run(eng) if "Over-Permissive Preflight" in x.title]
+        assert pf and any("reflects the requested header verbatim" in i for i in pf[0].raw["issues"])
+
     def test_preflight_state_changing_method_flagged_low(self, base_url):
         """A preflight allowing DELETE (no credentials) is a LOW hygiene finding."""
         import scanner.web.cors_check as cors
