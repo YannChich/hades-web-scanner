@@ -476,16 +476,19 @@ natively for Hades' Python CLI architecture — no code is copied.
   `unsafe-inline` but the enforcing policy allows it), note the gap (INFO/LOW) — a common sign the
   team tested a strong policy in report-only but shipped a weaker enforcing one. Purely passive, reads
   two headers already fetched, low-FP (only when both are present and the enforcing one is weaker).
-- [ ] **Track-3 — `cookie_analysis` session-cookie `Max-Age`/`Expires` persistence.** A session/auth
+- [x] **Track-3 — `cookie_analysis` session-cookie `Max-Age`/`Expires` persistence.** A session/auth
   cookie served with a long-lived `Max-Age`/`Expires` (a persistent cookie rather than a browser-
   session cookie) stays on disk after the browser closes — a session-lifetime and shared-machine
   exposure (CWE-539). Flag a session-named cookie with an `Expires`/`Max-Age` far in the future as a
   LOW hardening note, honouring `__Host-`/`__Secure-` handling already present. Passive, low-FP.
-- [ ] **Track-1 — `http_methods` TRACE / Cross-Site Tracing (XST) indicator.** Confirm whether the
-  server answers `TRACE` by echoing the request (a 200 with the request reflected) — the Cross-Site
-  Tracing precondition that can expose `HttpOnly` cookies / auth headers via a reflected request
-  (CWE-693/CWE-200). One safe, non-mutating `TRACE` probe; flag only on a genuine echo, INFO→LOW.
-  Detection-only, skipped in safe mode.
+  *(Shipped 2026-12-17: `_check_persistence` flags a session/auth cookie whose effective lifetime
+  (`Max-Age`, else a parsed `Expires`, Max-Age taking precedence per RFC 6265) exceeds 1 day — LOW,
+  CWE-539. A browser-session cookie (no Max-Age/Expires), a short-lived one (<1 day), and any
+  non-session cookie are not flagged, keeping it low-FP. +5 tests.)*
+
+> *Note (2026-12-17): the proposed "Track-1 — `http_methods` TRACE / XST indicator" was found already
+> implemented (`_verify_trace` confirms XST by echo, MEDIUM) during this session's audit, so it is not
+> listed as an open item.*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -610,6 +613,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-17 — **Track-3: `cookie_analysis` — persistent session cookie (CWE-539).** A session/auth
+  cookie persisted to disk with a long lifetime (Max-Age/parsed Expires > 1 day) rather than being a
+  browser-session cookie is now flagged LOW — it survives a browser restart and is recoverable on a
+  shared/kiosk machine, widening the session-theft window. Browser-session, short-lived (<1 day) and
+  non-session cookies are not flagged. +5 tests.
 - 2026-12-17 — **Track-3: `headers_check` — HSTS served over HTTP is ignored.** An HSTS header present
   on a plain-HTTP response is silently ignored by browsers (RFC 6797 §8.1) — a "looks protected but
   isn't" misconfiguration. The HTTP-target branch now flags a *present* HSTS header LOW
