@@ -388,6 +388,63 @@ class TestHeadersCheck:
         assert any("server" in f.raw.get("header", "") for f in disclosure)
         assert any(f.raw.get("header") == "x-powered-by" for f in disclosure)
         assert all(f.severity == Severity.LOW for f in disclosure)
+        # A version/banner leak is an information-exposure issue (CWE-200), not a protection gap.
+        assert all(f.cwe == "CWE-200" for f in disclosure)
+
+    def test_via_product_version_disclosure_is_flagged(self, engine_factory, base_url):
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'",
+                        "via": "1.1 varnish/6.0",
+                    },
+                ),
+            }
+        )
+        via = [f for f in run(eng) if f.raw.get("header") == "via"]
+        assert via and via[0].severity == Severity.LOW and via[0].cwe == "CWE-200"
+        assert "varnish/6.0" in via[0].description
+
+    def test_via_in_comment_disclosure_is_flagged(self, engine_factory, base_url):
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'",
+                        "via": "1.1 edge.example.com (Apache/2.4.49)",
+                    },
+                ),
+            }
+        )
+        via = [f for f in run(eng) if f.raw.get("header") == "via"]
+        assert via and "Apache/2.4.49" in via[0].description
+
+    def test_via_without_version_not_flagged(self, engine_factory, base_url):
+        """A Via header carrying only the HTTP protocol version + a bare pseudonym is not a leak."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": "default-src 'self'",
+                        "via": "1.1 vegur",
+                    },
+                ),
+            }
+        )
+        assert not [f for f in run(eng) if f.raw.get("header") == "via"]
 
     def test_xfo_covered_by_csp_frame_ancestors(self, engine_factory, base_url):
         """Missing X-Frame-Options is only Info when CSP frame-ancestors is set."""
