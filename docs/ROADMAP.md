@@ -474,12 +474,18 @@ natively for Hades' Python CLI architecture — no code is copied.
   the server echoes it back into `Access-Control-Allow-Headers` (not `*`), `_check_preflight` flags
   verbatim reflection as an over-permissive issue — reusing the same severity logic (LOW, MEDIUM when
   the origin is reflected with credentials). No extra request. +1 test.)*
-- [ ] **Track-1 — `headers_check` CSP `report-only` + enforcing split inconsistency.** When a site
+- [x] **Track-1 — `headers_check` CSP `report-only` + enforcing split inconsistency.** When a site
   sends BOTH an enforcing `Content-Security-Policy` and a `Content-Security-Policy-Report-Only`, and
   the enforcing one is materially weaker than the report-only one (e.g. report-only forbids
   `unsafe-inline` but the enforcing policy allows it), note the gap (INFO/LOW) — a common sign the
   team tested a strong policy in report-only but shipped a weaker enforcing one. Purely passive, reads
   two headers already fetched, low-FP (only when both are present and the enforcing one is weaker).
+  *(Shipped 2026-12-18: refactored the per-directive weakness logic out of `_check_csp` into a pure
+  `_csp_weaknesses` helper, then added `_check_csp_report_only_split` — it diffs the two policies'
+  weakness sets and flags every protection gap the enforcing policy has but the Report-Only policy has
+  already closed. Severity caps at LOW (INFO when only LOW-level directives differ); nothing fires
+  unless both headers are present and the enforcing one is strictly weaker on ≥1 directive. +4 tests,
+  suite 1185 → 1189.)*
 - [x] **Track-3 — `cookie_analysis` session-cookie `Max-Age`/`Expires` persistence.** A session/auth
   cookie served with a long-lived `Max-Age`/`Expires` (a persistent cookie rather than a browser-
   session cookie) stays on disk after the browser closes — a session-lifetime and shared-machine
@@ -617,6 +623,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-18 — **Track-1: `headers_check` — CSP enforcing-weaker-than-Report-Only split.** Extracted
+  the per-directive weakness logic into a pure `_csp_weaknesses` helper and added
+  `_check_csp_report_only_split`, which flags (INFO/LOW) every protection gap an enforcing CSP has but
+  the Report-Only policy served alongside it has already closed — catching the common "tested strong in
+  report-only, shipped weaker enforcing" mistake. Passive, low-FP. +4 tests (1185 → 1189).
 - 2026-12-17 — **Track-1: `cors_check` — verbatim `Access-Control-Allow-Headers` reflection.** The
   preflight now requests a made-up `x-hades-cors-probe` header; a server that echoes it back into
   `Access-Control-Allow-Headers` (rather than `*` or a real allowlist entry) is reflecting requested
