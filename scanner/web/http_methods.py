@@ -13,6 +13,8 @@ proves the risk where it can do so safely:
   • DELETE → never tested (it would be destructive); reported as advertised-only (Medium,
             verify manually).
   • CONNECT/PATCH → advertised-only (Medium/Low).
+  • WebDAV → an explicit `DAV:` compliance header (Medium) or WebDAV verbs in Allow (Low),
+    read passively from the OPTIONS response; no WebDAV write is ever attempted.
 
 Active write tests run only outside the 'passive' profile and outside safe mode, so the
 module stays read-only when it is supposed to.
@@ -32,6 +34,64 @@ MODULE = "http_methods"
 def _parse_allow(headers: httpx.Headers) -> set[str]:
     raw = headers.get("allow", "") or headers.get("public", "")
     return {m.strip().upper() for m in raw.split(",") if m.strip()}
+
+
+# WebDAV (RFC 4918) methods. Their presence — or an explicit `DAV:` compliance-class response header —
+# means a WebDAV surface is exposed: a much larger attack surface (file write via PUT/MKCOL/COPY/MOVE,
+# locking, property enumeration) that is frequently left unauthenticated or over-permissioned.
+_WEBDAV_METHODS: frozenset[str] = frozenset({
+    "PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK",
+    "VERSION-CONTROL", "REPORT", "CHECKOUT", "CHECKIN", "UNCHECKOUT",
+    "MKWORKSPACE", "UPDATE", "LABEL", "MERGE", "BASELINE-CONTROL", "MKACTIVITY",
+    "ORDERPATCH", "ACL", "SEARCH", "BIND", "UNBIND", "REBIND", "MKREDIRECTREF",
+})
+
+
+def _check_webdav(options: httpx.Response, advertised: set[str]) -> Finding | None:
+    """Flag an exposed WebDAV surface from the already-fetched OPTIONS response.
+
+    Detection-only and low-FP: an explicit ``DAV:`` response header (RFC 4918 §10.1) is an
+    unambiguous WebDAV advertisement, and WebDAV verbs in the ``Allow`` header corroborate it. No
+    extra request and no write is attempted — PUT upload stays behind `_verify_put` and its gates.
+    """
+    dav_header = options.headers.get("dav", "").strip()
+    dav_methods = sorted(advertised & _WEBDAV_METHODS)
+    if not dav_header and not dav_methods:
+        return None
+
+    evidence: list[str] = []
+    if dav_header:
+        evidence.append(f"response header 'DAV': {dav_header[:120]}")
+    if dav_methods:
+        evidence.append(f"WebDAV methods in Allow: {', '.join(dav_methods)}")
+
+    # An explicit DAV compliance header is a confident, server-confirmed advertisement → MEDIUM.
+    # WebDAV verbs advertised in Allow with no DAV header are weaker evidence (often declarative) → LOW.
+    if dav_header:
+        classes = f" (compliance class {dav_header})" if dav_header else ""
+        return Finding(
+            MODULE, "WebDAV Enabled",
+            f"The server advertises WebDAV{classes} via the 'DAV' response header"
+            + (f" and the Allow header lists WebDAV verbs ({', '.join(dav_methods)})." if dav_methods
+               else ".")
+            + " WebDAV adds file-management verbs (upload, copy, move, lock, property enumeration) that "
+            "are frequently exposed unauthenticated or over-permissioned, markedly enlarging the "
+            "attack surface.",
+            Severity.MEDIUM,
+            "Disable WebDAV unless it is required; if it is, enforce authentication and restrict it to "
+            "the specific paths and users that need it.",
+            {"webdav": True, "dav_header": dav_header, "methods": dav_methods,
+             "confidence": "high", "evidence": evidence})
+    return Finding(
+        MODULE, "WebDAV Methods Advertised",
+        f"The Allow header lists WebDAV method(s) ({', '.join(dav_methods)}) but the server sent no "
+        "'DAV' compliance header. WebDAV may be partially enabled or the advertisement may be "
+        "declarative; it is worth confirming whether these verbs are actually handled.",
+        Severity.LOW,
+        "Confirm whether WebDAV is intentionally enabled; if not, remove these methods. If it is, "
+        "require authentication and limit the writable paths.",
+        {"webdav": True, "dav_header": "", "methods": dav_methods,
+         "confidence": "medium", "evidence": evidence})
 
 
 # ---------------------------------------------------------------------------
@@ -130,6 +190,11 @@ def run(engine: ScanEngine) -> list[Finding]:
             f"Server advertises the following methods (Allow header): {', '.join(sorted(advertised))}.",
             Severity.INFO, "",
             {"methods": sorted(advertised), "confidence": "high"}))
+
+    # --- WebDAV surface (read-only; reads the DAV header + Allow already fetched) ---
+    webdav = _check_webdav(options, advertised)
+    if webdav is not None:
+        findings.append(webdav)
 
     # --- PUT: verify by actual upload (only when active testing is permitted) ---
     if active_ok:
