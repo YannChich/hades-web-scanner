@@ -190,6 +190,40 @@ def _check_csp(value: str) -> list[Finding]:
     return findings
 
 
+def _check_csp_report_only_split(enforcing: str, report_only: str) -> list[Finding]:
+    """Flag an enforcing CSP that is materially weaker than the Report-Only CSP served alongside it.
+
+    A frequent deployment mistake: a team authors a strong policy, runs it in
+    ``Content-Security-Policy-Report-Only`` to collect violation reports, then ships a *weaker*
+    policy in the enforcing ``Content-Security-Policy`` header — so the protection they tested is
+    not the one browsers actually enforce. We compare the weakness sets of the two policies and
+    report every protection gap the enforcing policy has but the Report-Only policy has already
+    closed. Purely passive (both headers are already fetched) and low-FP: nothing is flagged unless
+    the enforcing policy is strictly weaker on at least one directive.
+    """
+    ro_weak = {label for _, label, _ in _csp_weaknesses(report_only)}
+    weaker = [(sev, label) for sev, label, _ in _csp_weaknesses(enforcing) if label not in ro_weak]
+    if not weaker:
+        return []
+    labels = [label for _, label in weaker]
+    shown = "; ".join(labels)
+    # Severity tracks the worst gap, capped at LOW: this is a defence-in-depth/hygiene signal, not a
+    # directly exploitable issue (the enforcing policy still provides *some* protection).
+    sev = Severity.LOW if any(s is Severity.MEDIUM for s, _ in weaker) else Severity.INFO
+    return [_f(
+        "CSP: Enforcing Policy Weaker Than Report-Only",
+        "The site sends both an enforcing Content-Security-Policy and a "
+        "Content-Security-Policy-Report-Only, but the enforcing policy is materially weaker: it "
+        f"carries protection gap(s) the Report-Only policy does not — {shown}. This is a common sign "
+        "a stronger policy was validated in report-only mode but a weaker one was shipped for "
+        "enforcement, so browsers enforce less than what was tested.",
+        sev,
+        "Promote the (stronger) Report-Only policy to the enforcing Content-Security-Policy header "
+        "once its violation reports are clean, so the policy you validated is the one actually enforced.",
+        "content-security-policy", enforcing,
+        report_only=report_only, weaker_directives=labels)]
+
+
 # ---------------------------------------------------------------------------
 # Strict-Transport-Security — HTTPS-aware analysis
 # ---------------------------------------------------------------------------
@@ -438,6 +472,9 @@ def run(engine: ScanEngine) -> list[Finding]:
     csp_report_only = headers.get("content-security-policy-report-only", "")
     if csp_value:
         findings += _check_csp(csp_value)
+        if csp_report_only:
+            # Both present — flag an enforcing policy weaker than the one tested in report-only mode.
+            findings += _check_csp_report_only_split(csp_value, csp_report_only)
     elif csp_report_only:
         findings.append(_f(
             "Content-Security-Policy: Report-Only (not enforced)",
