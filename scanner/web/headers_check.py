@@ -116,14 +116,17 @@ def _csp_bypassable_sources(script_src: list[str]) -> list[str]:
     return hits
 
 
-def _check_csp(value: str) -> list[Finding]:
-    findings = [_present("Content-Security-Policy", "content-security-policy", value)]
+def _csp_weaknesses(value: str) -> list[tuple[Severity, str, str]]:
+    """Return every weakness in a CSP value as ``(severity, label, recommendation)`` tuples.
+
+    Pure analysis with no Finding construction, so the same logic can back both the enforcing-policy
+    audit (``_check_csp``) and the Report-Only/enforcing split comparison (``_check_csp_report_only_split``).
+    """
     d = _parse_csp(value)
+    out: list[tuple[Severity, str, str]] = []
 
     def add(sev, label, rec):
-        findings.append(_f(f"CSP Weakness: {label}",
-                           f"Content-Security-Policy issue — {label}.",
-                           sev, rec, "content-security-policy", value, weakness=label))
+        out.append((sev, label, rec))
 
     script_src = d.get("script-src", d.get("default-src", []))
     has_nonce_or_hash = any(s.startswith(("'nonce-", "'sha")) for s in script_src)
@@ -175,6 +178,15 @@ def _check_csp(value: str) -> list[Finding]:
     if "frame-ancestors" not in d:
         add(Severity.LOW, "no frame-ancestors directive",
             "Add frame-ancestors 'none' or 'self' to defend against clickjacking via CSP.")
+    return out
+
+
+def _check_csp(value: str) -> list[Finding]:
+    findings = [_present("Content-Security-Policy", "content-security-policy", value)]
+    for sev, label, rec in _csp_weaknesses(value):
+        findings.append(_f(f"CSP Weakness: {label}",
+                           f"Content-Security-Policy issue — {label}.",
+                           sev, rec, "content-security-policy", value, weakness=label))
     return findings
 
 
