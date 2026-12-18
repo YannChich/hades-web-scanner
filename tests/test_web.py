@@ -2982,6 +2982,27 @@ class TestSRICheck:
         fs = self._run({"https://t/": html})
         assert all(f.severity is Severity.INFO for f in fs)
 
+    def test_integrity_without_crossorigin_is_ineffective_info(self):
+        html = '<script src="https://cdn.example.net/x.js" integrity="sha384-abc"></script>'
+        fs = self._run({"https://t/": html})
+        hit = [f for f in fs if f.raw.get("category") == "ineffective_sri"]
+        assert hit and hit[0].severity is Severity.INFO
+        assert "cdn.example.net/x.js" in hit[0].raw["examples"][0]
+        # It is NOT also reported as a missing-SRI (integrity IS present)
+        assert not any(f.raw.get("category") == "script" for f in fs)
+
+    def test_bare_crossorigin_attribute_is_effective(self):
+        # `<script crossorigin>` (no value) is valid and equivalent to anonymous → SRI is effective.
+        html = '<script src="https://cdn.example.net/x.js" integrity="sha384-abc" crossorigin></script>'
+        fs = self._run({"https://t/": html})
+        assert all(f.severity is Severity.INFO for f in fs)
+        assert not any(f.raw.get("category") == "ineffective_sri" for f in fs)
+
+    def test_stylesheet_integrity_without_crossorigin_is_ineffective(self):
+        html = '<link rel="stylesheet" href="https://fonts.vendor.com/s.css" integrity="sha384-s">'
+        fs = self._run({"https://t/": html})
+        assert any(f.raw.get("category") == "ineffective_sri" for f in fs)
+
     def test_third_party_stylesheet_is_low(self):
         html = '<link rel="stylesheet" href="https://fonts.vendor.com/style.css">'
         fs = self._run({"https://t/": html})
