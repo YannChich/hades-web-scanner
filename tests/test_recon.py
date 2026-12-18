@@ -913,6 +913,52 @@ class TestHttpMethods:
         trace = [f for f in findings if f.raw.get("method") == "TRACE"]
         assert trace and trace[0].severity == Severity.MEDIUM and trace[0].raw["verified"] is True
 
+    def test_webdav_dav_header_is_medium(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={
+                        "allow": "GET,POST,OPTIONS,PROPFIND,MKCOL,MOVE,COPY,LOCK",
+                        "dav": "1,2",
+                    })
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        dav = [f for f in findings if f.raw.get("webdav")]
+        assert dav and dav[0].severity == Severity.MEDIUM
+        assert dav[0].title == "WebDAV Enabled"
+        assert dav[0].raw["dav_header"] == "1,2"
+        assert "PROPFIND" in dav[0].raw["methods"] and "MKCOL" in dav[0].raw["methods"]
+
+    def test_webdav_verbs_without_dav_header_is_low(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,OPTIONS,PROPFIND"})
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        dav = [f for f in findings if f.raw.get("webdav")]
+        assert dav and dav[0].severity == Severity.LOW
+        assert dav[0].title == "WebDAV Methods Advertised"
+        assert dav[0].raw["methods"] == ["PROPFIND"]
+
+    def test_no_webdav_when_only_standard_methods(self):
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,HEAD,POST,OPTIONS"})
+                return httpx.Response(200)
+
+        findings = run(self._eng(_T()))
+        assert not any(f.raw.get("webdav") for f in findings)
+
     def test_passive_profile_skips_put_upload(self):
         from scanner.web.http_methods import run
 
