@@ -12,7 +12,10 @@ SRI fixes it: the ``integrity`` attribute pins a cryptographic hash of the expec
 browser refuses to run it if the bytes don't match. This module is **passive and detection-only**: it
 parses the HTML Hades already fetched and reports **cross-origin** sub-resources that have no
 ``integrity`` attribute. Same-origin resources are skipped (you already control those bytes), as are
-relative/inline/``data:`` references. A resource that *has* ``integrity`` is treated as protected.
+relative/inline/``data:`` references. A resource that carries ``integrity`` is treated as protected —
+unless it is cross-origin and lacks a ``crossorigin`` attribute, in which case the browser cannot
+validate the hash (no-cors → opaque response) and the SRI is non-functional; that case is reported
+separately as an INFO "looks protected but isn't".
 """
 from __future__ import annotations
 
@@ -48,17 +51,32 @@ def _is_cross_origin(resource_url: str, page_url: str) -> bool:
     return r_host != p_host
 
 
-def _collect(soup: BeautifulSoup, page_url: str) -> tuple[list[str], list[str]]:
-    """Return (unprotected third-party scripts, unprotected third-party stylesheets) for one page."""
+def _collect(soup: BeautifulSoup, page_url: str) -> tuple[list[str], list[str], list[str]]:
+    """Return (unprotected third-party scripts, unprotected third-party stylesheets, ineffective-SRI).
+
+    The third list holds cross-origin resources that DO carry an ``integrity`` attribute but have no
+    ``crossorigin`` attribute: a browser fetches them in no-cors mode, gets an opaque response it
+    cannot hash, and the integrity check never applies — SRI that looks present but is non-functional.
+    """
     scripts: list[str] = []
     styles: list[str] = []
+    ineffective: list[str] = []
+
+    def _ineffective(el, url: str) -> bool:
+        # A bare `crossorigin` attribute is valid (equivalent to "anonymous") and has an empty value,
+        # so presence — not truthiness — is what makes SRI effective on a cross-origin resource.
+        return bool(el.get("integrity")) and not el.has_attr("crossorigin")
 
     for el in soup.find_all("script"):
         src = el.get("src")
-        if not src or el.get("integrity"):
+        if not src or not _is_cross_origin(src, page_url):
             continue
-        if _is_cross_origin(src, page_url):
-            scripts.append(urljoin(page_url, src.strip()))
+        full = urljoin(page_url, src.strip())
+        if el.get("integrity"):
+            if _ineffective(el, full):
+                ineffective.append(full)
+        else:
+            scripts.append(full)
 
     for el in soup.find_all("link"):
         rels = {r.lower() for r in (el.get("rel") or [])}
@@ -66,12 +84,16 @@ def _collect(soup: BeautifulSoup, page_url: str) -> tuple[list[str], list[str]]:
         if not rels & {"stylesheet", "preload", "modulepreload"}:
             continue
         href = el.get("href")
-        if not href or el.get("integrity"):
+        if not href or not _is_cross_origin(href, page_url):
             continue
-        if _is_cross_origin(href, page_url):
-            styles.append(urljoin(page_url, href.strip()))
+        full = urljoin(page_url, href.strip())
+        if el.get("integrity"):
+            if _ineffective(el, full):
+                ineffective.append(full)
+        else:
+            styles.append(full)
 
-    return scripts, styles
+    return scripts, styles, ineffective
 
 
 def _finding(category: str, severity: Severity, urls: list[str], pages: list[str],
@@ -110,8 +132,10 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     script_urls: list[str] = []
     style_urls: list[str] = []
+    ineffective_urls: list[str] = []
     script_pages: set[str] = set()
     style_pages: set[str] = set()
+    ineffective_pages: set[str] = set()
     inspected = 0
 
     for url, html in pages.items():
@@ -122,17 +146,21 @@ def run(engine: ScanEngine) -> list[Finding]:
             soup = BeautifulSoup(html, "html.parser")
         except Exception:  # noqa: BLE001 — unparseable page is not a signal
             continue
-        s, c = _collect(soup, url)
+        s, c, ineff = _collect(soup, url)
         if s:
             script_urls += s
             script_pages.add(url)
         if c:
             style_urls += c
             style_pages.add(url)
+        if ineff:
+            ineffective_urls += ineff
+            ineffective_pages.add(url)
 
     # Dedupe resource URLs while preserving order (one CDN script linked from 30 pages = one entry).
     script_urls = list(dict.fromkeys(script_urls))
     style_urls = list(dict.fromkeys(style_urls))
+    ineffective_urls = list(dict.fromkeys(ineffective_urls))
 
     findings: list[Finding] = []
     if script_urls:
@@ -148,8 +176,35 @@ def run(engine: ScanEngine) -> list[Finding]:
             "A tampered stylesheet can restyle the page for clickjacking/UI-redress or exfiltrate data "
             "via CSS selectors; lower impact than a script but still an untrusted dependency."))
 
+    if ineffective_urls:
+        examples = ineffective_urls[:_MAX_EXAMPLES]
+        more = len(ineffective_urls) - len(examples)
+        evidence = [ev.note(f"{len(ineffective_urls)} cross-origin resource(s) with 'integrity' but no "
+                            f"'crossorigin' across {len(ineffective_pages)} page(s)")]
+        evidence += [ev.note(f"ineffective SRI: {u}") for u in examples]
+        if more > 0:
+            evidence.append(ev.note(f"… and {more} more"))
+        findings.append(Finding(
+            MODULE, "Ineffective Subresource Integrity (Missing crossorigin)",
+            f"{len(ineffective_urls)} cross-origin resource(s) carry a Subresource-Integrity "
+            "'integrity' attribute but no 'crossorigin' attribute. A browser fetches a cross-origin "
+            "sub-resource without 'crossorigin' in no-cors mode, receives an opaque response it cannot "
+            "read, and therefore cannot validate the hash — so the integrity check never applies. The "
+            "SRI looks present but is non-functional: the page either silently fails to load the "
+            "resource or runs it unverified, and the supply-chain protection the developer intended is "
+            "absent (CWE-353, A08). Detection is passive — Hades parsed the already-fetched HTML.",
+            Severity.INFO,
+            "Add 'crossorigin=\"anonymous\"' alongside the existing 'integrity' attribute so the "
+            "browser fetches the resource with CORS and can actually verify the hash. Ensure the "
+            "third-party origin returns a permissive 'Access-Control-Allow-Origin' for the asset.",
+            {"category": "ineffective_sri", "count": len(ineffective_urls),
+             "pages": len(ineffective_pages), "examples": examples,
+             "confidence": "high", "evidence": evidence}))
+
     if findings:
-        logger.info(f"sri_check: {len(script_urls)} script(s) + {len(style_urls)} style(s) lack SRI")
+        logger.info(
+            f"sri_check: {len(script_urls)} script(s) + {len(style_urls)} style(s) lack SRI, "
+            f"{len(ineffective_urls)} ineffective")
         return findings
 
     detail = (f"Inspected {inspected} crawled page(s); every cross-origin script and stylesheet either "
