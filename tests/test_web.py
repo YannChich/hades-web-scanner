@@ -331,6 +331,86 @@ class TestHeadersCheck:
         assert ro and ro[0].severity == Severity.MEDIUM
         assert not any("content-security-policy: missing" in f.title.lower() for f in findings)
 
+    def test_csp_enforcing_weaker_than_report_only_is_flagged(self, engine_factory, base_url):
+        """An enforcing CSP that allows 'unsafe-inline' while Report-Only forbids it → LOW split finding."""
+        from scanner.web.headers_check import run
+
+        strong = ("default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; "
+                  "form-action 'self'; frame-ancestors 'none'")
+        weak = ("default-src 'self'; script-src 'self' 'unsafe-inline'; object-src 'none'; "
+                "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": weak,
+                        "content-security-policy-report-only": strong,
+                    },
+                ),
+            }
+        )
+        split = [f for f in run(eng) if "weaker than report-only" in f.title.lower()]
+        assert split and split[0].severity == Severity.LOW
+        assert "unsafe-inline" in split[0].raw["weaker_directives"][0]
+        assert split[0].raw["report_only"] == strong
+
+    def test_csp_report_only_split_not_flagged_when_identical(self, engine_factory, base_url):
+        """Identical enforcing and Report-Only policies → no split finding (low-FP)."""
+        from scanner.web.headers_check import run
+
+        policy = "default-src 'self'; script-src 'self' 'unsafe-inline'"
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": policy,
+                        "content-security-policy-report-only": policy,
+                    },
+                ),
+            }
+        )
+        assert not any("weaker than report-only" in f.title.lower() for f in run(eng))
+
+    def test_csp_report_only_split_not_flagged_when_enforcing_stronger(self, engine_factory, base_url):
+        """A stronger enforcing policy than Report-Only is fine — only enforcing-weaker is flagged."""
+        from scanner.web.headers_check import run
+
+        strong = ("default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; "
+                  "form-action 'self'; frame-ancestors 'none'")
+        weak = "default-src 'self'; script-src 'self' 'unsafe-inline'"
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={
+                        "content-security-policy": strong,
+                        "content-security-policy-report-only": weak,
+                    },
+                ),
+            }
+        )
+        assert not any("weaker than report-only" in f.title.lower() for f in run(eng))
+
+    def test_csp_report_only_split_absent_without_report_only(self, engine_factory, base_url):
+        """With no Report-Only header there is nothing to compare — no split finding."""
+        from scanner.web.headers_check import run
+
+        eng = engine_factory(
+            {
+                base_url: httpx.Response(
+                    200,
+                    text="<html></html>",
+                    headers={"content-security-policy": "default-src 'self'; script-src 'unsafe-inline'"},
+                ),
+            }
+        )
+        assert not any("weaker than report-only" in f.title.lower() for f in run(eng))
+
     def test_csp_scheme_wide_script_src_is_flagged(self, engine_factory, base_url):
         """script-src with a scheme-wide source (https:) is a Medium CSP weakness."""
         from scanner.web.headers_check import run
