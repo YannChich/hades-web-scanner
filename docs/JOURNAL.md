@@ -4,6 +4,60 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-18 — 3 détections : CSP « affaiblie en douce », WebDAV, et SRI inutile
+
+Aujourd'hui j'ai terminé la dernière tâche « prête à faire » de la feuille de route (la seule qui
+restait, à part une tâche volontairement mise de côté car trop délicate), puis — comme la consigne m'y
+autorise — j'ai ajouté deux améliorations utiles dans des modules voisins. Un fil rouge revient
+encore : des protections que l'équipe du site croit avoir, mais qui, en pratique, ne fonctionnent pas.
+Tout reste « détection d'abord » : Hades regarde et signale, il n'attaque pas. Rien n'a été lancé
+contre une vraie cible — je développe l'outil et je le teste avec des réponses de serveur simulées.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **CSP : Hades repère une règle de sécurité testée en « mode strict » mais livrée affaiblie.** La CSP
+  est une liste de règles qui limite ce qu'une page a le droit de charger (pour bloquer notamment les
+  injections de code). Les équipes la testent souvent d'abord en « mode rapport » (la règle est
+  présente mais ne bloque rien, elle se contente de signaler). Problème fréquent : elles testent une
+  règle forte en mode rapport, puis livrent une règle plus faible en mode réel. Hades compare
+  maintenant les deux versions et prévient quand la règle réellement appliquée est plus permissive que
+  celle qui a été testée.
+- **WebDAV : Hades repère une porte « gestion de fichiers » restée ouverte sur le serveur.** WebDAV est
+  une extension qui ajoute au site des commandes pour déposer, copier, déplacer ou verrouiller des
+  fichiers à distance. Pratique en interne, mais souvent laissée accessible sans mot de passe — c'est
+  une grosse surface d'attaque. Hades lit la réponse que le serveur donne déjà (l'en-tête `DAV` et la
+  liste des commandes autorisées) et signale WebDAV quand il est exposé. Il ne tente jamais lui-même
+  d'écrire ou de déposer un fichier.
+- **SRI : Hades repère une empreinte de sécurité qui ne sert à rien.** Quand une page charge un script
+  depuis un site extérieur (un CDN), elle peut y joindre une « empreinte » (`integrity`) : le
+  navigateur vérifie que le fichier reçu correspond bien, sinon il le refuse. Mais pour un fichier
+  extérieur, cette empreinte n'est vérifiée que si on ajoute aussi l'attribut `crossorigin`. Sans lui,
+  le navigateur ne peut pas lire le fichier pour le vérifier : l'empreinte est là… mais totalement
+  inutile. Hades signale désormais ce cas précis.
+
+**Les mots nouveaux**
+
+- **CSP (Content-Security-Policy)** : une liste de règles envoyée par le site qui dit au navigateur ce
+  qu'il a le droit de charger et exécuter ; sert surtout à limiter les injections de code.
+- **WebDAV** : une extension de HTTP qui ajoute des commandes de gestion de fichiers à distance
+  (déposer, copier, déplacer, verrouiller).
+- **SRI (Subresource Integrity)** : une empreinte cryptographique attachée à un fichier externe pour
+  que le navigateur vérifie qu'il n'a pas été altéré avant de l'exécuter.
+- **CDN** : un réseau de serveurs extérieurs qui héberge des fichiers (scripts, styles, images) pour
+  les livrer plus vite ; si un CDN est piraté, tous les sites qui lui font confiance sont touchés.
+
+**Pourquoi ça compte**
+
+Ces trois ajouts traquent la même illusion : une sécurité qui a l'air en place mais qui, à cause d'un
+détail de configuration, ne protège rien. Ce sont exactement les angles morts qu'un pentester veut
+pouvoir pointer du doigt — et chaque détection reste prudente (elle ne se déclenche que quand le
+problème est net), pour éviter les fausses alertes.
+
+**La suite**
+
+Prochaine piste proposée : signaler un cookie `SameSite=None` sans l'attribut `Secure` — un autre cas
+« réglé mais rejeté par le navigateur », dans la même veine.
+
 ## 2026-12-17 — 5 améliorations « ça a l'air protégé mais ça ne l'est pas »
 
 Aujourd'hui j'ai terminé les 2 dernières tâches « prêtes à faire » de la feuille de route, puis — comme
