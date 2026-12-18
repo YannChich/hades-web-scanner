@@ -500,6 +500,43 @@ natively for Hades' Python CLI architecture — no code is copied.
 > implemented (`_verify_trace` confirms XST by echo, MEDIUM) during this session's audit, so it is not
 > listed as an open item.*
 
+> **Fresh backlog (added 2026-12-18, force-de-proposition).** The CSP report-only/enforcing split (the
+> last older `[ ]` bar the deliberately-held HTTP/2 smuggling item) shipped this session. An audit
+> confirmed the header/CSP/CORS/cookie posture surface is very mature, so this session also rotated
+> into two adjacent modules — `http_methods` (WebDAV) and `sri_check` (ineffective SRI) — both verified
+> absent on 2026-12-18. The remaining `[ ]` items below are the next high-value, detection-first gaps,
+> keeping the three-track rotation and the detection-first / `--exploit`-gated discipline.
+
+- [x] **Track-1 — `http_methods` WebDAV surface detection.** The method audit covered
+  PUT/TRACE/DELETE/CONNECT/PATCH but never WebDAV. Read the already-fetched OPTIONS response for an
+  explicit `DAV:` compliance header (RFC 4918) and for WebDAV verbs (PROPFIND/MKCOL/COPY/MOVE/LOCK…) in
+  `Allow`, and flag an exposed WebDAV surface — a markedly larger, frequently-unauthenticated attack
+  surface. *(Shipped 2026-12-18: `_check_webdav` flags MEDIUM "WebDAV Enabled" on a `DAV` header
+  (server-confirmed advertisement) and LOW "WebDAV Methods Advertised" on WebDAV verbs in `Allow` with
+  no `DAV` header (weaker, often declarative). Purely passive — reads the OPTIONS response already
+  fetched — and no WebDAV write is ever attempted (PUT upload stays behind its existing gates). +3
+  tests, suite 1189 → 1192.)*
+- [x] **Track-3 — `sri_check` ineffective-SRI (`integrity` without `crossorigin`).** A cross-origin
+  `<script>`/`<link>` with an `integrity` attribute but no `crossorigin` is fetched in no-cors mode, so
+  the browser gets an opaque response it cannot hash and the integrity check never applies — SRI that
+  looks present but is non-functional. Flag it (INFO) separately from missing-SRI. *(Shipped 2026-12-18:
+  `_collect` now returns a third list and distinguishes a bare `crossorigin` attribute (valid, effective)
+  from an absent one by attribute presence, not truthiness; the INFO "Ineffective Subresource Integrity"
+  finding reports the "looks protected but isn't" case. Passive, low-FP. +3 tests, suite 1192 → 1195.)*
+
+- [ ] **Track-1 — `cache_audit`/`headers_check` `Clear-Site-Data` on logout (absence note).** Many
+  sensitive apps should emit `Clear-Site-Data: "cookies", "storage"` on their logout response so a
+  shared-machine session is fully torn down. Where a logout-like endpoint is observed, note the absence
+  as an INFO hardening gap. Passive; low-FP (only on an identified logout response). *(Proposed 2026-12-18.)*
+- [ ] **Track-3 — `cookie_analysis` `SameSite=None` without `Secure` (browser-rejected).** A cookie with
+  `SameSite=None` MUST also be `Secure` or modern browsers reject it outright — a "looks set but isn't"
+  bug mirroring the `__Secure-`/`__Host-` prefix checks. Flag it (LOW) passively. *(Proposed 2026-12-18.)*
+- [ ] **Track-1 — `http_methods` WebDAV `PROPFIND` liveness confirmation** (optional, active-gated). When
+  a `DAV` header is seen, optionally send ONE bounded, read-only `PROPFIND` with `Depth: 0` against the
+  target URL and upgrade the finding to `verified` only on a `207 Multi-Status` — never a write, never a
+  recursive `Depth: infinity`. Gated out of safe/passive mode like the other active probes. *(Proposed
+  2026-12-18.)*
+
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
 - [x] **XXE detection** (`scanner/vulns/xxe_detect.py`): probe XML-accepting endpoints for external-
@@ -623,6 +660,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-18 — **Track-3: `sri_check` — ineffective SRI (`integrity` without `crossorigin`).** A
+  cross-origin resource with `integrity` but no `crossorigin` has non-functional SRI (no-cors fetch →
+  opaque response the browser cannot hash). Added an INFO "Ineffective Subresource Integrity" finding,
+  distinguishing a bare `crossorigin` attribute (effective) from an absent one by attribute presence.
+  Passive, low-FP. +3 tests (1192 → 1195).
+- 2026-12-18 — **Track-1: `http_methods` — WebDAV surface detection.** Flags an exposed WebDAV surface
+  from the already-fetched OPTIONS response: MEDIUM on an explicit `DAV` compliance header, LOW on
+  WebDAV verbs advertised in `Allow` with no `DAV` header. Purely passive; no WebDAV write attempted.
+  +3 tests (1189 → 1192).
 - 2026-12-18 — **Track-1: `headers_check` — CSP enforcing-weaker-than-Report-Only split.** Extracted
   the per-directive weakness logic into a pure `_csp_weaknesses` helper and added
   `_check_csp_report_only_split`, which flags (INFO/LOW) every protection gap an enforcing CSP has but
