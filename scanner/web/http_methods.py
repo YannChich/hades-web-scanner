@@ -14,7 +14,10 @@ proves the risk where it can do so safely:
             verify manually).
   • CONNECT/PATCH → advertised-only (Medium/Low).
   • WebDAV → an explicit `DAV:` compliance header (Medium) or WebDAV verbs in Allow (Low),
-    read passively from the OPTIONS response; no WebDAV write is ever attempted.
+    read passively from the OPTIONS response; no WebDAV write is ever attempted. Behind
+    `--exploit` only, a DAV-header advertisement is confirmed *live* with ONE read-only
+    PROPFIND (Depth: 0) — a 207 Multi-Status upgrades it to High/verified. Never a write,
+    never a recursive Depth: infinity listing.
 
 Active write tests run only outside the 'passive' profile and outside safe mode, so the
 module stays read-only when it is supposed to.
@@ -154,6 +157,37 @@ def _method_rejected_on_probe(engine: ScanEngine, method: str) -> bool | None:
     return resp.status_code in (405, 501)
 
 
+# A read-only PROPFIND body: request a single DAV property (``resourcetype``) of the target resource
+# only. ``Depth: 0`` scopes it to that one URL — never a recursive ``Depth: infinity`` listing — and
+# PROPFIND reads properties, it never writes. This is a liveness check, not an enumeration.
+_PROPFIND_BODY = (
+    '<?xml version="1.0" encoding="utf-8"?>'
+    '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>'
+)
+
+
+def _verify_webdav_propfind(engine: ScanEngine) -> tuple[str, int]:
+    """Confirm a WebDAV surface is *live* with ONE bounded, read-only PROPFIND (``Depth: 0``).
+
+    Returns (verdict, status): ``confirmed`` on a ``207 Multi-Status`` (the server actually handles
+    WebDAV property requests, not merely advertising the ``DAV`` header), ``unconfirmed`` on any other
+    status, or ``error`` on a network failure. Never writes, never recurses (``Depth: 0`` only), so it
+    is safe against the target's own resource — it reads one property of the single target URL.
+    """
+    try:
+        resp = engine.request(
+            "PROPFIND", engine.url,
+            headers={"Depth": "0", "Content-Type": "application/xml; charset=utf-8"},
+            content=_PROPFIND_BODY,
+        )
+    except httpx.HTTPError as exc:
+        logger.debug(f"http_methods: PROPFIND probe error: {exc}")
+        return "error", 0
+    if resp.status_code == 207:
+        return "confirmed", 207
+    return "unconfirmed", resp.status_code
+
+
 def _verify_trace(engine: ScanEngine) -> str:
     """Return 'confirmed' (XST), 'blocked', 'inconclusive', or 'error'."""
     marker = uuid.uuid4().hex
@@ -194,6 +228,25 @@ def run(engine: ScanEngine) -> list[Finding]:
     # --- WebDAV surface (read-only; reads the DAV header + Allow already fetched) ---
     webdav = _check_webdav(options, advertised)
     if webdav is not None:
+        # Gated active confirmation (--exploit): when a DAV compliance header was seen, send ONE
+        # bounded, read-only PROPFIND (Depth: 0) and upgrade to `verified` only on a 207 Multi-Status.
+        # Never a write, never Depth: infinity; skipped in passive/safe mode and without --exploit.
+        if webdav.raw.get("dav_header") and active_ok and getattr(engine, "exploit", False):
+            verdict, status = _verify_webdav_propfind(engine)
+            if verdict == "confirmed":
+                webdav.title = "WebDAV Enabled (PROPFIND Confirmed)"
+                webdav.severity = Severity.HIGH
+                webdav.verified = True
+                webdav.verification = "read-only PROPFIND (Depth: 0) returned 207 Multi-Status"
+                webdav.raw["propfind_verified"] = True
+                webdav.raw["propfind_status"] = status
+                webdav.raw["confidence"] = "high"
+                webdav.raw.setdefault("evidence", []).append(
+                    "sent a read-only PROPFIND with Depth: 0 → 207 Multi-Status "
+                    "(WebDAV property handling is live, not just advertised)")
+            elif verdict == "unconfirmed":
+                webdav.raw["propfind_verified"] = False
+                webdav.raw["propfind_status"] = status
         findings.append(webdav)
 
     # --- PUT: verify by actual upload (only when active testing is permitted) ---
