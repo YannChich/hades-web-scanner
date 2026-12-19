@@ -29,6 +29,7 @@ cacheable-looking static path.
 """
 from __future__ import annotations
 
+import re
 import secrets
 from urllib.parse import urlparse
 
@@ -42,6 +43,99 @@ from scanner.vulns._common import is_safe_mode, similar
 MODULE = "cache_audit"
 
 _MAX_PAGES = 6            # cap pages fetched for the passive header audit
+
+# A logout-like endpoint, matched on a URL's path or query. The token must stand alone (a word
+# boundary / non-alphanumeric on each side) so a path like ``/blog/output`` or ``/logical`` cannot
+# false-positive on the substring "log out"/"logo". Covers the common framework spellings:
+# ``/logout``, ``/log-out``, ``/signout``, ``/sign-out``, ``/logoff``, Rails' ``/users/sign_out`` and
+# query-driven forms (``?action=logout``, ``?do=signout``).
+_LOGOUT_RE = re.compile(
+    r"(?:^|[/?&=._-])(?:logout|log-out|log_out|signout|sign-out|sign_out|logoff|log-off|log_off)"
+    r"(?:$|[/?&=._-]|\.php|\.aspx?|\.jsp|\.do|\.action)",
+    re.IGNORECASE,
+)
+
+
+def _is_logout_url(url: str) -> bool:
+    """True when *url*'s path or query looks like a logout / sign-out endpoint."""
+    parsed = urlparse(url)
+    return bool(_LOGOUT_RE.search(parsed.path) or _LOGOUT_RE.search(parsed.query))
+
+
+def _find_logout_url(engine: ScanEngine) -> str | None:
+    """First logout-like URL discovered during the crawl (internal links + fetched pages)."""
+    crawl = engine.get_crawl()
+    seen: set[str] = set()
+    for u in list(getattr(crawl, "internal_links", []) or []) + list(
+            (getattr(crawl, "pages", {}) or {}).keys()):
+        if u in seen:
+            continue
+        seen.add(u)
+        if _is_logout_url(u):
+            return u
+    return None
+
+
+def _clear_site_data_values(resp: httpx.Response) -> str | None:
+    """Return the ``Clear-Site-Data`` header value seen anywhere in *resp*'s redirect chain.
+
+    A logout route commonly answers with a 302 that carries ``Clear-Site-Data`` and then redirects to
+    a login page, so the directive lives on an *earlier* hop, not the final response. Scanning
+    ``resp.history`` plus the final response covers both shapes. Returns the first value found, or
+    ``None`` when no hop set the header."""
+    for hop in list(getattr(resp, "history", []) or []) + [resp]:
+        val = hop.headers.get("clear-site-data", "").strip()
+        if val:
+            return val
+    return None
+
+
+def _logout_clear_site_data_check(engine: ScanEngine) -> Finding | None:
+    """Note (INFO) when a logout endpoint does not tear down client-side state via ``Clear-Site-Data``.
+
+    ``Clear-Site-Data: "cookies", "storage"`` on a logout response tells the browser to drop the
+    session cookies, Web Storage, IndexedDB and (optionally) the cache for the origin, so a logout on a
+    shared or kiosk machine fully removes the authenticated state rather than leaving recoverable
+    cookies/tokens behind. Its absence is a defence-in-depth gap, not a vulnerability by itself — hence
+    INFO and low-FP: Hades flags it only when a logout-like endpoint actually exists and answers.
+
+    The one bounded probe is sent **anonymously** (`request_anonymous`) so it can never terminate the
+    scan's own authenticated session; a logout route sets ``Clear-Site-Data`` on its response whether
+    or not the caller is logged in, so an anonymous read is sufficient to observe the header."""
+    logout_url = _find_logout_url(engine)
+    if logout_url is None:
+        return None
+    try:
+        resp = engine.request_anonymous("GET", logout_url)
+    except httpx.HTTPError as exc:
+        logger.debug(f"cache_audit: logout probe {logout_url} → {exc}")
+        return None
+    if resp is None or resp.status_code >= 500 or ev.is_block_page(resp):
+        return None  # a 5xx / WAF block tells us nothing about the real logout posture
+
+    if _clear_site_data_values(resp) is not None:
+        return None  # Clear-Site-Data is present — good posture, nothing to flag.
+
+    return Finding(
+        module=MODULE,
+        title="Logout Does Not Emit Clear-Site-Data",
+        description=(
+            f"The logout-like endpoint {logout_url} responded without a 'Clear-Site-Data' header. "
+            "Sending 'Clear-Site-Data: \"cookies\", \"storage\"' on the logout response instructs the "
+            "browser to drop the origin's cookies, Web Storage, IndexedDB (and optionally the cache) "
+            "so that logging out on a shared or kiosk machine fully tears down the authenticated state "
+            "instead of leaving recoverable session cookies or tokens behind. This is a defence-in-"
+            "depth hardening note — Hades read the logout response headers anonymously (no session was "
+            "terminated)."),
+        severity=Severity.INFO,
+        recommendation=(
+            'Emit \'Clear-Site-Data: "cookies", "storage"\' (add \'"cache"\' and \'"executionContexts"\' '
+            "where appropriate) on the logout response, in addition to expiring the session server-side."),
+        cwe="CWE-613",  # Insufficient Session Expiration (client-side teardown angle)
+        raw={"url": logout_url, "issue": "logout_no_clear_site_data", "confidence": "medium",
+             "evidence": ev.from_response(
+                 resp, indicator="logout response carries no 'Clear-Site-Data' header")},
+    )
 
 # Cookie names that signal a session / authentication cookie (a cacheable response carrying one is the
 # high-impact shape: a shared cache could serve one user's authenticated page to another).
@@ -283,6 +377,12 @@ def run(engine: ScanEngine) -> list[Finding]:
         f = _deception_probe(engine, url, base)
         if f:
             findings.append(f)
+
+    # Passive hardening note: a logout endpoint that doesn't emit Clear-Site-Data (one bounded,
+    # anonymous probe — never terminates the scan's own session).
+    csd = _logout_clear_site_data_check(engine)
+    if csd is not None:
+        findings.append(csd)
 
     if findings:
         logger.info(f"cache_audit: {len(findings)} caching issue(s)")
