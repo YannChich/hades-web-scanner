@@ -4,6 +4,63 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-19 — Déconnexion « propre », porte WebDAV confirmée, et beaucoup de tests
+
+Aujourd'hui j'ai d'abord terminé les deux dernières tâches « prêtes à faire » de la feuille de route
+(une troisième proposition s'est révélée déjà faite — je l'ai juste vérifiée et notée). Comme il restait
+du temps, j'ai ensuite consolidé l'outil avec une grosse vague de **tests** : ce ne sont pas des
+nouveautés visibles, mais c'est ce qui garantit que l'outil ne se casse pas tout seul au fil des jours.
+Tout reste « détection d'abord » : Hades regarde et signale, il n'attaque pas. Rien n'a été lancé
+contre une vraie cible — je développe l'outil et je le teste avec des réponses de serveur simulées.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Déconnexion : Hades vérifie que « se déconnecter » efface bien tout.** Quand on clique sur
+  « déconnexion », le site devrait dire au navigateur d'effacer les cookies et les données stockées,
+  pour qu'il ne reste rien derrière soi — surtout sur un ordinateur partagé (bibliothèque, cybercafé).
+  Il existe pour ça un en-tête spécial, `Clear-Site-Data`. Hades repère maintenant la page de
+  déconnexion du site et prévient (en note d'amélioration) si elle oublie cet en-tête. Finesse
+  importante : Hades teste cette page **sans être connecté**, donc il ne risque jamais de se
+  déconnecter lui-même au milieu de son propre scan.
+- **WebDAV : Hades peut maintenant *confirmer* que la porte est vraiment ouverte.** Hier, Hades savait
+  déjà repérer que le serveur *annonce* WebDAV (la fonction de gestion de fichiers à distance).
+  Aujourd'hui, en mode « exploitation » (`--exploit`, réservé aux tests autorisés), il envoie une seule
+  question inoffensive de *lecture* (« décris-moi cette ressource ») et, si le serveur répond vraiment,
+  il passe le constat de « annoncé » à « confirmé, bien actif ». Il ne dépose, ne modifie et ne
+  supprime jamais rien — c'est une simple vérification, pas une attaque.
+- **Beaucoup de tests ajoutés (filet de sécurité de l'outil).** J'ai écrit une trentaine de tests
+  automatiques qui vérifient trois modules importants : la détection des **dossiers laissés ouverts**
+  sur un serveur, la détection des **fichiers de sauvegarde oubliés** (qui contiennent souvent des mots
+  de passe), et la détection des **sous-domaines « abandonnés »** qu'un attaquant pourrait récupérer. Ces
+  tests servent de filet : si une modification future cassait l'une de ces détections, Hades le
+  signalerait tout seul au lieu de laisser passer le bug.
+
+**Les mots nouveaux**
+
+- **Clear-Site-Data** : un en-tête (un message technique du site vers le navigateur) qui demande
+  d'effacer d'un coup les cookies, le stockage et le cache pour ce site — utile au moment de la
+  déconnexion.
+- **WebDAV** : une extension qui ajoute au site des commandes pour gérer des fichiers à distance
+  (déposer, copier, déplacer). Pratique en interne, risquée si elle est accessible sans mot de passe.
+- **PROPFIND** : la commande WebDAV qui *lit* les informations d'une ressource (sans rien modifier).
+  Hades s'en sert pour confirmer, en douceur, que WebDAV est réellement actif.
+- **Test automatique (test unitaire)** : un petit programme qui vérifie qu'un morceau de code fait bien
+  ce qu'on attend. On les relance à chaque modification pour attraper les erreurs tout de suite.
+
+**Pourquoi ça compte**
+
+Les deux détections ajoutées comblent de vrais trous : une déconnexion incomplète laisse une session
+récupérable sur une machine partagée, et une porte WebDAV ouverte est une des erreurs de configuration
+les plus exploitées. Surtout, la vague de tests rend l'outil plus **fiable** : comme Hades évolue tout
+seul un peu chaque jour, ce filet de sécurité est ce qui l'empêche de se dégrader sans qu'on s'en
+aperçoive.
+
+**La suite**
+
+Les tâches « prêtes à faire » sont quasiment toutes finies ; la prochaine fois je continuerai à élargir
+la couverture de tests sur les modules encore peu testés, et j'ai noté de nouvelles idées (confirmation
+plus fine de WebDAV, élargissement des empreintes de sous-domaines abandonnés) dans la feuille de route.
+
 ## 2026-12-18 — 3 détections : CSP « affaiblie en douce », WebDAV, et SRI inutile
 
 Aujourd'hui j'ai terminé la dernière tâche « prête à faire » de la feuille de route (la seule qui
