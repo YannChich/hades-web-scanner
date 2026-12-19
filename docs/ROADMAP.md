@@ -524,18 +524,55 @@ natively for Hades' Python CLI architecture — no code is copied.
   from an absent one by attribute presence, not truthiness; the INFO "Ineffective Subresource Integrity"
   finding reports the "looks protected but isn't" case. Passive, low-FP. +3 tests, suite 1192 → 1195.)*
 
-- [ ] **Track-1 — `cache_audit`/`headers_check` `Clear-Site-Data` on logout (absence note).** Many
+- [x] **Track-1 — `cache_audit`/`headers_check` `Clear-Site-Data` on logout (absence note).** Many
   sensitive apps should emit `Clear-Site-Data: "cookies", "storage"` on their logout response so a
   shared-machine session is fully torn down. Where a logout-like endpoint is observed, note the absence
-  as an INFO hardening gap. Passive; low-FP (only on an identified logout response). *(Proposed 2026-12-18.)*
-- [ ] **Track-3 — `cookie_analysis` `SameSite=None` without `Secure` (browser-rejected).** A cookie with
+  as an INFO hardening gap. Passive; low-FP (only on an identified logout response). *(Shipped 2026-12-19
+  in `cache_audit`: a word-boundary logout-URL matcher scans the crawl, then ONE bounded probe is sent
+  **anonymously** (`request_anonymous`, so it can never terminate the scan's own session) and the whole
+  redirect chain is scanned since a 302 logout often carries the directive on an earlier hop. Absence →
+  INFO/CWE-613. +6 tests.)*
+- [x] **Track-3 — `cookie_analysis` `SameSite=None` without `Secure` (browser-rejected).** A cookie with
   `SameSite=None` MUST also be `Secure` or modern browsers reject it outright — a "looks set but isn't"
-  bug mirroring the `__Secure-`/`__Host-` prefix checks. Flag it (LOW) passively. *(Proposed 2026-12-18.)*
-- [ ] **Track-1 — `http_methods` WebDAV `PROPFIND` liveness confirmation** (optional, active-gated). When
+  bug mirroring the `__Secure-`/`__Host-` prefix checks. Flag it (LOW) passively. *(Already present — found
+  implemented in `cookie_analysis._check_samesite` during the 2026-12-19 audit ("Cookie SameSite=None
+  Without Secure", with the browser-rejection note). Recorded for completeness; no new code needed.)*
+- [x] **Track-1 — `http_methods` WebDAV `PROPFIND` liveness confirmation** (optional, active-gated). When
   a `DAV` header is seen, optionally send ONE bounded, read-only `PROPFIND` with `Depth: 0` against the
   target URL and upgrade the finding to `verified` only on a `207 Multi-Status` — never a write, never a
-  recursive `Depth: infinity`. Gated out of safe/passive mode like the other active probes. *(Proposed
-  2026-12-18.)*
+  recursive `Depth: infinity`. Gated out of safe/passive mode like the other active probes. *(Shipped
+  2026-12-19: behind `--exploit`, a DAV-header advertisement is confirmed live with one read-only PROPFIND
+  (Depth: 0, `resourcetype` only); a 207 Multi-Status upgrades the finding MEDIUM → HIGH/verified. Skipped
+  in passive/safe mode and without `--exploit`; the LOW no-DAV-header case never triggers it. +5 tests.)*
+
+> **Fresh backlog (added 2026-12-19, force-de-proposition).** With the 2026-12-18 batch fully shipped
+> (Clear-Site-Data + WebDAV PROPFIND confirmation landed today; the `SameSite=None`-without-`Secure`
+> proposal was found already implemented), the only older `[ ]` is the deliberately-held HTTP/2-downgrade
+> smuggling indicator. An audit this session confirmed the header/CSP/CORS/cookie posture surface is very
+> mature (HSTS preload, CSP base-uri/object-src/JSONP-bypass, CORS null-origin/preflight, subdomain
+> takeover with DNS correlation are all already covered). These are the next high-value, detection-first
+> gaps, keeping the three-track rotation and the detection-first / `--exploit`-gated discipline.
+>
+> A balanced ongoing option: the **test-coverage hardening** track (done again this session on
+> `dir_listing`/`backup_files`/`subdomain_scan`) still has thinner modules worth lifting with offline
+> tests — `scanner/web/sitemap.py` (77%), `scanner/recon/tech_stack.py` (70%) and `scanner/web/dir_scan.py`
+> are good next targets. No scan-behaviour change, pure regression insurance for the daily session.
+
+- [ ] **Track-1 — `http_methods` WebDAV `PROPFIND` depth note.** Complement today's liveness confirmation:
+  when the confirmed PROPFIND `207` response body enumerates child resources (multiple `<D:response>`
+  entries), note that the WebDAV surface discloses a directory listing of the target path. Parse with a
+  plain regex count only (no XML entity resolution → no XXE against the scanner), INFO/LOW, `--exploit`-
+  gated like the confirmation itself. *(Proposed 2026-12-19.)*
+- [ ] **Track-3 — `subdomain_scan` takeover-fingerprint breadth (verify strings first).** The service
+  fingerprint set (14 services) can be broadened from the canonical EdOverflow *can-i-take-over-xyz*
+  `fingerprints.json`, keeping the strict DNS-correlation + body-fingerprint discipline (never a fingerprint
+  alone). **Do not hardcode fingerprint strings from memory** — fetch and verify each `service`/`fingerprint`/
+  `cname` verbatim from the source first (it was network-blocked on 2026-12-19). Add only `vulnerable: true`
+  entries that have both a concrete body fingerprint AND a CNAME suffix. *(Proposed 2026-12-19.)*
+- [ ] **Track-1 — `headers_check` `Clear-Site-Data` misuse on a non-logout response.** The inverse of
+  today's logout check: a `Clear-Site-Data: "*"` / `"cache"` header on a *normal* (non-logout) response can
+  silently wipe a user's storage/cache on every visit (availability / UX foot-gun, and a CSRF-adjacent
+  nuisance). Passive INFO note when the header appears on a 200 page that is not logout-like. *(Proposed 2026-12-19.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -659,6 +696,27 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-19 — **Test-coverage hardening pass (Track-3, ongoing) — suite 1195 → 1226 green.** Lifted three
+  thinner detection modules with offline-only tests (no scan-behaviour change): `dir_listing` 64% → 96%
+  (candidate building, entry-parse fallback, IIS marker, non-200 / network-error guards), `backup_files`
+  67% → 98% (the `_confirm` HTML/asset/text/binary classifier, `_candidates` host+common+crawled-editor/
+  vim-swap backups, blanket-403 good-hardening branch, catch-all digest+length suppression, empty/non-200/
+  error guards) and `subdomain_scan`'s takeover FP-guard discipline unit-tested directly (`_correlates`
+  CNAME+IP-range + no-correlation guard, `_detect_takeover` requires BOTH fingerprint AND DNS, a GitHub
+  Pages takeover proven via IP-range correlation, and the `_fetch_body` https→http fallback). +20 tests.
+- 2026-12-19 — **Track-1: `http_methods` — gated WebDAV `PROPFIND` liveness confirmation.** Behind
+  `--exploit`, when the OPTIONS response carries a `DAV` compliance header, Hades sends ONE read-only
+  PROPFIND (`Depth: 0`, `resourcetype` only) and upgrades the WebDAV finding MEDIUM → HIGH/verified only on
+  a `207 Multi-Status` — proving the surface is live, not merely advertised. Never a write, never a
+  recursive `Depth: infinity`; skipped in passive/safe mode and without `--exploit`, and the LOW
+  no-DAV-header case never triggers it. +5 tests (1221 → 1226).
+- 2026-12-19 — **Track-1: `cache_audit` — logout endpoint missing `Clear-Site-Data`.** A passive, low-FP
+  INFO hardening note (CWE-613) raised when a logout-like endpoint (word-boundary URL match against the
+  crawl) responds without a `Clear-Site-Data` header. `Clear-Site-Data: "cookies", "storage"` on logout
+  fully tears down the origin's client-side state on a shared/kiosk machine. The one bounded probe is sent
+  **anonymously** so it can never terminate the scan's own session, and the whole redirect chain is scanned
+  (a 302 logout often sets the directive on an earlier hop). +6 tests (1195 → 1206).
 
 - 2026-12-18 — **Track-3: `sri_check` — ineffective SRI (`integrity` without `crossorigin`).** A
   cross-origin resource with `integrity` but no `crossorigin` has non-functional SRI (no-cors fetch →
