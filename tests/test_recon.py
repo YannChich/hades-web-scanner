@@ -1413,6 +1413,78 @@ class TestDirListing:
         findings = dir_listing.run(eng)
         assert len(findings) == 1 and findings[0].severity == Severity.INFO
 
+    def test_dirs_from_path(self):
+        from scanner.web.dir_listing import _dirs_from_path
+
+        assert _dirs_from_path("/a/b/c/file.txt") == ["/a/", "/a/b/", "/a/b/c/"]
+        assert _dirs_from_path("/a/b/") == ["/a/", "/a/b/"]
+        assert _dirs_from_path("/") == []
+        assert _dirs_from_path("/file.php") == []  # a bare filename yields no directory
+
+    def test_candidates_includes_crawl_dirs_and_common(self, base_url):
+        from unittest.mock import MagicMock
+
+        from scanner.crawler import CrawlResult
+        from scanner.web import dir_listing
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(
+            internal_links={f"{base_url}/app/data/x.json"}, pages={f"{base_url}/media/pic.png": ""}))
+        cands = dir_listing._candidates(eng)
+        assert "/app/" in cands and "/app/data/" in cands  # parent dirs of a crawled URL
+        assert "/media/" in cands                            # parent dir of a crawled page
+        assert "/uploads/" in cands                          # a curated common dir
+        assert len(cands) <= dir_listing._MAX_CANDIDATES
+
+    def test_candidates_crawl_exception_falls_back_to_common(self, base_url):
+        from unittest.mock import MagicMock
+
+        from scanner.web import dir_listing
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(side_effect=RuntimeError("no crawl"))
+        cands = dir_listing._candidates(eng)
+        assert "/uploads/" in cands and "/backup/" in cands  # still the curated set
+
+    def test_listing_entries_regex_fallback_and_parent_filter(self):
+        from scanner.web.dir_listing import _listing_entries
+
+        html = "<a href='a'>Parent Directory</a><a href='b'>real.txt</a><a href='c'>..</a>"
+        entries = _listing_entries(html)
+        assert "real.txt" in entries
+        assert "Parent Directory" not in entries and ".." not in entries
+
+    def test_iis_marker_detected(self, base_url, monkeypatch):
+        from scanner.web import dir_listing
+
+        monkeypatch.setattr(dir_listing, "_candidates", lambda eng: ["/files/"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<pre>[To Parent Directory]<br>report.doc</pre>")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        high = [f for f in dir_listing.run(eng) if f.severity == Severity.HIGH]
+        assert high and high[0].raw["path"] == "/files/"
+
+    def test_non_200_and_http_error_not_flagged(self, base_url, monkeypatch):
+        from scanner.web import dir_listing
+
+        monkeypatch.setattr(dir_listing, "_candidates", lambda eng: ["/forbidden/", "/broken/"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/broken/":
+                    raise httpx.ConnectError("boom")
+                return httpx.Response(403, text="<title>Index of /forbidden</title>")  # markers but 403
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = dir_listing.run(eng)
+        # A 403 (even with markers) and a network error must not produce a listing finding.
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+
 
 class TestBackupFiles:
     def test_zip_archive_is_critical(self, base_url, monkeypatch):
