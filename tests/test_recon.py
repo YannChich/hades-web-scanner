@@ -1561,6 +1561,145 @@ class TestBackupFiles:
         eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
         assert not [f for f in backup_files.run(eng) if f.severity == Severity.CRITICAL]
 
+    def test_confirm_classifies_content(self):
+        from scanner.web.backup_files import _confirm
+
+        assert _confirm(b"<!doctype html><html>", "text/html")[0] is False
+        assert _confirm(b"<html>", "")[0] is False               # sniffed HTML, no content-type
+        assert _confirm(b"\x1f\x8bgz", "application/octet-stream") == (True, "gzip archive")
+        assert _confirm(b"\x89PNG", "image/png")[0] is False       # asset, not a backup
+        assert _confirm(b"body{}", "text/css")[0] is False
+        assert _confirm(b"var x=1", "application/javascript")[0] is False
+        assert _confirm(b"<?php $db='x';", "text/plain") == (True, "source/text backup")
+        assert _confirm(b"\x00\x01\x02", "application/octet-stream") == (True, "binary file")
+
+    def test_candidates_cover_host_common_and_crawl_backups(self, base_url):
+        from unittest.mock import MagicMock
+
+        from scanner.crawler import CrawlResult
+        from scanner.web import backup_files
+
+        eng = ScanEngine("http://example.com", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(
+            internal_links={"http://example.com/app/config.php"}))
+        cands = backup_files._candidates(eng)
+        assert "/example.zip" in cands                 # hostname base-name archive
+        assert "/backup.zip" in cands                  # common base archive
+        assert "/app/config.php~" in cands             # editor backup of a crawled file
+        assert "/app/config.php.bak" in cands          # .bak source backup
+        assert "/app/.config.php.swp" in cands         # vim swap file
+
+    def test_candidates_crawl_exception_still_returns_host_names(self):
+        from unittest.mock import MagicMock
+
+        from scanner.web import backup_files
+
+        eng = ScanEngine("http://example.com", rate_delay=0)
+        eng.get_crawl = MagicMock(side_effect=RuntimeError("no crawl"))
+        cands = backup_files._candidates(eng)
+        assert "/backup.zip" in cands and "/example.zip" in cands
+
+    def test_blanket_403_reports_good_hardening(self, base_url):
+        from scanner.web import backup_files
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(403, text="forbidden")  # even the random baseline .zip → 403
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        findings = backup_files.run(eng)
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "Deny Rule" in findings[0].title
+
+    def test_catch_all_suppresses_identical_and_similar_bodies(self, base_url, monkeypatch):
+        # A site that serves the SAME 200 body for every path (soft-404 catch-all) must not
+        # false-positive: an identical digest and a length-similar body are both suppressed.
+        from scanner.web import backup_files
+
+        monkeypatch.setattr(backup_files, "_candidates", lambda eng: ["/backup.zip"])
+        soft404 = b"PK\x03\x04" + b"A" * 200  # looks like a zip, but it's the catch-all body
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, content=soft404,
+                                      headers={"content-type": "application/octet-stream"})
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        # Baseline (random .zip) returns soft404 → catch_all; candidate returns the identical body → suppressed.
+        assert not [f for f in backup_files.run(eng) if f.severity == Severity.CRITICAL]
+
+    def test_catch_all_still_flags_a_genuinely_different_archive(self, base_url, monkeypatch):
+        from scanner.web import backup_files
+
+        monkeypatch.setattr(backup_files, "_candidates", lambda eng: ["/backup.zip"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/backup.zip":
+                    # A real, distinct archive (different digest AND length from the catch-all body).
+                    return httpx.Response(200, content=b"PK\x03\x04" + b"realsecretsdump" * 50,
+                                          headers={"content-type": "application/zip"})
+                return httpx.Response(200, content=b"PK\x03\x04catchall",   # baseline catch-all
+                                      headers={"content-type": "application/octet-stream"})
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        crit = [f for f in backup_files.run(eng) if f.severity == Severity.CRITICAL]
+        assert crit and crit[0].raw["path"] == "/backup.zip"
+
+    def test_empty_and_non_200_not_flagged(self, base_url, monkeypatch):
+        from scanner.web import backup_files
+
+        monkeypatch.setattr(backup_files, "_candidates", lambda eng: ["/a.zip", "/b.zip"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/a.zip":
+                    return httpx.Response(200, content=b"")       # empty body
+                if request.url.path == "/b.zip":
+                    return httpx.Response(404, content=b"PK\x03\x04")  # not 200
+                return httpx.Response(404, text="nf")             # baseline random .zip
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        assert not [f for f in backup_files.run(eng) if f.severity == Severity.CRITICAL]
+
+    def test_catch_all_length_similarity_suppressed(self, base_url, monkeypatch):
+        # Different digest but near-identical length to the catch-all body → suppressed (length guard).
+        from scanner.web import backup_files
+
+        monkeypatch.setattr(backup_files, "_candidates", lambda eng: ["/backup.zip"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/backup.zip":
+                    return httpx.Response(200, content=b"PK\x03\x04" + b"B" * 200,
+                                          headers={"content-type": "application/octet-stream"})
+                return httpx.Response(200, content=b"PK\x03\x04" + b"A" * 200,  # baseline, same length
+                                      headers={"content-type": "application/octet-stream"})
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        assert not [f for f in backup_files.run(eng) if f.severity == Severity.CRITICAL]
+
+    def test_probe_network_error_is_swallowed(self, base_url, monkeypatch):
+        from scanner.web import backup_files
+
+        monkeypatch.setattr(backup_files, "_candidates", lambda eng: ["/backup.zip"])
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/backup.zip":
+                    raise httpx.ConnectError("boom")
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        findings = backup_files.run(eng)  # must not raise
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+
 
 class TestScreenshot:
     def test_capture_success(self, base_url, monkeypatch):
