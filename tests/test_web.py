@@ -3647,6 +3647,89 @@ class TestCacheAudit:
         assert "scanner.web.cache_audit" in config.PROFILE_MODULES["passive"]
         assert config.FINDING_TAXONOMY["cache_audit"]["cwe"] == "CWE-525"
 
+    # --- Clear-Site-Data on logout -------------------------------------------------------------
+
+    class _LogoutTransport(httpx.BaseTransport):
+        """Serve a benign page for most paths; for a logout path, optionally set Clear-Site-Data,
+        optionally behind a 302 → /login so the header lives on a redirect hop."""
+
+        def __init__(self, csd=None, csd_on_redirect=False, status=200):
+            self.csd = csd
+            self.csd_on_redirect = csd_on_redirect
+            self.status = status
+
+        def handle_request(self, request):
+            path = urlparse(str(request.url)).path
+            if "logout" in path or "signout" in path or "sign_out" in path or "logoff" in path:
+                if self.csd_on_redirect:
+                    return httpx.Response(302, headers={"location": "http://cache.test/login",
+                                                        "clear-site-data": self.csd or '"cookies"'})
+                headers = {"clear-site-data": self.csd} if self.csd else {}
+                return httpx.Response(self.status, headers=headers, text="bye")
+            return httpx.Response(200, text="<html>page</html>")
+
+    def _logout_engine(self, transport, logout_link="http://cache.test/logout"):
+        from scanner.crawler import CrawlResult
+
+        eng = ScanEngine("http://cache.test", profile="full", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(internal_links={logout_link}))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        eng._anon_client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_logout_without_clear_site_data_is_info(self):
+        from scanner.web import cache_audit
+
+        eng = self._logout_engine(self._LogoutTransport(csd=None))
+        fs = cache_audit.run(eng)
+        hit = [f for f in fs if f.title == "Logout Does Not Emit Clear-Site-Data"]
+        assert hit and hit[0].severity is Severity.INFO
+        assert hit[0].cwe == "CWE-613"
+        assert hit[0].raw["issue"] == "logout_no_clear_site_data"
+
+    def test_logout_with_clear_site_data_is_clean(self):
+        from scanner.web import cache_audit
+
+        eng = self._logout_engine(self._LogoutTransport(csd='"cookies", "storage"'))
+        fs = cache_audit.run(eng)
+        assert not [f for f in fs if "Clear-Site-Data" in f.title]
+
+    def test_logout_clear_site_data_on_redirect_hop_is_clean(self):
+        # A 302 logout that sets Clear-Site-Data and redirects to /login must NOT be flagged.
+        from scanner.web import cache_audit
+
+        eng = self._logout_engine(self._LogoutTransport(csd='"cookies"', csd_on_redirect=True))
+        fs = cache_audit.run(eng)
+        assert not [f for f in fs if "Clear-Site-Data" in f.title]
+
+    def test_no_logout_endpoint_no_finding(self):
+        from scanner.web import cache_audit
+
+        eng = self._logout_engine(self._LogoutTransport(csd=None),
+                                   logout_link="http://cache.test/blog/output")  # decoy, not a logout
+        fs = cache_audit.run(eng)
+        assert not [f for f in fs if "Clear-Site-Data" in f.title]
+
+    def test_logout_5xx_is_not_flagged(self):
+        from scanner.web import cache_audit
+
+        eng = self._logout_engine(self._LogoutTransport(csd=None, status=503))
+        fs = cache_audit.run(eng)
+        assert not [f for f in fs if "Clear-Site-Data" in f.title]
+
+    def test_is_logout_url_low_fp(self):
+        from scanner.web.cache_audit import _is_logout_url
+
+        assert _is_logout_url("http://x/logout")
+        assert _is_logout_url("http://x/auth/sign-out")
+        assert _is_logout_url("http://x/users/sign_out")
+        assert _is_logout_url("http://x/account/logoff.php")
+        assert _is_logout_url("http://x/index?action=logout")
+        # decoys that must not match
+        assert not _is_logout_url("http://x/blog/output")
+        assert not _is_logout_url("http://x/logical")
+        assert not _is_logout_url("http://x/catalogue")
+
 
 class TestCrossdomainPolicy:
     def _eng(self, base_url, transport):
