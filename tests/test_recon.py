@@ -1378,6 +1378,70 @@ class TestSubdomainScan:
         assert takeover[0].severity == Severity.MEDIUM  # generic fingerprint → verify, not High
         assert takeover[0].raw.get("evidence")
 
+    def test_registrable_helper(self):
+        from scanner.web.subdomain_scan import _registrable
+
+        assert _registrable("a.b.example.com") == "example.com"
+        assert _registrable("example.com") == "example.com"
+        assert _registrable("localhost") == "localhost"
+
+    def test_correlates_cname_and_ip(self):
+        from scanner.web.subdomain_scan import _SERVICES, _correlates
+
+        s3 = next(s for s in _SERVICES if s.name == "AWS S3")
+        gh = next(s for s in _SERVICES if s.name == "GitHub Pages")
+        # CNAME suffix match proves DNS points at the service.
+        assert _correlates(s3, {"bucket.s3.amazonaws.com"}, set()) == "bucket.s3.amazonaws.com"
+        # IP-range match (GitHub Pages' published A records) correlates without any CNAME.
+        assert _correlates(gh, set(), {"185.199.108.153"}) == "185.199.108.153"
+        # No correlation: unrelated CNAME and IP → None (this is the FP guard).
+        assert _correlates(s3, {"something.cloudfront.net"}, {"9.9.9.9"}) is None
+
+    def test_detect_takeover_requires_fingerprint_and_dns(self):
+        from scanner.web.subdomain_scan import _detect_takeover
+
+        body = "<html>NoSuchBucket</html>"
+        s3_cname = {"x.s3.amazonaws.com"}
+        # Both present → detected.
+        hit = _detect_takeover(body, s3_cname, set())
+        assert hit and hit[0].name == "AWS S3" and hit[1] == "nosuchbucket"
+        # Fingerprint but no DNS correlation → ignored.
+        assert _detect_takeover(body, set(), set()) is None
+        # DNS correlation but no unclaimed fingerprint → ignored.
+        assert _detect_takeover("<html>a normal live site</html>", s3_cname, set()) is None
+
+    def test_github_pages_takeover_via_ip_correlation(self, monkeypatch):
+        """DNS correlation can be by IP range, not just CNAME: a GitHub Pages A-record + its
+        unclaimed fingerprint is a High takeover even with no service CNAME."""
+
+        def fake_resolve(host):
+            return {"185.199.108.153"} if host.startswith("docs.") else None
+
+        mod = self._patch(
+            monkeypatch,
+            ["docs"],
+            fake_resolve,
+            fetch=lambda eng, host: "<html>There isn't a GitHub Pages site here.</html>",
+            cname=lambda host: set(),  # no CNAME — correlation must come from the IP
+        )
+        findings = mod.run(ScanEngine("https://example.com", rate_delay=0))
+        takeover = [f for f in findings if "takeover" in f.title.lower()]
+        assert takeover and takeover[0].raw["service"] == "GitHub Pages"
+        assert takeover[0].severity == Severity.HIGH
+
+    def test_fetch_body_falls_back_https_to_http(self, base_url):
+        from scanner.web import subdomain_scan
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.scheme == "https":
+                    raise httpx.ConnectError("no tls")
+                return httpx.Response(200, text="plain-http-body")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert subdomain_scan._fetch_body(eng, "sub.example.com") == "plain-http-body"
+
 
 class TestDirListing:
     def test_open_listing_is_high(self, base_url, monkeypatch):
