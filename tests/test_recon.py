@@ -959,6 +959,94 @@ class TestHttpMethods:
         findings = run(self._eng(_T()))
         assert not any(f.raw.get("webdav") for f in findings)
 
+    class _DavTransport(httpx.BaseTransport):
+        """OPTIONS advertises a DAV surface; PROPFIND returns a configurable status. Records methods."""
+
+        def __init__(self, propfind_status=207):
+            self.propfind_status = propfind_status
+            self.methods: list[str] = []
+
+        def handle_request(self, req):
+            self.methods.append(req.method)
+            if req.method == "OPTIONS":
+                return httpx.Response(200, headers={
+                    "allow": "GET,POST,OPTIONS,PROPFIND,MKCOL,MOVE,COPY,LOCK", "dav": "1,2"})
+            if req.method == "PROPFIND":
+                body = ('<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response>'
+                        "<D:href>/</D:href></D:response></D:multistatus>")
+                return httpx.Response(self.propfind_status, text=body)
+            return httpx.Response(200)
+
+    def test_webdav_propfind_confirmed_under_exploit(self):
+        # --exploit + a DAV header + a 207 PROPFIND → verified, upgraded to HIGH.
+        from scanner.web.http_methods import run
+
+        t = self._DavTransport(propfind_status=207)
+        eng = self._eng(t)
+        eng.exploit = True
+        dav = [f for f in run(eng) if f.raw.get("webdav")][0]
+        assert dav.severity == Severity.HIGH
+        assert dav.title == "WebDAV Enabled (PROPFIND Confirmed)"
+        assert dav.verified is True and dav.raw["propfind_verified"] is True
+        assert dav.raw["propfind_status"] == 207
+        assert "Depth" in str(dav.raw["evidence"])
+        assert "PROPFIND" in t.methods  # the probe was actually sent
+
+    def test_webdav_propfind_unconfirmed_stays_medium(self):
+        # --exploit but PROPFIND is rejected (403) → stays MEDIUM, unverified.
+        from scanner.web.http_methods import run
+
+        t = self._DavTransport(propfind_status=403)
+        eng = self._eng(t)
+        eng.exploit = True
+        dav = [f for f in run(eng) if f.raw.get("webdav")][0]
+        assert dav.severity == Severity.MEDIUM
+        assert dav.title == "WebDAV Enabled"
+        assert dav.verified is False and dav.raw["propfind_verified"] is False
+        assert dav.raw["propfind_status"] == 403
+
+    def test_webdav_propfind_not_sent_without_exploit(self):
+        # Default run (no --exploit): the DAV finding stays MEDIUM and no PROPFIND is sent.
+        from scanner.web.http_methods import run
+
+        t = self._DavTransport(propfind_status=207)
+        dav = [f for f in run(self._eng(t)) if f.raw.get("webdav")][0]
+        assert dav.severity == Severity.MEDIUM and dav.title == "WebDAV Enabled"
+        assert "propfind_verified" not in dav.raw
+        assert "PROPFIND" not in t.methods
+
+    def test_webdav_propfind_skipped_in_passive(self):
+        # Even with --exploit, passive profile never sends the active PROPFIND probe.
+        from scanner.web.http_methods import run
+
+        t = self._DavTransport(propfind_status=207)
+        eng = self._eng(t, profile="passive")
+        eng.exploit = True
+        dav = [f for f in run(eng) if f.raw.get("webdav")][0]
+        assert dav.severity == Severity.MEDIUM
+        assert "PROPFIND" not in t.methods
+
+    def test_webdav_propfind_not_attempted_for_low_finding(self):
+        # WebDAV verbs advertised with no DAV header → LOW; the gated PROPFIND is not attempted.
+        from scanner.web.http_methods import run
+
+        class _T(httpx.BaseTransport):
+            def __init__(self):
+                self.methods: list[str] = []
+
+            def handle_request(self, req):
+                self.methods.append(req.method)
+                if req.method == "OPTIONS":
+                    return httpx.Response(200, headers={"allow": "GET,OPTIONS,PROPFIND"})
+                return httpx.Response(200)
+
+        t = _T()
+        eng = self._eng(t)
+        eng.exploit = True
+        dav = [f for f in run(eng) if f.raw.get("webdav")][0]
+        assert dav.severity == Severity.LOW and dav.title == "WebDAV Methods Advertised"
+        assert "PROPFIND" not in t.methods
+
     def test_passive_profile_skips_put_upload(self):
         from scanner.web.http_methods import run
 
