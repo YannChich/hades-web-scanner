@@ -2550,3 +2550,117 @@ class TestDnsCheckTaxonomy:
         assert f.cwe == "CWE-200"
         assert f.mitre == ["T1590.002"]
         assert f.owasp == "A05:2021 Security Misconfiguration"
+
+
+class TestTechStack:
+    """Offline unit tests for the Wappalyzer-style fingerprint passes (no live traffic)."""
+
+    @staticmethod
+    def _soup(html: str):
+        from bs4 import BeautifulSoup
+        return BeautifulSoup(html, "html.parser")
+
+    def test_from_headers_version_and_seen_dedup(self):
+        from scanner.recon.tech_stack import _from_headers
+
+        seen: set[str] = set()
+        fs = _from_headers(httpx.Headers({"server": "Apache/2.4.49", "x-powered-by": "PHP/7.4.3"}), seen)
+        techs = {f.raw["technology"]: f.raw["version"] for f in fs}
+        assert techs["Apache"] == "2.4.49" and techs["PHP"] == "7.4.3"
+        assert "Apache" in seen
+        # A second pass with Apache already seen adds nothing for it.
+        fs2 = _from_headers(httpx.Headers({"server": "Apache/2.4.49"}), seen)
+        assert not fs2
+
+    def test_from_extra_headers(self):
+        from scanner.recon.tech_stack import _from_extra_headers
+
+        seen: set[str] = set()
+        fs = _from_extra_headers(
+            httpx.Headers({"x-aspnet-version": "4.0.30319", "cf-ray": "abc123-LHR"}), seen)
+        techs = {f.raw["technology"]: f.raw["version"] for f in fs}
+        assert techs["ASP.NET"] == "4.0.30319"
+        assert techs["Cloudflare"] == ""  # no version pattern → bare detection
+
+    def test_from_meta_tags(self):
+        from scanner.recon.tech_stack import _from_meta_tags
+
+        soup = self._soup('<meta name="generator" content="WordPress 6.4.2">')
+        fs = _from_meta_tags(soup, set())
+        assert fs and fs[0].raw["technology"] == "WordPress" and fs[0].raw["version"] == "6.4.2"
+
+    def test_from_meta_tags_empty_returns_nothing(self):
+        from scanner.recon.tech_stack import _from_meta_tags
+
+        assert _from_meta_tags(self._soup("<html><body>no meta</body></html>"), set()) == []
+
+    def test_from_scripts_src_and_inline(self):
+        from scanner.recon.tech_stack import _from_scripts
+
+        soup = self._soup('<script src="/js/jquery-3.6.0.min.js"></script>'
+                          '<script src="/_next/static/x.js"></script>')
+        fs = _from_scripts(soup, set())
+        techs = {f.raw["technology"]: f.raw["version"] for f in fs}
+        assert techs["jQuery"] == "3.6.0min" or techs["jQuery"].startswith("3.6.0")
+        assert "Next.js" in techs
+
+    def test_from_cookies(self):
+        from scanner.recon.tech_stack import _from_cookies
+
+        cookies = httpx.Cookies()
+        cookies.set("PHPSESSID", "x")
+        cookies.set("laravel_session", "y")
+        fs = _from_cookies(cookies, set())
+        techs = {f.raw["technology"] for f in fs}
+        assert "PHP" in techs and "Laravel" in techs
+
+    def test_from_link_tags(self):
+        from scanner.recon.tech_stack import _from_link_tags
+
+        soup = self._soup('<link rel="stylesheet" href="/css/bootstrap-5.3.2.min.css">')
+        fs = _from_link_tags(soup, set())
+        assert fs and fs[0].raw["technology"] == "Bootstrap"
+        assert fs[0].raw["version"].startswith("5.3.2")
+
+    def test_from_js_vars(self):
+        from scanner.recon.tech_stack import _from_js_vars
+
+        html = 'var x = 1; jQuery.fn.jquery = "3.5.1"; React.version = "18.2.0";'
+        fs = _from_js_vars(html, set())
+        techs = {f.raw["technology"]: f.raw["version"] for f in fs}
+        assert techs["jQuery"] == "3.5.1" and techs["React"] == "18.2.0"
+
+    def test_from_html_comments(self):
+        from scanner.recon.tech_stack import _from_html_comments
+
+        fs = _from_html_comments("<!-- WordPress 6.1.1 -->", set())
+        assert fs and fs[0].raw["technology"] == "WordPress" and fs[0].raw["version"] == "6.1.1"
+
+    def test_from_html_comments_none(self):
+        from scanner.recon.tech_stack import _from_html_comments
+
+        assert _from_html_comments("<html>no comments here</html>", set()) == []
+
+    def test_from_url_patterns(self):
+        from scanner.recon.tech_stack import _from_url_patterns
+
+        fs = _from_url_patterns('<a href="/wp-content/themes/x">', set())
+        assert fs and fs[0].raw["technology"] == "WordPress" and fs[0].raw["source"] == "url_pattern"
+
+    def test_run_integration_and_request_failure(self, engine_factory, base_url, monkeypatch):
+        from scanner.recon import tech_stack
+
+        eng = engine_factory({
+            base_url: httpx.Response(
+                200, headers={"server": "nginx/1.25.3", "x-powered-by": "Express"},
+                text='<meta name="generator" content="Drupal 10"><!-- Joomla! 4.2.1 -->'),
+        })
+        fs = tech_stack.run(eng)
+        techs = {f.raw["technology"] for f in fs}
+        assert {"Nginx", "Express", "Drupal", "Joomla"} <= techs
+
+        # A request error returns an empty list, not an exception.
+        def boom():
+            raise httpx.ConnectError("down")
+        monkeypatch.setattr(eng, "get", boom)
+        assert tech_stack.run(eng) == []
