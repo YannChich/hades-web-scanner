@@ -558,21 +558,49 @@ natively for Hades' Python CLI architecture — no code is copied.
 > tests — `scanner/web/sitemap.py` (77%), `scanner/recon/tech_stack.py` (70%) and `scanner/web/dir_scan.py`
 > are good next targets. No scan-behaviour change, pure regression insurance for the daily session.
 
-- [ ] **Track-1 — `http_methods` WebDAV `PROPFIND` depth note.** Complement today's liveness confirmation:
+- [x] **Track-1 — `http_methods` WebDAV `PROPFIND` depth note.** Complement today's liveness confirmation:
   when the confirmed PROPFIND `207` response body enumerates child resources (multiple `<D:response>`
   entries), note that the WebDAV surface discloses a directory listing of the target path. Parse with a
   plain regex count only (no XML entity resolution → no XXE against the scanner), INFO/LOW, `--exploit`-
-  gated like the confirmation itself. *(Proposed 2026-12-19.)*
-- [ ] **Track-3 — `subdomain_scan` takeover-fingerprint breadth (verify strings first).** The service
+  gated like the confirmation itself. *(Shipped 2026-12-20: `_verify_webdav_propfind` now also returns a
+  prefix-agnostic `<response>` count via a plain regex — no XML entity resolution, so no XXE against the
+  scanner — and a confirmed 207 enumerating ≥2 resources (despite `Depth: 0`) raises a LOW "WebDAV
+  Directory Listing Disclosed" finding. Gated exactly like the confirmation. +4 tests.)*
+- [x] **Track-3 — `subdomain_scan` takeover-fingerprint breadth (verify strings first).** The service
   fingerprint set (14 services) can be broadened from the canonical EdOverflow *can-i-take-over-xyz*
   `fingerprints.json`, keeping the strict DNS-correlation + body-fingerprint discipline (never a fingerprint
   alone). **Do not hardcode fingerprint strings from memory** — fetch and verify each `service`/`fingerprint`/
   `cname` verbatim from the source first (it was network-blocked on 2026-12-19). Add only `vulnerable: true`
-  entries that have both a concrete body fingerprint AND a CNAME suffix. *(Proposed 2026-12-19.)*
-- [ ] **Track-1 — `headers_check` `Clear-Site-Data` misuse on a non-logout response.** The inverse of
+  entries that have both a concrete body fingerprint AND a CNAME suffix. *(Shipped 2026-12-20: fetched
+  `fingerprints.json` verbatim and added four well-known services with distinctive fingerprints + CNAME
+  suffixes — HatenaBlog, JetBrains YouTrack, Readme.io, Uberflip. Generic page-not-found / HTTP_STATUS /
+  NXDOMAIN-only entries deliberately excluded to hold the low-FP line. +1 test.)*
+- [x] **Track-1 — `headers_check` `Clear-Site-Data` misuse on a non-logout response.** The inverse of
   today's logout check: a `Clear-Site-Data: "*"` / `"cache"` header on a *normal* (non-logout) response can
   silently wipe a user's storage/cache on every visit (availability / UX foot-gun, and a CSRF-adjacent
-  nuisance). Passive INFO note when the header appears on a 200 page that is not logout-like. *(Proposed 2026-12-19.)*
+  nuisance). Passive INFO note when the header appears on a 200 page that is not logout-like. *(Shipped
+  2026-12-20: `_check_clear_site_data_misuse` flags a wiping directive (`*`/`cache`/`storage`/`cookies`) on
+  a non-logout URL (reusing `cache_audit._is_logout_url` as the single source of truth). Passive INFO,
+  low-FP. +5 tests.)*
+
+> **Fresh backlog (added 2026-12-20, force-de-proposition).** With the 2026-12-19 batch fully shipped (the
+> three proposed items all landed today) and another test-coverage hardening pass done (`tech_stack`,
+> `sitemap`, `dir_scan` all lifted), the only older `[ ]` is the deliberately-held HTTP/2-downgrade
+> smuggling indicator. These are the next high-value, detection-first gaps (verified absent on 2026-12-20),
+> keeping the three-track rotation and the detection-first / `--exploit`-gated discipline.
+
+- [ ] **Track-3 — `security_headers`/`csp` Trusted-Types posture.** A CSP that enforces `require-trusted-types-for 'script'`
+  (and `trusted-types` policies) is the modern DOM-XSS sink defence. `headers_check` parses CSP deeply but
+  does not yet note the *absence* of Trusted Types on a site that otherwise ships a strong CSP. Passive
+  INFO/LOW hardening note (CWE-79 defence-in-depth), low-FP (only when a CSP is present and strong but lacks
+  the directive). *(Proposed 2026-12-20.)*
+- [ ] **Track-1 — `cookie_analysis` cookie-count / header-bloat note.** A response that sets an unusually
+  large number of cookies (or very large cookie values) is both a session-management smell and a potential
+  request-header-size DoS vector against the app's own upstream. Passive INFO when a single response sets
+  more than N cookies or a cookie exceeds ~4KB. Reads headers already fetched, low-FP. *(Proposed 2026-12-20.)*
+- [ ] **Track-3 — test-coverage hardening (ongoing).** Continue lifting the remaining thinner modules with
+  offline tests (mock HTTP). Good next targets after today: `scanner/recon/` sibling modules and any
+  `scanner/output/*` renderer below ~90%. Pure regression insurance, no scan-behaviour change. *(Proposed 2026-12-20.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -697,6 +725,30 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-20 — **Test-coverage hardening pass (Track-3, ongoing) — suite 1236 → 1268 green.** Lifted the
+  three thinnest modules flagged in the 2026-12-19 note with offline-only tests (no scan-behaviour change):
+  `tech_stack` 70% → 95% (every fingerprint pass — headers, extra headers, meta, scripts, cookies, link
+  tags, JS vars, HTML comments, URL patterns — plus run() integration and the request-failure path),
+  `sitemap` 77% → 100% (sitemap-index follow one level deep, robots.txt-declared sitemaps, the `_fetch`
+  content-type/`<loc>` gate, `_to_path` normaliser, and both HTTPError branches) and `dir_scan` 80% → 100%
+  (accessible-200 MEDIUM, individual 403/500 below the blanket threshold, non-trivial vs trivial redirect
+  classification, redirect-all baseline suppression, wildcard length-match soft-404 suppression, `_probe`
+  HTTPError, safe-mode serial loop + cap, `_is_trivial_redirect` branches, wordlist loading). +35 tests.
+- 2026-12-20 — **Track-1: `http_methods` — WebDAV `PROPFIND` directory-listing disclosure note.** When the
+  `--exploit`-gated PROPFIND (`Depth: 0`) returns a 207 Multi-Status enumerating multiple `<response>`
+  elements, the server discloses a directory listing of the target path despite the Depth:0 scope — flagged
+  LOW "WebDAV Directory Listing Disclosed". The `<response>` count uses a plain, prefix-agnostic regex with
+  no XML entity resolution (no XXE against the scanner). Gated like the confirmation. +4 tests (1232 → 1236).
+- 2026-12-20 — **Track-3: `subdomain_scan` — takeover fingerprint breadth from the canonical source.** Added
+  HatenaBlog, JetBrains YouTrack, Readme.io and Uberflip from EdOverflow's can-i-take-over-xyz
+  `fingerprints.json` (fetched + verified verbatim). Each `vulnerable:true` entry has BOTH a distinctive body
+  fingerprint AND a CNAME suffix, so the fingerprint-AND-DNS-correlation discipline holds; generic / status-
+  only fingerprints were excluded. +1 test.
+- 2026-12-20 — **Track-1: `headers_check` — `Clear-Site-Data` misuse on a non-logout response.** A wiping
+  directive (`*`/`cache`/`storage`/`cookies`) on an ordinary (non-logout) page silently destroys the
+  visitor's cache/storage/cookies on every visit — the inverse of cache_audit's logout-absence check.
+  Passive INFO, low-FP (fires only with a recognised wiping directive on a non-logout URL, reusing
+  `cache_audit._is_logout_url`). +5 tests (1236 → 1241).
 - 2026-12-19 — **Test-coverage hardening pass (Track-3, ongoing) — suite 1195 → 1226 green.** Lifted three
   thinner detection modules with offline-only tests (no scan-behaviour change): `dir_listing` 64% → 96%
   (candidate building, entry-parse fallback, IIS marker, non-200 / network-error guards), `backup_files`
