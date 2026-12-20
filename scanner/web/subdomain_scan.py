@@ -84,6 +84,15 @@ _SERVICES: tuple[_Service, ...] = (
     _Service("Cargo", ("404 not found · cargo",), ("cargocollective.com", "cargo.site")),
     _Service("Webflow", ("the page you are looking for doesn't exist or has been moved",),
              ("webflow.io", "proxy-ssl.webflow.com")),
+    # Breadth added 2026-12-20 from EdOverflow's canonical can-i-take-over-xyz fingerprints.json
+    # (fetched + verified verbatim, not recalled). Only `vulnerable: true` services with BOTH a
+    # concrete, distinctive body fingerprint AND a CNAME suffix are included; generic "page not found"
+    # /HTTP_STATUS/NXDOMAIN-only fingerprints were deliberately left out to preserve the low-FP stance.
+    _Service("HatenaBlog", ("404 blog is not found",), ("hatenablog.com",)),
+    _Service("JetBrains YouTrack", ("is not a registered incloud youtrack",), ("youtrack.cloud",)),
+    _Service("Readme.io", ("the creators of this project are still working on making everything perfect!",),
+             ("readme.io",)),
+    _Service("Uberflip", ("the url you've accessed does not provide a hub.",), ("read.uberflip.com",)),
 )
 
 

@@ -1480,6 +1480,29 @@ class TestSubdomainScan:
         # DNS correlation but no unclaimed fingerprint → ignored.
         assert _detect_takeover("<html>a normal live site</html>", s3_cname, set()) is None
 
+    def test_new_fingerprint_breadth_services(self):
+        # The 2026-12-20 EdOverflow-sourced additions each detect only with BOTH a correlated CNAME
+        # AND their verbatim body fingerprint — the same FP-guard discipline as the originals.
+        from scanner.web.subdomain_scan import _SERVICES, _detect_takeover
+
+        cases = [
+            ("HatenaBlog", "x.hatenablog.com", "<h1>404 Blog is not found</h1>"),
+            ("JetBrains YouTrack", "x.youtrack.cloud",
+             "<p>example is not a registered InCloud YouTrack</p>"),
+            ("Readme.io", "x.readme.io",
+             "The creators of this project are still working on making everything perfect!"),
+            ("Uberflip", "sub.read.uberflip.com", "The URL you've accessed does not provide a hub."),
+        ]
+        names = {s.name for s in _SERVICES}
+        for svc_name, cname, body in cases:
+            assert svc_name in names, f"{svc_name} not registered"
+            hit = _detect_takeover(body, {cname}, set())
+            assert hit and hit[0].name == svc_name, f"{svc_name} not detected on correlated CNAME"
+            # Fingerprint without DNS correlation stays an FP-guarded non-match.
+            assert _detect_takeover(body, set(), set()) is None
+            # Correlated CNAME but a live/benign body → no takeover.
+            assert _detect_takeover("<html>live site</html>", {cname}, set()) is None
+
     def test_github_pages_takeover_via_ip_correlation(self, monkeypatch):
         """DNS correlation can be by IP range, not just CNAME: a GitHub Pages A-record + its
         unclaimed fingerprint is a High takeover even with no service CNAME."""
