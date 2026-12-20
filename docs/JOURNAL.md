@@ -4,6 +4,64 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-20 — Listing WebDAV, plus de services « abandonnables », garde-fou Clear-Site-Data, et tests
+
+Aujourd'hui j'ai terminé les **trois** dernières tâches « prêtes à faire » de la feuille de route, puis,
+comme il restait du temps, j'ai fait une grosse vague de **tests** sur trois modules encore peu couverts.
+Tout reste « détection d'abord » : Hades regarde et signale, il n'attaque pas. Rien n'a été lancé contre
+une vraie cible — je développe l'outil et je le teste avec des réponses de serveur simulées. (Une seule
+exception de réseau : j'ai téléchargé une liste de référence publique sur GitHub pour copier des
+signatures mot pour mot, décrite plus bas.)
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **WebDAV : Hades signale maintenant quand la « porte » laisse voir la liste des fichiers.** Hier, Hades
+  savait confirmer qu'une porte de gestion de fichiers à distance (WebDAV) était bien active. Aujourd'hui,
+  quand il pose sa question inoffensive de lecture, il regarde la réponse : si le serveur renvoie la
+  **liste de plusieurs fichiers/dossiers** alors qu'on ne demandait qu'un seul élément, c'est que la porte
+  expose un annuaire complet du contenu. Hades le note (amélioration à corriger). Important : il compte les
+  éléments avec un simple repérage de texte, **sans** « ouvrir » le XML du serveur — ça évite qu'un serveur
+  piégé puisse retourner l'outil contre lui-même.
+- **Sous-domaines « abandonnables » : quatre services connus en plus.** Hades repère les sous-domaines qui
+  pointent vers un service externe qui n'existe plus (un attaquant peut alors le récupérer et publier sous
+  votre nom). J'ai ajouté quatre services bien connus (HatenaBlog, JetBrains YouTrack, Readme.io, Uberflip).
+  Pour éviter les fausses alertes, j'ai **téléchargé la liste de référence officielle** (le projet
+  *can-i-take-over-xyz*) et recopié chaque signature **mot pour mot**, sans rien inventer — et je n'ai gardé
+  que les services dont la signature est précise ET dont l'adresse technique (le « CNAME ») est vérifiable.
+- **Garde-fou Clear-Site-Data : l'inverse du contrôle d'hier.** Hier Hades vérifiait qu'une page de
+  déconnexion efface bien les données. Aujourd'hui il signale le cas **inverse et anormal** : une page
+  ordinaire (pas une déconnexion) qui demande d'effacer le cache/les données à **chaque visite**. C'est un
+  piège qui ralentit l'utilisateur et peut effacer ses données sans raison. Note d'information, discrète et
+  sans fausse alerte (elle ne se déclenche pas sur une vraie page de déconnexion).
+- **Beaucoup de tests ajoutés (filet de sécurité de l'outil).** J'ai écrit une cinquantaine de tests qui
+  couvrent désormais presque entièrement trois modules : la reconnaissance des **technologies** d'un site
+  (quel serveur, quel CMS, quelles bibliothèques), la lecture des **plans de site** (`sitemap.xml`), et le
+  **balayage de dossiers** cachés. Ces tests garantissent qu'une modification future ne cassera pas ces
+  détections sans qu'on s'en aperçoive.
+
+**Les mots nouveaux**
+
+- **WebDAV** : une extension du web qui permet de gérer des fichiers à distance (déposer, copier, lister).
+  Pratique, mais dangereuse si elle est laissée ouverte sans mot de passe.
+- **CNAME** : une sorte d'alias dans l'annuaire d'Internet (le DNS) — « ce nom-là renvoie en réalité vers
+  tel service ». C'est ce qui permet de prouver qu'un sous-domaine pointe vraiment vers un service donné.
+- **Clear-Site-Data** : un en-tête (message du site vers le navigateur) qui demande d'effacer les données
+  locales. Utile sur une déconnexion, suspect sur une page normale.
+- **Couverture de tests** : le pourcentage du code « surveillé » par des tests automatiques. Plus il est
+  haut, plus un bug introduit par erreur a de chances d'être attrapé tout de suite.
+
+**Pourquoi ça compte**
+
+Les trois nouvelles détections rendent les rapports de Hades plus complets et plus crédibles pour un
+pentester (un testeur de sécurité autorisé) : il voit non seulement qu'une porte est ouverte, mais ce
+qu'elle laisse fuiter. Et la vague de tests rend l'outil plus solide : il peut évoluer chaque jour sans
+régresser en silence.
+
+**La suite**
+
+Prochaine piste proposée : vérifier si un site utilise les « Trusted Types » (une protection moderne
+contre un type d'attaque XSS dans le navigateur), et continuer à renforcer la couverture de tests.
+
 ## 2026-12-19 — Déconnexion « propre », porte WebDAV confirmée, et beaucoup de tests
 
 Aujourd'hui j'ai d'abord terminé les deux dernières tâches « prêtes à faire » de la feuille de route
