@@ -145,6 +145,51 @@ class TestHeadersCheck:
         assert weak and weak[0].severity is Severity.MEDIUM
         assert weak[0].raw["over_permissive"] == ["geolocation"]
 
+    def test_clear_site_data_misuse_on_normal_page(self):
+        from scanner.web.headers_check import _check_clear_site_data_misuse
+
+        f = _check_clear_site_data_misuse("https://site.test/dashboard", '"cache", "storage"')
+        assert f is not None
+        assert f.title == "Clear-Site-Data on a Non-Logout Response"
+        assert f.severity is Severity.INFO
+        assert f.raw["directives"] == ["cache", "storage"]
+
+    def test_clear_site_data_wildcard_on_normal_page(self):
+        from scanner.web.headers_check import _check_clear_site_data_misuse
+
+        f = _check_clear_site_data_misuse("https://site.test/", '"*"')
+        assert f is not None and f.raw["directives"] == ["*"]
+
+    def test_clear_site_data_not_flagged_on_logout(self):
+        from scanner.web.headers_check import _check_clear_site_data_misuse
+
+        # The header belongs on a logout route — that case must not fire here (cache_audit owns it).
+        assert _check_clear_site_data_misuse("https://site.test/logout", '"*"') is None
+        assert _check_clear_site_data_misuse("https://site.test/?action=signout", '"cookies"') is None
+
+    def test_clear_site_data_absent_or_unknown_directive(self):
+        from scanner.web.headers_check import _check_clear_site_data_misuse
+
+        assert _check_clear_site_data_misuse("https://site.test/", "") is None
+        # A non-wiping / unrecognised directive is not flagged.
+        assert _check_clear_site_data_misuse("https://site.test/", '"clientHints"') is None
+
+    def test_clear_site_data_misuse_via_run(self, engine_factory, base_url):
+        from scanner.web.headers_check import run
+
+        eng = engine_factory({
+            base_url: httpx.Response(
+                200, text="<html></html>",
+                headers={
+                    "content-security-policy": "default-src 'self'",
+                    "strict-transport-security": "max-age=31536000",
+                    "clear-site-data": '"cache"',
+                }),
+        })
+        findings = run(eng)
+        csd = [f for f in findings if f.title == "Clear-Site-Data on a Non-Logout Response"]
+        assert len(csd) == 1 and csd[0].severity is Severity.INFO
+
     def test_permissions_policy_wildcard_in_list_detected(self):
         from scanner.web.headers_check import _check_permissions_policy
 

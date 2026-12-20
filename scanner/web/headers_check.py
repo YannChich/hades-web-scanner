@@ -447,6 +447,48 @@ def _check_disclosure(headers: httpx.Headers) -> list[Finding]:
     return findings
 
 
+# ``Clear-Site-Data`` directives that destroy client-side state. On a logout response these are the
+# intended behaviour (see cache_audit's logout check); on a *normal* page they silently wipe the
+# visitor's cache/storage/cookies on every visit — an availability/UX foot-gun (and a CSRF-adjacent
+# nuisance: a cross-site navigation to the page clears a victim's local state).
+_CLEAR_SITE_DATA_WIPE: tuple[str, ...] = ("*", "cache", "storage", "cookies", "executioncontexts")
+
+
+def _clear_site_data_directives(value: str) -> list[str]:
+    """Parse the quoted, comma-separated ``Clear-Site-Data`` directive tokens (RFC-style, lowercased)."""
+    return [t.strip().strip('"').strip().lower() for t in value.split(",") if t.strip()]
+
+
+def _check_clear_site_data_misuse(url: str, value: str) -> Finding | None:
+    """Flag ``Clear-Site-Data`` carrying a wiping directive on a NON-logout response (INFO).
+
+    Low-FP: nothing fires unless the header is actually present with a recognised wiping directive and
+    the requested URL is not logout-like (a logout page is exactly where the header belongs, and
+    cache_audit already handles its *absence* there).
+    """
+    if not value.strip():
+        return None
+    # Import here to keep one source of truth for the logout-URL discipline without a module-load cycle.
+    from scanner.web.cache_audit import _is_logout_url
+    if _is_logout_url(url):
+        return None
+    directives = _clear_site_data_directives(value)
+    wiping = [d for d in directives if d in _CLEAR_SITE_DATA_WIPE]
+    if not wiping:
+        return None
+    return _f(
+        "Clear-Site-Data on a Non-Logout Response",
+        f"The response carries 'Clear-Site-Data: {value.strip()[:120]}' on a page that does not look "
+        "like a logout/sign-out endpoint. Clear-Site-Data tells the browser to destroy client-side "
+        f"state ({', '.join(wiping)}); on a normal page this silently wipes the visitor's cache, Web "
+        "Storage or cookies on every visit — an availability/UX foot-gun, and a cross-site navigation "
+        "to this URL can clear a victim's local state as a nuisance. It belongs on logout only.",
+        Severity.INFO,
+        "Send Clear-Site-Data only from logout/account-reset responses, not from ordinary pages. If a "
+        "cache bust is intended, use cache-control/versioning instead of destroying all site data.",
+        "clear-site-data", value, directives=wiping)
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -545,5 +587,11 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     # Information disclosure
     findings += _check_disclosure(headers)
+
+    # Clear-Site-Data misuse on a non-logout response (passive INFO; the logout *absence* case lives
+    # in cache_audit). headers_check runs against the target URL, which is normally not a logout route.
+    csd = _check_clear_site_data_misuse(engine.url, headers.get("clear-site-data", ""))
+    if csd is not None:
+        findings.append(csd)
 
     return findings
