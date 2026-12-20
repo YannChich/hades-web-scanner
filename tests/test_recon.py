@@ -1047,6 +1047,76 @@ class TestHttpMethods:
         assert dav.severity == Severity.LOW and dav.title == "WebDAV Methods Advertised"
         assert "PROPFIND" not in t.methods
 
+    class _DavListingTransport(httpx.BaseTransport):
+        """DAV surface whose PROPFIND 207 body enumerates several child <response> entries."""
+
+        def __init__(self, n_responses=3, prefix="D:"):
+            self.n_responses = n_responses
+            self.prefix = prefix
+            self.methods: list[str] = []
+
+        def handle_request(self, req):
+            self.methods.append(req.method)
+            if req.method == "OPTIONS":
+                return httpx.Response(200, headers={
+                    "allow": "GET,POST,OPTIONS,PROPFIND,MKCOL,MOVE,COPY,LOCK", "dav": "1,2"})
+            if req.method == "PROPFIND":
+                p = self.prefix
+                items = "".join(
+                    f"<{p}response><{p}href>/child{i}</{p}href></{p}response>"
+                    for i in range(self.n_responses))
+                body = f'<?xml version="1.0"?><{p}multistatus xmlns:D="DAV:">{items}</{p}multistatus>'
+                return httpx.Response(207, text=body)
+            return httpx.Response(200)
+
+    def test_webdav_propfind_directory_listing_disclosed(self):
+        # A confirmed PROPFIND whose 207 body lists multiple resources → LOW directory-listing note.
+        from scanner.web.http_methods import run
+
+        t = self._DavListingTransport(n_responses=4)
+        eng = self._eng(t)
+        eng.exploit = True
+        findings = run(eng)
+        dav = [f for f in findings if f.title == "WebDAV Enabled (PROPFIND Confirmed)"][0]
+        assert dav.raw["propfind_responses"] == 4
+        listing = [f for f in findings if f.title == "WebDAV Directory Listing Disclosed"]
+        assert len(listing) == 1
+        assert listing[0].severity == Severity.LOW
+        assert listing[0].raw["propfind_responses"] == 4
+        assert listing[0].verified is True
+
+    def test_webdav_propfind_namespace_prefix_counted(self):
+        # The <response> count is prefix-agnostic (e.g. a `lp1:` prefix is still matched).
+        from scanner.web.http_methods import run
+
+        t = self._DavListingTransport(n_responses=3, prefix="lp1:")
+        eng = self._eng(t)
+        eng.exploit = True
+        findings = run(eng)
+        listing = [f for f in findings if f.title == "WebDAV Directory Listing Disclosed"]
+        assert len(listing) == 1 and listing[0].raw["propfind_responses"] == 3
+
+    def test_webdav_propfind_single_response_no_listing(self):
+        # A well-behaved Depth:0 PROPFIND (one <response>) → no directory-listing finding.
+        from scanner.web.http_methods import run
+
+        t = self._DavTransport(propfind_status=207)  # single-<response> body
+        eng = self._eng(t)
+        eng.exploit = True
+        findings = run(eng)
+        assert not any(f.title == "WebDAV Directory Listing Disclosed" for f in findings)
+        dav = [f for f in findings if f.raw.get("webdav")][0]
+        assert dav.raw["propfind_responses"] == 1
+
+    def test_webdav_propfind_listing_not_without_exploit(self):
+        # No --exploit → PROPFIND never sent, so no directory-listing finding either.
+        from scanner.web.http_methods import run
+
+        t = self._DavListingTransport(n_responses=5)
+        findings = run(self._eng(t))
+        assert not any(f.title == "WebDAV Directory Listing Disclosed" for f in findings)
+        assert "PROPFIND" not in t.methods
+
     def test_passive_profile_skips_put_upload(self):
         from scanner.web.http_methods import run
 

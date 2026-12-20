@@ -24,6 +24,7 @@ module stays read-only when it is supposed to.
 """
 from __future__ import annotations
 
+import re
 import uuid
 
 import httpx
@@ -165,14 +166,26 @@ _PROPFIND_BODY = (
     '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>'
 )
 
+# Count WebDAV ``<response>`` elements in a Multi-Status body. The DAV namespace prefix varies by
+# server (``D:``, ``d:``, ``lp1:``, or none), so match an optional ``prefix:`` before ``response``.
+# This is a plain opening-tag count with NO XML entity resolution — the scanner is never exposed to
+# an XXE/entity-expansion payload hidden in the target's response, unlike an XML parser would be.
+_DAV_RESPONSE_RE = re.compile(r"<\s*[A-Za-z0-9._-]*:?response(?=[\s/>])", re.IGNORECASE)
 
-def _verify_webdav_propfind(engine: ScanEngine) -> tuple[str, int]:
+
+def _count_dav_responses(body: str) -> int:
+    """Count ``<...:response>`` opening tags in a WebDAV Multi-Status body via a plain regex."""
+    return len(_DAV_RESPONSE_RE.findall(body))
+
+
+def _verify_webdav_propfind(engine: ScanEngine) -> tuple[str, int, int]:
     """Confirm a WebDAV surface is *live* with ONE bounded, read-only PROPFIND (``Depth: 0``).
 
-    Returns (verdict, status): ``confirmed`` on a ``207 Multi-Status`` (the server actually handles
-    WebDAV property requests, not merely advertising the ``DAV`` header), ``unconfirmed`` on any other
-    status, or ``error`` on a network failure. Never writes, never recurses (``Depth: 0`` only), so it
-    is safe against the target's own resource — it reads one property of the single target URL.
+    Returns (verdict, status, responses): ``confirmed`` on a ``207 Multi-Status`` (the server actually
+    handles WebDAV property requests, not merely advertising the ``DAV`` header), ``unconfirmed`` on any
+    other status, or ``error`` on a network failure. ``responses`` is the number of ``<response>``
+    elements in a confirmed Multi-Status body (0 otherwise). Never writes, never recurses (``Depth: 0``
+    only), so it is safe against the target's own resource — it reads one property of the single URL.
     """
     try:
         resp = engine.request(
@@ -182,10 +195,10 @@ def _verify_webdav_propfind(engine: ScanEngine) -> tuple[str, int]:
         )
     except httpx.HTTPError as exc:
         logger.debug(f"http_methods: PROPFIND probe error: {exc}")
-        return "error", 0
+        return "error", 0, 0
     if resp.status_code == 207:
-        return "confirmed", 207
-    return "unconfirmed", resp.status_code
+        return "confirmed", 207, _count_dav_responses(resp.text)
+    return "unconfirmed", resp.status_code, 0
 
 
 def _verify_trace(engine: ScanEngine) -> str:
@@ -231,8 +244,9 @@ def run(engine: ScanEngine) -> list[Finding]:
         # Gated active confirmation (--exploit): when a DAV compliance header was seen, send ONE
         # bounded, read-only PROPFIND (Depth: 0) and upgrade to `verified` only on a 207 Multi-Status.
         # Never a write, never Depth: infinity; skipped in passive/safe mode and without --exploit.
+        dav_listing: Finding | None = None
         if webdav.raw.get("dav_header") and active_ok and getattr(engine, "exploit", False):
-            verdict, status = _verify_webdav_propfind(engine)
+            verdict, status, responses = _verify_webdav_propfind(engine)
             if verdict == "confirmed":
                 webdav.title = "WebDAV Enabled (PROPFIND Confirmed)"
                 webdav.severity = Severity.HIGH
@@ -240,14 +254,36 @@ def run(engine: ScanEngine) -> list[Finding]:
                 webdav.verification = "read-only PROPFIND (Depth: 0) returned 207 Multi-Status"
                 webdav.raw["propfind_verified"] = True
                 webdav.raw["propfind_status"] = status
+                webdav.raw["propfind_responses"] = responses
                 webdav.raw["confidence"] = "high"
                 webdav.raw.setdefault("evidence", []).append(
                     "sent a read-only PROPFIND with Depth: 0 → 207 Multi-Status "
                     "(WebDAV property handling is live, not just advertised)")
+                # A Depth:0 PROPFIND should describe only the target resource (one <response>). When the
+                # 207 body carries MULTIPLE <response> elements the server enumerated child resources
+                # anyway — the WebDAV surface discloses a directory listing of the target path.
+                if responses >= 2:
+                    dav_listing = Finding(
+                        MODULE, "WebDAV Directory Listing Disclosed",
+                        f"The confirmed read-only PROPFIND (Depth: 0) returned a 207 Multi-Status body "
+                        f"enumerating {responses} resources, not just the single target URL. The WebDAV "
+                        "surface therefore discloses a directory listing of the target path, exposing "
+                        "child file and folder names to any client that can reach the endpoint.",
+                        Severity.LOW,
+                        "Restrict WebDAV PROPFIND to authenticated users, or configure the server not to "
+                        "enumerate collection members for unauthorised requests.",
+                        {"webdav": True, "verified": True, "confidence": "high",
+                         "propfind_responses": responses,
+                         "evidence": [
+                             f"PROPFIND Depth: 0 → 207 Multi-Status with {responses} <response> elements",
+                             "a Depth: 0 request should describe only the target resource; the extra "
+                             "entries are enumerated child resources (directory listing)"]})
             elif verdict == "unconfirmed":
                 webdav.raw["propfind_verified"] = False
                 webdav.raw["propfind_status"] = status
         findings.append(webdav)
+        if dav_listing is not None:
+            findings.append(dav_listing)
 
     # --- PUT: verify by actual upload (only when active testing is permitted) ---
     if active_ok:
