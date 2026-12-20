@@ -469,6 +469,82 @@ class TestSitemap:
         findings = run(eng)
         assert len(findings) == 1 and findings[0].title == "Sitemap Not Found"
 
+    def test_sitemap_index_followed_one_level(self, engine_factory, base_url):
+        from scanner.web.sitemap import run
+
+        index = ('<?xml version="1.0"?><sitemapindex>'
+                 f'<sitemap><loc>{base_url}/sub1.xml</loc></sitemap>'
+                 f'<sitemap><loc>{base_url}/sub2.xml</loc></sitemap>'
+                 '</sitemapindex>')
+        sub1 = f'<urlset><url><loc>{base_url}/a</loc></url></urlset>'
+        sub2 = f'<urlset><url><loc>{base_url}/admin/x</loc></url></urlset>'
+        hdr = {"content-type": "application/xml"}
+        eng = engine_factory({
+            f"{base_url}/sitemap.xml": httpx.Response(200, text=index, headers=hdr),
+            f"{base_url}/sub1.xml": httpx.Response(200, text=sub1, headers=hdr),
+            f"{base_url}/sub2.xml": httpx.Response(200, text=sub2, headers=hdr),
+        })
+        findings = run(eng)
+        found = [f for f in findings if f.title.startswith("Sitemap Found")][0]
+        assert found.raw["is_index"] is True and found.raw["url_count"] == 2
+        assert any("/admin" in f.title for f in findings)
+
+    def test_sitemap_from_robots_declaration(self, engine_factory, base_url):
+        from scanner.web.sitemap import run
+
+        robots = f"User-agent: *\nSitemap: {base_url}/custom-sitemap.xml\n"
+        xml = f'<urlset><url><loc>{base_url}/</loc></url></urlset>'
+        eng = engine_factory({
+            f"{base_url}/robots.txt": httpx.Response(200, text=robots),
+            f"{base_url}/custom-sitemap.xml": httpx.Response(
+                200, text=xml, headers={"content-type": "application/xml"}),
+        })
+        findings = run(eng)
+        found = [f for f in findings if f.title.startswith("Sitemap Found")]
+        assert found and found[0].raw["path"] == "/custom-sitemap.xml"
+
+    def test_fetch_rejects_non_xml_without_loc(self, engine_factory, base_url):
+        from scanner.web import sitemap
+
+        eng = engine_factory({
+            f"{base_url}/x": httpx.Response(200, text="<html>hi</html>",
+                                            headers={"content-type": "text/html"}),
+        })
+        assert sitemap._fetch(eng, "/x") is None
+
+    def test_fetch_accepts_loc_without_xml_content_type(self, engine_factory, base_url):
+        from scanner.web import sitemap
+
+        eng = engine_factory({
+            f"{base_url}/x": httpx.Response(200, text="<loc>https://e/</loc>",
+                                            headers={"content-type": "text/plain"}),
+        })
+        assert sitemap._fetch(eng, "/x") is not None
+
+    def test_robots_sitemaps_error_and_non200(self, engine_factory, base_url):
+        from scanner.web import sitemap
+
+        eng = engine_factory({f"{base_url}/robots.txt": httpx.Response(404, text="")})
+        assert sitemap._robots_sitemaps(eng) == []
+
+    def test_to_path_normalisation(self, engine_factory, base_url):
+        from scanner.web import sitemap
+
+        eng = engine_factory({base_url: httpx.Response(200, text="")})
+        assert sitemap._to_path(f"{base_url}/deep/page", eng) == "/deep/page"
+        assert sitemap._to_path("relative/page", eng) == "/relative/page"
+
+    def test_fetch_and_robots_http_error(self, engine_factory, base_url, monkeypatch):
+        from scanner.web import sitemap
+
+        eng = engine_factory({base_url: httpx.Response(200, text="")})
+
+        def boom(path=""):
+            raise httpx.ConnectError("down")
+        monkeypatch.setattr(eng, "get", boom)
+        assert sitemap._fetch(eng, "/sitemap.xml") is None
+        assert sitemap._robots_sitemaps(eng) == []
+
 
 class TestDnsCheck:
     def test_base_domain_strips_www_prefix_not_characters(self):
