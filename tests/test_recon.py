@@ -922,6 +922,173 @@ class TestDirScan:
         assert "every unknown path" in findings[0].title.lower()
         assert "error_paths" in findings[0].raw
 
+    def test_accessible_200_is_medium(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/secret":
+                    return httpx.Response(200, text="<html>real page content here</html>")
+                return httpx.Response(404, text="nf")
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/secret"])
+        findings = run(eng)
+        m = [f for f in findings if f.severity == Severity.MEDIUM and f.raw["path"] == "/secret"]
+        assert m and "accessible path" in m[0].title.lower()
+
+    def test_individual_403_below_threshold(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path in ("/admin", "/backup"):
+                    return httpx.Response(403, text="Forbidden")
+                return httpx.Response(404, text="nf")  # baseline is a clean 404
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/admin", "/backup"])
+        findings = run(eng)
+        low = [f for f in findings if f.severity == Severity.LOW and f.raw["status_code"] == 403]
+        assert len(low) == 2 and all("forbidden" in f.title.lower() for f in low)
+
+    def test_individual_500_below_threshold(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/broken":
+                    return httpx.Response(500, text="boom")
+                return httpx.Response(404, text="nf")
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/broken"])
+        findings = run(eng)
+        info = [f for f in findings if f.severity == Severity.INFO and f.raw["path"] == "/broken"]
+        assert info and "server error" in info[0].title.lower()
+
+    def test_non_trivial_redirect_is_low(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/old":
+                    return httpx.Response(302, headers={"location": "https://site.test/elsewhere"})
+                return httpx.Response(404, text="nf")
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/old"])
+        findings = run(eng)
+        red = [f for f in findings if "redirects" in f.title.lower() and f.raw["path"] == "/old"]
+        assert red and red[0].severity == Severity.LOW
+
+    def test_trivial_redirect_skipped(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/x":
+                    return httpx.Response(301, headers={"location": "/x/"})  # trailing-slash normalise
+                return httpx.Response(404, text="nf")
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/x"])
+        findings = run(eng)
+        assert not any(f.raw.get("path") == "/x" for f in findings)
+
+    def test_redirect_all_baseline_skipped(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                # Every path (incl. random baseline) 302s to the same login page.
+                return httpx.Response(302, headers={"location": "https://site.test/login"})
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/a", "/b"])
+        findings = run(eng)
+        assert not any("redirects" in f.title.lower() for f in findings)
+
+    def test_wildcard_length_match_suppressed(self, base_url, monkeypatch):
+        from scanner.web.dir_scan import run
+
+        soft = "<html>" + "x" * 200 + "</html>"            # baseline soft-404 body
+        near = "<html>" + "y" * 202 + "</html>"            # same length ±, different digest
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/near":
+                    return httpx.Response(200, text=near)
+                return httpx.Response(200, text=soft)        # wildcard 200 server
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/near"])
+        findings = run(eng)
+        # Length within tolerance of the wildcard baseline → treated as soft-404, not reported.
+        assert not any(f.raw.get("path") == "/near" for f in findings)
+
+    def test_probe_http_error_returns_zero_status(self, base_url, monkeypatch):
+        from scanner.web import dir_scan
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                raise httpx.ConnectError("down")
+
+        eng = self._engine(base_url, _T(), monkeypatch, ["/x"])
+        r = dir_scan._probe(eng, "/x")
+        assert r.status == 0 and r.digest == "" and r.is_listing is False
+
+    def test_safe_mode_serial_and_cap(self, base_url, monkeypatch):
+        from scanner.web import dir_scan
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                if request.url.path == "/keep":
+                    return httpx.Response(200, text="<html>page</html>")
+                return httpx.Response(404, text="nf")
+
+        paths = [f"/p{i}" for i in range(dir_scan._SAFE_MODE_LIMIT + 10)] + ["/keep"]
+        eng = self._engine(base_url, _T(), monkeypatch, paths)
+        monkeypatch.setattr(eng, "is_safe_mode", lambda: True)
+        findings = dir_scan.run(eng)
+        # /keep is beyond the safe-mode cap, so it is never probed → not reported.
+        assert not any(f.raw.get("path") == "/keep" for f in findings)
+
+    def test_load_wordlist_missing_and_comments(self, base_url, tmp_path):
+        from scanner.web.dir_scan import _load_wordlist
+
+        # Missing wordlist → empty list, no exception.
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.wordlist = str(tmp_path / "does-not-exist.txt")
+        assert _load_wordlist(eng) == []
+
+        # Comments, blanks and duplicates are skipped; leading slash normalised.
+        wl = tmp_path / "wl.txt"
+        wl.write_text("# comment\n\nadmin\nadmin\n/api\n", encoding="utf-8")
+        eng.wordlist = str(wl)
+        paths = _load_wordlist(eng)
+        assert paths == ["/admin", "/api"]
+
+    def test_load_wordlist_default_relative_path(self, base_url):
+        # No custom wordlist → the default (relative) WORDLIST_DIRS is resolved against PROJECT_ROOT.
+        from scanner.web.dir_scan import _load_wordlist
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.wordlist = None
+        assert len(_load_wordlist(eng)) > 0
+
+    def test_empty_wordlist_skips(self, base_url, monkeypatch):
+        from scanner.web import dir_scan
+
+        eng = self._engine(base_url, httpx.MockTransport(lambda r: httpx.Response(404)),
+                           monkeypatch, [])
+        assert dir_scan.run(eng) == []
+
+    def test_is_trivial_redirect_helper(self, base_url):
+        from scanner.web.dir_scan import _is_trivial_redirect
+
+        # Empty Location → trivial.
+        assert _is_trivial_redirect("/x", "", base_url) is True
+        # http→https upgrade to the same path on the same host → trivial.
+        assert _is_trivial_redirect("/x", "https://site.test/x", "http://site.test") is True
+        # Same host + same normalised path (extra trailing slash) → trivial via the netloc branch.
+        assert _is_trivial_redirect("/x", "https://site.test/x//", "http://site.test") is True
+        # A genuine move to another path → not trivial.
+        assert _is_trivial_redirect("/x", "https://site.test/y", "http://site.test") is False
+
 
 class TestHttpMethods:
     def _eng(self, transport, profile="full"):
