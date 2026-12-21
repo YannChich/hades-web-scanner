@@ -1,25 +1,43 @@
 """
 ssl_check — inspects the TLS/SSL certificate and protocol version of the target.
 
-Checks expiry, self-signed status, hostname match, issuer/subject info,
-and flags legacy TLS 1.0/1.1 as High severity.
+Checks expiry, self-signed status, chain of trust, hostname match and issuer/subject info. A client
+always negotiates the best version both sides know, so the connection used to read the certificate
+says nothing about TLS 1.0/1.1 still being enabled: each legacy version is offered on its own, and
+reported only when the server completes the handshake with it.
 """
 from __future__ import annotations
 
+import ipaddress
 import socket
 import ssl
+import warnings
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
+import httpx
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 from loguru import logger
 
+from scanner.domains import is_ip
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "ssl_check"
 
+_TIMEOUT = 10
 _LEGACY_TLS = {"TLSv1", "TLSv1.1", "SSLv2", "SSLv3"}
+# (display name, version to offer) — only what the local OpenSSL build can still speak is probed.
+_LEGACY_PROBES = [
+    (name, version)
+    for name, version, available in (
+        ("TLSv1", ssl.TLSVersion.TLSv1, ssl.HAS_TLSv1),
+        ("TLSv1.1", ssl.TLSVersion.TLSv1_1, ssl.HAS_TLSv1_1),
+    )
+    if available
+]
+# OpenSSL verify codes already covered by a dedicated finding: not yet valid, expired, self-signed.
+_VERIFY_CODES_REPORTED_ELSEWHERE = {9, 10, 18}
 
 
 def _finding(
@@ -41,24 +59,79 @@ def _finding(
 
 def _get_name_attr(name: x509.Name, oid: x509.ObjectIdentifier) -> str:
     try:
-        return name.get_attributes_for_oid(oid)[0].value
+        return str(name.get_attributes_for_oid(oid)[0].value)
     except IndexError:
         return ""
 
 
-def _fetch_cert_and_protocol(hostname: str, port: int) -> tuple[x509.Certificate, str]:
-    """Open a TLS connection and return the parsed cert + negotiated protocol string."""
+def _inspection_context(only: ssl.TLSVersion | None = None) -> ssl.SSLContext:
+    """A client context that connects to *anything*, however weak, since the point is to examine it.
+
+    With *only*, that single protocol version is offered.
+    """
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+    ctx.set_ciphers("ALL:@SECLEVEL=0")       # modern OpenSSL otherwise refuses legacy TLS by itself
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        ctx.minimum_version = only or ssl.TLSVersion.MINIMUM_SUPPORTED
+        if only:
+            ctx.maximum_version = only
+    return ctx
 
-    with socket.create_connection((hostname, port), timeout=10) as sock:
+
+def _handshake(ctx: ssl.SSLContext, hostname: str, port: int) -> tuple[str, bytes]:
+    """Complete a TLS handshake; return (negotiated version, peer certificate in DER)."""
+    with socket.create_connection((hostname, port), timeout=_TIMEOUT) as sock:
         with ctx.wrap_socket(sock, server_hostname=hostname) as tls:
-            protocol = tls.version() or "unknown"
-            der = tls.getpeercert(binary_form=True)
+            return tls.version() or "unknown", tls.getpeercert(binary_form=True) or b""
 
-    cert = x509.load_der_x509_certificate(der)
-    return cert, protocol
+
+def _fetch_cert_and_protocol(hostname: str, port: int) -> tuple[x509.Certificate, str]:
+    """Open a TLS connection and return the parsed cert + negotiated protocol string."""
+    protocol, der = _handshake(_inspection_context(), hostname, port)
+    return x509.load_der_x509_certificate(der), protocol
+
+
+def _legacy_versions(hostname: str, port: int) -> list[str]:
+    """Legacy protocol versions the server really accepts (a failed handshake proves nothing)."""
+    accepted = []
+    for name, version in _LEGACY_PROBES:
+        try:
+            _handshake(_inspection_context(version), hostname, port)
+        except OSError as exc:               # ssl.SSLError is an OSError
+            logger.debug(f"ssl_check: {hostname}:{port} did not accept {name}: {exc}")
+        else:
+            accepted.append(name)
+    return accepted
+
+
+def _check_trust(hostname: str, port: int) -> Finding | None:
+    """Validate the chain the way a browser does, against the public CA bundle."""
+    ctx = httpx.create_ssl_context()
+    ctx.check_hostname = False               # reported separately, with the certificate's names
+    ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT    # on since Python 3.13; stricter than browsers are
+    try:
+        _handshake(ctx, hostname, port)
+    except ssl.SSLCertVerificationError as exc:
+        if exc.verify_code in _VERIFY_CODES_REPORTED_ELSEWHERE:
+            return None
+        return _finding(
+            "Untrusted Certificate Chain",
+            f"The certificate served by {hostname}:{port} does not chain to a public CA: "
+            f"{exc.verify_message}. Either the server omits an intermediate certificate (some clients "
+            "fail while browsers that cached it work), or it was issued by a private CA.",
+            Severity.MEDIUM,
+            recommendation="Serve the full chain (leaf + intermediates), or use a publicly trusted CA if "
+                           "the site is meant for the public.",
+            raw={"verify_code": exc.verify_code, "verify_message": exc.verify_message,
+                 "confidence": "high", "verified": True,
+                 "verification": f"chain validation failed: {exc.verify_message}"},
+        )
+    except OSError as exc:                   # e.g. a legacy-only server: not a trust problem
+        logger.debug(f"ssl_check: trust check of {hostname}:{port} inconclusive: {exc}")
+    return None
 
 
 def _check_expiry(cert: x509.Certificate, hostname: str) -> list[Finding]:
@@ -81,6 +154,16 @@ def _check_expiry(cert: x509.Certificate, hostname: str) -> list[Finding]:
             "days_remaining": days_left,
         },
     ))
+
+    if not_before > now:
+        findings.append(_finding(
+            "SSL Certificate Not Yet Valid",
+            f"Certificate for {hostname} only becomes valid on {not_before.strftime('%Y-%m-%d %H:%M')} UTC. "
+            "Clients reject it until then.",
+            Severity.HIGH,
+            recommendation="Check the server's and the issuer's clocks, or deploy the certificate later.",
+            raw={"not_before": not_before.isoformat()},
+        ))
 
     if days_left < 0:
         findings.append(_finding(
@@ -127,30 +210,44 @@ def _check_self_signed(cert: x509.Certificate) -> Finding | None:
 
 
 def _check_hostname(cert: x509.Certificate, hostname: str) -> Finding | None:
+    host = hostname.lower().rstrip(".")
+    dns_names: list[str] = []
+    ip_names: list[str] = []
     try:
-        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
-        dns_names = san.value.get_values_for_type(x509.DNSName)
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        dns_names = san.get_values_for_type(x509.DNSName)
+        ip_names = [str(ip) for ip in san.get_values_for_type(x509.IPAddress)]
     except x509.ExtensionNotFound:
-        dns_names = []
+        pass
 
-    # Fall back to CN if no SAN
-    if not dns_names:
+    if not dns_names and not ip_names:
         cn = _get_name_attr(cert.subject, NameOID.COMMON_NAME)
-        dns_names = [cn] if cn else []
+        return _finding(
+            "Certificate Has No Subject Alternative Name",
+            f"The certificate only names its host in the Common Name (\"{cn}\"), which browsers have "
+            f"ignored for years: they reject it for \"{hostname}\" whatever the CN says.",
+            Severity.HIGH,
+            recommendation="Reissue the certificate with the hostname in the SAN extension.",
+            raw={"hostname": hostname, "cert_names": [cn] if cn else []},
+        )
 
     def _matches(name: str) -> bool:
-        if name.startswith("*."):
-            return hostname.count(".") >= 1 and hostname.split(".", 1)[1] == name[2:]
-        return name.lower() == hostname.lower()
+        name = name.lower().rstrip(".")
+        if name.startswith("*."):            # a wildcard covers exactly one label
+            return host.partition(".")[2] == name[2:]
+        return name == host
 
-    if not any(_matches(n) for n in dns_names):
+    # An IP target must be listed as an IP entry; DNS names and wildcards never cover it.
+    matched = str(ipaddress.ip_address(host)) in ip_names if is_ip(host) else any(map(_matches, dns_names))
+    if not matched:
+        names = dns_names + ip_names
         return _finding(
             "Hostname Mismatch",
-            f"Certificate SANs {dns_names} do not match hostname \"{hostname}\". "
+            f"Certificate SANs {names} do not match hostname \"{hostname}\". "
             "Clients will reject this certificate.",
             Severity.HIGH,
             recommendation="Obtain a certificate that covers the target hostname.",
-            raw={"hostname": hostname, "cert_names": dns_names},
+            raw={"hostname": hostname, "cert_names": names},
         )
     return None
 
@@ -195,19 +292,29 @@ def _check_key_strength(cert: x509.Certificate) -> Finding | None:
     return None
 
 
-def _check_protocol(protocol: str) -> Finding | None:
-    # Normalise: ssl.version() returns e.g. "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3"
-    normalised = protocol.replace(".", "").replace(" ", "")  # "TLSv11", "TLSv12" …
-    label = protocol  # keep original for display
-
-    # Match against known-bad versions
-    if protocol in _LEGACY_TLS or normalised in {"TLSv10", "TLSv11", "SSLv2", "SSLv3"}:
+def _check_protocol(protocol: str, legacy: list[str]) -> Finding | None:
+    """Flag TLS 1.0/1.1: High when it is the best the server offers, Medium when merely enabled."""
+    if protocol in _LEGACY_TLS:
         return _finding(
-            f"Legacy TLS Protocol: {label}",
-            f"Server negotiated {label}, which is deprecated and cryptographically weak.",
+            f"Legacy TLS Protocol: {protocol}",
+            f"The best version the server offers is {protocol}, which is deprecated (RFC 8996) and "
+            "cryptographically weak. Current browsers refuse to connect.",
             Severity.HIGH,
+            recommendation="Enable TLS 1.2 and 1.3, then disable TLS 1.0 and 1.1.",
+            raw={"protocol": protocol, "legacy_accepted": legacy, "verified": True,
+                 "verification": f"handshake negotiated {protocol}"},
+        )
+    if legacy:
+        names = ", ".join(legacy)
+        return _finding(
+            f"Legacy TLS Enabled: {names}",
+            f"The server prefers {protocol} but still completes a handshake with {names}, deprecated by "
+            "RFC 8996 and prohibited by PCI DSS. It keeps weak MD5/SHA-1-based handshakes reachable "
+            "for outdated clients.",
+            Severity.MEDIUM,
             recommendation="Disable TLS 1.0 and 1.1 on the server; require TLS 1.2 as minimum.",
-            raw={"protocol": protocol},
+            raw={"protocol": protocol, "legacy_accepted": legacy, "confidence": "high", "verified": True,
+                 "verification": f"handshake completed with {names} offered alone"},
         )
     return None
 
@@ -271,7 +378,12 @@ def run(engine: ScanEngine) -> list[Finding]:
     if hostname_mismatch:
         findings.append(hostname_mismatch)
 
-    proto_finding = _check_protocol(protocol)
+    if not self_signed:
+        untrusted = _check_trust(hostname, port)
+        if untrusted:
+            findings.append(untrusted)
+
+    proto_finding = _check_protocol(protocol, _legacy_versions(hostname, port))
     if proto_finding:
         findings.append(proto_finding)
 
