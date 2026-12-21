@@ -100,7 +100,7 @@ def _send(target: _Target, with_te: bool) -> int | str | None:
 
     # Validation off for what we send: the library would otherwise refuse to emit the header under test.
     conn = h2.connection.H2Connection(h2.config.H2Configuration(
-        client_side=True, header_encoding="utf-8",
+        client_side=True, header_encoding=None,
         validate_outbound_headers=False, normalize_outbound_headers=False))
     sent = False
     try:
@@ -120,7 +120,7 @@ def _send(target: _Target, with_te: bool) -> int | str | None:
                     return _REFUSED
                 for event in conn.receive_data(data):
                     if isinstance(event, h2.events.ResponseReceived):
-                        return int(dict(event.headers)[":status"])
+                        return int(dict(event.headers)[b":status"])
                     if isinstance(event, (h2.events.StreamReset, h2.events.ConnectionTerminated)):
                         return _REFUSED
                 sock.sendall(conn.data_to_send())
