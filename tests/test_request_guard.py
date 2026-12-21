@@ -1,4 +1,4 @@
-"""Per-hop request rules: scope on redirects (scanner/request_guard.py).
+"""Per-hop request rules: scope + operator-credential containment (scanner/request_guard.py).
 
 The transport is faked at the lowest level (``httpx.HTTPTransport.handle_request``) so the engine's
 *real* clients, event hooks and redirect handling are what is being exercised.
@@ -95,3 +95,82 @@ class TestScopeOnRedirects:
         with _engine(profile="quick", scope=rules) as eng:
             assert eng.run_scan() == []
         assert sent == []
+
+
+class TestCredentialContainment:
+    """--cookies / --auth-token go to the target only, and survive the target's own redirects."""
+
+    CREDS = {"cookies": "sid=SECRET", "auth_token": "TOK"}
+
+    @staticmethod
+    def _seen(req: httpx.Request) -> tuple[str | None, str | None]:
+        return req.headers.get("cookie"), req.headers.get("authorization")
+
+    def test_target_receives_the_session(self, wire):
+        sent = wire()
+        with _engine(**self.CREDS) as eng:
+            eng.get("/x")
+        assert self._seen(sent[0]) == ("sid=SECRET", "Bearer TOK")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://web.archive.org/cdx?url=target.com",
+            "https://bucket.s3.amazonaws.com/",
+            "https://dangling.target.com/",  # may be taken over by someone else
+            "https://nottarget.com/",
+            "http://target.com/",  # HTTPS target: never leak over cleartext
+        ],
+    )
+    def test_third_parties_never_receive_it(self, wire, url):
+        sent = wire()
+        with _engine(**self.CREDS) as eng:
+            eng.request("GET", url)
+        assert self._seen(sent[0]) == (None, None)
+
+    def test_session_survives_a_same_host_redirect(self, wire):
+        sent = wire({"https://target.com/": "https://target.com/dashboard"})
+        with _engine(**self.CREDS) as eng:
+            eng.request("GET", "https://target.com/")
+        assert [self._seen(r) for r in sent] == [("sid=SECRET", "Bearer TOK")] * 2
+
+    def test_session_survives_www_canonicalisation(self, wire):
+        sent = wire({"https://target.com/": "https://www.target.com/"})
+        with _engine(**self.CREDS) as eng:
+            eng.request("GET", "https://target.com/")
+        assert self._seen(sent[1]) == ("sid=SECRET", "Bearer TOK")
+
+    def test_session_not_replayed_on_a_redirect_to_a_third_party(self, wire):
+        sent = wire({"https://target.com/out": "https://evil.com/"})
+        with _engine(**self.CREDS) as eng:
+            eng.get("/out")
+        assert self._seen(sent[1]) == (None, None)
+
+    def test_module_supplied_credentials_win_for_the_whole_chain(self, wire):
+        """A tampered-session test must not be handed the valid session back after a redirect."""
+        sent = wire({"https://target.com/a": "https://target.com/b"})
+        with _engine(**self.CREDS) as eng:
+            eng.get("/a", headers={"Cookie": "sid=TAMPERED", "Authorization": "Bearer FORGED"})
+        assert [self._seen(r) for r in sent] == [("sid=TAMPERED", "Bearer FORGED")] * 2
+
+    def test_rotated_jar_cookie_is_not_overwritten(self, monkeypatch):
+        """Without --cookies the jar owns the session: a rotation during the redirect must stick."""
+        sent = []
+
+        def handle(self, request):
+            sent.append(request)
+            if request.url.path == "/login":
+                return httpx.Response(302, headers={"Location": "/home", "Set-Cookie": "sid=NEW; Path=/"})
+            return httpx.Response(200)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+        with _engine() as eng:
+            eng._client.cookies.set("sid", "OLD", domain="target.com", path="/")
+            eng.get("/login")
+        assert [r.headers.get("cookie") for r in sent] == ["sid=OLD", "sid=NEW"]
+
+    def test_anonymous_client_stays_anonymous(self, wire):
+        sent = wire({"https://target.com/a": "https://target.com/b"})
+        with _engine(**self.CREDS) as eng:
+            eng.request_anonymous("GET", "https://target.com/a")
+        assert [self._seen(r) for r in sent] == [(None, None)] * 2

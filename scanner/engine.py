@@ -366,8 +366,8 @@ class ScanEngine:
         # to parallelise up to MAX_CONCURRENCY lanes so the scan isn't capped at one request/delay.
         concurrency = 1 if rate_delay >= SAFE_MODE_RATE_DELAY else max(1, min(lane_target, MAX_CONCURRENCY))
         self._rate_limiter = RateLimiter(rate_delay, concurrency, jitter=jitter)
-        # Per-hop rules (scope on every redirect), wired into the HTTP clients' event hooks.
-        self._guard        = RequestGuard(scope)
+        # Per-hop rules (scope + session containment on every redirect), wired into the HTTP clients' event hooks.
+        self._guard        = RequestGuard(url, scope, cookies=cookies, auth_token=auth_token)
         self._client       = self._build_client()
         self._anon_client: httpx.Client | None = None   # lazy, for access-control checks
         self.findings: list[Finding] = []
