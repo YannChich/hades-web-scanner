@@ -10,9 +10,9 @@ any of that, it needs one basic, passive fact: **does the target negotiate HTTP/
 This module answers exactly that and nothing more. It opens a single HTTP/2-capable connection and
 reports the negotiated protocol version:
 
-* HTTP/2 negotiated (ALPN ``h2``) → INFO, and records a ``smuggling_scaffold`` marker for a later,
-  dedicated H2-downgrade request-smuggling *indicator* (not implemented here — this is only the
-  protocol-detection groundwork).
+* HTTP/2 negotiated (ALPN ``h2``) → INFO, and records a ``smuggling_scaffold`` marker for the
+  dedicated H2-downgrade request-smuggling *indicator*. Under ``--exploit`` that indicator is the
+  benign posture check in :mod:`scanner.web.h2_downgrade`.
 * HTTP/2 **not** negotiated (HTTP/1.1 only / downgrade-only posture) → INFO.
 
 It also rounds out the protocol-version picture with a purely passive **HTTP/3 posture** read: the
@@ -22,20 +22,23 @@ probe, or one extra benign GET when the ``h2`` extra is absent) and emits an INF
 is advertised. **No QUIC/UDP handshake is ever attempted** — the finding reflects only what the server
 itself advertised over the TLS/HTTP response it already sent.
 
-It is pure, read-only recon — a benign GET of the target's own URL — so it is not gated behind
-``--exploit`` and never sends a smuggling payload. HTTP/2 support in ``httpx`` needs the optional
+By default it is pure, read-only recon — a benign GET of the target's own URL — so it is not gated
+behind ``--exploit``. It never sends a smuggling payload. HTTP/2 support in ``httpx`` needs the optional
 ``h2`` package (``pip install httpx[http2]`` / Hades' ``[full]`` extra); when it is absent the module
 degrades gracefully to an INFO "skipped" finding for the HTTP/2 part, exactly like the other
 optional-extra modules — while the HTTP/3 ``Alt-Svc`` read still runs over a plain request.
 """
 from __future__ import annotations
 
+from functools import partial
 from urllib.parse import urlparse
 
 import httpx
 from loguru import logger
 
+from config import USER_AGENT
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.web import h2_downgrade
 
 MODULE = "http2_check"
 
@@ -55,9 +58,10 @@ def _http2_client(engine: ScanEngine) -> httpx.Client:
     into a graceful INFO skip.
     """
     proxy = getattr(engine, "proxy", None)
-    ua = httpx.Client().headers.get("user-agent", "hades")
-    return httpx.Client(http2=True, verify=False, follow_redirects=True, timeout=_PROBE_TIMEOUT,
-                        proxy=proxy, headers={"User-Agent": ua})
+    # Redirects are not followed: the question is what *this* host negotiates, and another host may be
+    # out of scope.
+    return httpx.Client(http2=True, verify=False, follow_redirects=False, timeout=_PROBE_TIMEOUT,
+                        proxy=proxy, headers={"User-Agent": USER_AGENT})
 
 
 def _negotiate(engine: ScanEngine) -> tuple[str | None, str | None, str | None]:
@@ -181,6 +185,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                 "rewrites requests to the back-end strictly (canonical Content-Length, rejected "
                 "Transfer-Encoding) so an H2-downgrade cannot desync the connection.",
                 {"http_version": version, "alpn": "h2", "smuggling_scaffold": True}))
+            findings.extend(h2_downgrade.check(engine, partial(Finding, MODULE)))
         else:
             logger.info(f"http2_check: {host} did not negotiate HTTP/2 (got {version or 'unknown'})")
             findings.append(_info(
