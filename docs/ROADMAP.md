@@ -286,7 +286,7 @@ natively for Hades' Python CLI architecture — no code is copied.
   the id list is de-duplicated/order-preserving. When the optional `h2` extra is absent the module does
   one plain `engine.request` GET so the HTTP/3 read still works; no QUIC/UDP handshake is ever attempted.
   +5 tests, suite 1125 → 1130.)*
-- [ ] **Track-2 — HTTP/2-downgrade request-smuggling *indicator*** (`--exploit`, builds on today's
+- [x] **Track-2 — HTTP/2-downgrade request-smuggling *indicator*** (`--exploit`, builds on today's
   `smuggling_scaffold`): when an HTTP/2 front-end is detected, send ONE benign, bounded probe that
   reveals whether the front-end forwards an ambiguous `Content-Length`/`Transfer-Encoding` to an
   HTTP/1.1 back-end (an H2.CL/H2.TE *precondition*), flagged as an indicator. It must NOT perform a real
@@ -299,6 +299,9 @@ natively for Hades' Python CLI architecture — no code is copied.
   > framework". When taken, it must be reframed strictly as a **precondition posture check** (does the
   > edge reject vs. forward a benign, well-formed framing hint to an h1 back-end?) with no desync — not
   > a splitting probe. Prefer this reframing; see the ethics note at the top of this file.*
+  > *(Shipped 2026-12-22 in that reframed form: `scanner/web/h2_downgrade.py`, called by `http2_check`.
+  > LOW, unverified indicator; the probe's body ends on the same byte under every interpretation. Checked
+  > against local servers only, not yet against a real nginx/HAProxy/CDN front-end.)*
 - [x] **Track-3 — `xmlrpc_detect` `system.multicall` functional confirmation** (`--exploit`): send one
   benign `system.multicall` batching two read-only calls (e.g. `demo.sayHello` / `system.listMethods`)
   and confirm the server returns a batched array response — proving the amplification vector is live —
@@ -608,6 +611,17 @@ natively for Hades' Python CLI architecture — no code is copied.
   offline tests (mock HTTP). Good next targets after today: `scanner/recon/` sibling modules and any
   `scanner/output/*` renderer below ~90%. Pure regression insurance, no scan-behaviour change. *(Proposed 2026-12-20.)*
 
+> **Fresh backlog (added 2026-12-22).** An audit of the engine found trust bugs (scope, session, proxy) that
+> mattered more than new detections; they are fixed. What that audit left open:
+
+- [ ] **Track-3 — SPF lookup limit.** `dns_check` should count DNS-querying SPF mechanisms recursively and
+  flag a record above the limit of 10 (RFC 7208 §4.6.4), which receivers treat as a permanent error.
+- [ ] **Track-3 — popups in the browser filter.** `scanner/browser.py` filters the pages Hades opens, but not
+  a popup the site opens by itself. It never carries the token, but it can leave the scope.
+- [ ] **Track-3 — hung modules at exit.** An abandoned module's thread is still joined by the interpreter at
+  exit, so a truly hung one can delay the end of the process after the reports are written.
+- [ ] **Track-3 — mypy to zero.** Fix the remaining type errors, then make the CI step blocking.
+
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
 - [x] **XXE detection** (`scanner/vulns/xxe_detect.py`): probe XML-accepting endpoints for external-
@@ -731,6 +745,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-22 — **Trust and accuracy audit — suite 1305 → 1453, now provably offline.** Scope enforced on
+  redirects, in the browser and on raw ports, with canonical matching and fail-closed input; operator session
+  confined to the target (`scanner/request_guard.py`); `--proxy` usable with Burp/ZAP; one shared
+  registrable-domain helper (`scanner/domains.py`) so no module targets someone else's sites; crawler, `ssl_check`
+  and `dns_check` accuracy fixes. 12 tests that reached for the network were fixed and a fixture now forbids it.
+- 2026-12-22 — **Track-2: `http2_check` — H2.TE front-end posture check** (`--exploit`, benign, unverified LOW).
 - 2026-12-21 — **Test-coverage hardening pass (Track-3, ongoing) — suite 1272 → 1305 green.** Lifted the
   three thinnest recon modules with offline-only tests (no scan-behaviour change): `basic_info` 0% → 100%
   (it had **no tests at all** — now covers IP resolution/dedupe + DNS-failure, the `ping`/TTL probe and
