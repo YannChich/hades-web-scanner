@@ -1183,6 +1183,26 @@ class TestCookieAnalysis:
         assert not [x for x in out if x.raw.get("issue") == "broad_domain_scope"]
         assert [x for x in out if x.raw.get("issue") == "host_prefix_violated"]
 
+    def test_too_many_cookies_flagged_as_bloat(self):
+        """A response setting more than the cookie-count threshold raises an INFO bloat finding."""
+        cookies = [f"c{i}=v{i}; Secure; SameSite=Lax" for i in range(20)]
+        f = [x for x in self._run(cookies) if x.raw.get("issue") == "cookie_bloat"]
+        assert f and f[0].severity == Severity.INFO and f[0].raw["cookie_count"] == 20
+
+    def test_oversized_cookie_value_flagged_as_bloat(self):
+        """A single cookie value over ~4 KB is flagged as header bloat with its byte size."""
+        big = "pref=" + ("A" * 5000) + "; Secure; SameSite=Lax"
+        f = [x for x in self._run([big]) if x.raw.get("issue") == "cookie_bloat"]
+        assert f and f[0].raw["large_cookies"]
+        assert f[0].raw["large_cookies"][0]["name"] == "pref"
+        assert f[0].raw["large_cookies"][0]["value_bytes"] >= 5000
+
+    def test_normal_cookie_jar_not_flagged_as_bloat(self):
+        """A handful of small cookies does not trigger the bloat note (low-FP)."""
+        out = self._run(["sessionid=abc; Secure; HttpOnly; SameSite=Lax",
+                         "_ga=GA1.2.3; Secure; SameSite=Lax"])
+        assert not [x for x in out if x.raw.get("issue") == "cookie_bloat"]
+
 
 class TestClickjacking:
     def test_framable_login_page_is_high(self, engine_factory, base_url):

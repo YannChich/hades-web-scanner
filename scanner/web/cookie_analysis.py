@@ -326,6 +326,62 @@ def _check_persistence(cookie: _Cookie) -> Finding | None:
     )
 
 
+# A single response that sets an unusually large cookie jar is both a session-management smell and a
+# request-header-size DoS risk against the app's own upstream: the browser replays every cookie on
+# every subsequent request to the host, so an oversized Cookie header can exceed common upstream
+# header-size limits (nginx/Apache default to ~8 KB), yielding 400/431 errors for legitimate users.
+# Passive INFO, reads only headers already fetched. Thresholds kept conservative to stay low-FP.
+_MAX_COOKIES = 15
+_LARGE_COOKIE_BYTES = 4096
+
+
+def _cookie_value_len(cookie: _Cookie) -> int:
+    """Byte length of the cookie's value (the part after ``name=`` in the first Set-Cookie segment)."""
+    first = cookie.raw.split(";", 1)[0]
+    _, _, value = first.partition("=")
+    return len(value.strip().encode("utf-8", "replace"))
+
+
+def _check_cookie_bloat(cookies: list[_Cookie]) -> Finding | None:
+    """Flag a response that sets an unusually large number of cookies or an oversized cookie value."""
+    count = len(cookies)
+    large = [(c.name, _cookie_value_len(c)) for c in cookies
+             if _cookie_value_len(c) > _LARGE_COOKIE_BYTES]
+    if count <= _MAX_COOKIES and not large:
+        return None
+
+    reasons: list[str] = []
+    evidence: list[str] = []
+    if count > _MAX_COOKIES:
+        reasons.append(f"it sets {count} cookies (more than {_MAX_COOKIES})")
+        evidence.append(f"{count} Set-Cookie headers on one response")
+    if large:
+        shown = ", ".join(f"{n} (~{sz} B)" for n, sz in large[:4]) + ("…" if len(large) > 4 else "")
+        reasons.append(f"{len(large)} cookie value(s) exceed ~{_LARGE_COOKIE_BYTES} B ({shown})")
+        evidence.append(f"oversized cookie value(s): {shown}")
+    return Finding(
+        module=MODULE,
+        title="Cookie Header Bloat",
+        description=(
+            "The homepage response carries an unusually heavy cookie jar: "
+            + "; ".join(reasons) + ". "
+            "The browser replays every cookie on each subsequent request to the host, so a bloated "
+            "Cookie header can exceed common upstream header-size limits (nginx/Apache default to "
+            "~8 KB), producing 400/431 errors for legitimate users; it is also a session-management "
+            "smell worth reviewing."
+        ),
+        severity=Severity.INFO,
+        recommendation=(
+            "Trim the number and size of cookies set on the host: keep only what is strictly needed "
+            "client-side, store bulk state server-side keyed by a small session id, and move large "
+            "values out of cookies. Keep the total Cookie header well under the upstream's limit."
+        ),
+        raw={"issue": "cookie_bloat", "cookie_count": count,
+             "large_cookies": [{"name": n, "value_bytes": sz} for n, sz in large],
+             "evidence": evidence},
+    )
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     findings: list[Finding] = []
 
@@ -357,6 +413,10 @@ def run(engine: ScanEngine) -> list[Finding]:
                         _check_domain(cookie, host), _check_persistence(cookie)):
             if finding:
                 findings.append(finding)
+
+    bloat = _check_cookie_bloat(cookies)
+    if bloat:
+        findings.append(bloat)
 
     if not findings:
         findings.append(Finding(
