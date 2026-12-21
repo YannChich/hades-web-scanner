@@ -174,3 +174,18 @@ class TestCredentialContainment:
         with _engine(**self.CREDS) as eng:
             eng.request_anonymous("GET", "https://target.com/a")
         assert [self._seen(r) for r in sent] == [(None, None)] * 2
+
+
+class TestInterceptingProxy:
+    """--proxy must work through Burp/ZAP, which re-sign HTTPS with their own untrusted CA."""
+
+    def test_proxied_clients_do_not_verify_certificates(self, wire):
+        import ssl
+
+        wire()
+        with _engine(proxy="http://127.0.0.1:8080") as eng:
+            eng.request_anonymous("GET", "https://target.com/")  # builds the lazy anonymous client
+            for client in (eng._client, eng._anon_client):
+                transport = client._transport_for_url(httpx.URL("https://target.com/"))
+                assert transport is not client._transport  # really goes through the proxy
+                assert transport._pool._ssl_context.verify_mode == ssl.CERT_NONE

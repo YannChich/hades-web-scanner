@@ -411,15 +411,9 @@ class ScanEngine:
         if self.cookies:
             headers["Cookie"] = self.cookies
 
-        mounts = (
-            {"http://": httpx.HTTPTransport(proxy=self.proxy),
-             "https://": httpx.HTTPTransport(proxy=self.proxy)}
-            if self.proxy else None
-        )
-
         return httpx.Client(
             headers=headers,
-            mounts=mounts,
+            proxy=self.proxy,
             event_hooks=self._guard.hooks(),
             follow_redirects=True,
             timeout=DEFAULT_TIMEOUT,
@@ -504,13 +498,8 @@ class ScanEngine:
         if self._scope is not None:                           # scope applies to anon traffic too
             self._scope.check(url)
         if self._anon_client is None:
-            mounts = (
-                {"http://": httpx.HTTPTransport(proxy=self.proxy),
-                 "https://": httpx.HTTPTransport(proxy=self.proxy)}
-                if self.proxy else None
-            )
             self._anon_client = httpx.Client(
-                headers={"User-Agent": USER_AGENT}, mounts=mounts,
+                headers={"User-Agent": USER_AGENT}, proxy=self.proxy,
                 event_hooks=self._guard.hooks(),
                 follow_redirects=True, timeout=DEFAULT_TIMEOUT, verify=False,
             )
