@@ -31,6 +31,7 @@ import httpx
 from loguru import logger
 
 from config import PROJECT_ROOT, USER_AGENT, WORDLIST_SUBDOMAINS
+from scanner.domains import registrable_domain
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "subdomain_scan"
@@ -100,11 +101,6 @@ _SERVICES: tuple[_Service, ...] = (
 # Resolution / sources (mockable in tests)
 # ---------------------------------------------------------------------------
 
-def _registrable(hostname: str) -> str:
-    parts = hostname.lower().split(".")
-    return ".".join(parts[-2:]) if len(parts) >= 2 else hostname
-
-
 def _resolve(host: str) -> set[str] | None:
     try:
         return {info[4][0] for info in socket.getaddrinfo(host, None)}
@@ -127,12 +123,13 @@ def _load_labels() -> list[str]:
     return out
 
 
-def _crtsh(domain: str) -> set[str]:
+def _crtsh(domain: str, proxy: str | None = None) -> set[str]:
     """Passive enumeration via Certificate Transparency logs (crt.sh)."""
     subs: set[str] = set()
     try:
         resp = httpx.get(f"https://crt.sh/?q=%25.{domain}&output=json",
-                         headers={"User-Agent": USER_AGENT}, timeout=20.0)
+                         headers={"User-Agent": USER_AGENT}, timeout=20.0,
+                         proxy=proxy, verify=proxy is None)
         if resp.status_code == 200:
             for entry in resp.json():
                 for name in str(entry.get("name_value", "")).splitlines():
@@ -218,9 +215,12 @@ def _rand_label() -> str:
 
 def run(engine: ScanEngine) -> list[Finding]:
     hostname = urlparse(engine.url).hostname or ""
-    domain = _registrable(hostname)
-    if not domain:
-        return [Finding(MODULE, "Subdomain Scan Skipped", "No registrable domain.",
+    # None for an IP, a local name or a hosting platform's own domain: enumerating "sub-domains"
+    # there would resolve and probe hosts belonging to other people.
+    domain = registrable_domain(hostname)
+    if domain is None:
+        return [Finding(MODULE, "Subdomain Scan Skipped",
+                        f"'{hostname}' has no registrable domain of its own.",
                         Severity.INFO, "", {"confidence": "high"})]
 
     labels = _load_labels()
@@ -250,7 +250,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                     found[f"{futures[fut]}.{domain}"] = ips
 
     # --- Passive (CT logs) ---
-    passive = _crtsh(domain)
+    passive = _crtsh(domain, engine.proxy)
     for name in passive:
         if name == domain or name in found:
             continue

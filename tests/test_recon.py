@@ -1664,7 +1664,7 @@ class TestSubdomainScan:
 
         monkeypatch.setattr(subdomain_scan, "_load_labels", lambda: labels)
         monkeypatch.setattr(subdomain_scan, "_resolve", resolve)
-        monkeypatch.setattr(subdomain_scan, "_crtsh", crtsh or (lambda d: set()))
+        monkeypatch.setattr(subdomain_scan, "_crtsh", crtsh or (lambda d, proxy=None: set()))
         monkeypatch.setattr(subdomain_scan, "_fetch_body", fetch or (lambda eng, host: None))
         monkeypatch.setattr(subdomain_scan, "_cname_targets", cname or (lambda host: set()))
         return subdomain_scan
@@ -1707,7 +1707,7 @@ class TestSubdomainScan:
         def fake_resolve(host):
             return {"203.0.113.5"} if host in ("www.example.com", "api.example.com") else None
 
-        mod = self._patch(monkeypatch, ["www"], fake_resolve, crtsh=lambda d: {"api.example.com"})
+        mod = self._patch(monkeypatch, ["www"], fake_resolve, crtsh=lambda d, proxy=None: {"api.example.com"})
         findings = mod.run(ScanEngine("https://example.com", rate_delay=0))
         disc = [f for f in findings if f.title.startswith("Subdomains Discovered")]
         assert disc and "api.example.com" in disc[0].raw["subdomains"]
@@ -1768,12 +1768,22 @@ class TestSubdomainScan:
         assert takeover[0].severity == Severity.MEDIUM  # generic fingerprint → verify, not High
         assert takeover[0].raw.get("evidence")
 
-    def test_registrable_helper(self):
-        from scanner.web.subdomain_scan import _registrable
+    @pytest.mark.parametrize("host", ["10.0.0.5", "localhost", "github.io", "co.uk"])
+    def test_never_enumerates_what_the_target_does_not_own(self, monkeypatch, host):
+        mod = self._patch(monkeypatch, ["www"], lambda h: pytest.fail(f"resolved {h}"))
+        findings = mod.run(ScanEngine(f"https://{host}", rate_delay=0))
+        assert [f.title for f in findings] == ["Subdomain Scan Skipped"]
 
-        assert _registrable("a.b.example.com") == "example.com"
-        assert _registrable("example.com") == "example.com"
-        assert _registrable("localhost") == "localhost"
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [("www.example.co.uk", "admin.example.co.uk"), ("app.github.io", "admin.app.github.io")],
+    )
+    def test_enumerates_under_the_registrable_domain(self, monkeypatch, host, expected):
+        looked_up = []
+        mod = self._patch(monkeypatch, ["admin"], looked_up.append)
+        mod.run(ScanEngine(f"https://{host}", rate_delay=0))
+        assert expected in looked_up
+        assert all(name.endswith(expected.removeprefix("admin")) for name in looked_up)
 
     def test_correlates_cname_and_ip(self):
         from scanner.web.subdomain_scan import _SERVICES, _correlates

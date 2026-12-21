@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 from loguru import logger
 
+from scanner.domains import normalise_host, registrable_domain
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "redirect_chain"
@@ -37,9 +38,8 @@ class _Hop:
 
 
 def _registrable(host: str) -> str:
-    host = host.split(":")[0].lower()
-    parts = host.split(".")
-    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+    """*host*'s registrable domain, or the host itself when it has none (IP, localhost…)."""
+    return registrable_domain(host) or normalise_host(host)
 
 
 def _follow(engine: ScanEngine) -> list[_Hop]:

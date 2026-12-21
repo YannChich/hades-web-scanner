@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
+from scanner.domains import registrable_domain
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "blacklist_check"
@@ -61,11 +62,6 @@ def _is_listed(query: str) -> bool:
     return answer.startswith("127.") and not answer.startswith("127.255.255.")
 
 
-def _registrable(hostname: str) -> str:
-    parts = hostname.lower().split(".")
-    return ".".join(parts[-2:]) if len(parts) >= 2 else hostname
-
-
 def run(engine: ScanEngine) -> list[Finding]:
     hostname = urlparse(engine.url).hostname or ""
     ip = _resolve(hostname)
@@ -75,12 +71,12 @@ def run(engine: ScanEngine) -> list[Finding]:
                         {"hostname": hostname, "confidence": "high"})]
 
     reversed_ip = ".".join(reversed(ip.split(".")))
-    domain = _registrable(hostname)
+    domain = registrable_domain(hostname)      # None for an IP or a platform's own domain
 
     checks: dict[str, str] = {}  # query → DNSBL label
     for zone in _IP_DNSBLS:
         checks[f"{reversed_ip}.{zone}"] = f"{zone} (IP {ip})"
-    for zone in _DOMAIN_DNSBLS:
+    for zone in _DOMAIN_DNSBLS if domain else ():
         checks[f"{domain}.{zone}"] = f"{zone} (domain {domain})"
 
     listed: list[str] = []

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
+from scanner.domains import same_site
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "email_exposure"
@@ -32,15 +33,12 @@ def run(engine: ScanEngine) -> list[Finding]:
             raw={"pages_crawled": len(crawl.pages)},
         )]
 
-    # Match addresses whose domain is the target's registrable host (rough check:
-    # the target netloc ends with the email domain or vice-versa).
-    target_host = urlparse(engine.url).netloc.split(":")[0].lower()
-    target_root = ".".join(target_host.split(".")[-2:]) if "." in target_host else target_host
+    target_host = urlparse(engine.url).hostname or ""
 
     findings: list[Finding] = []
     for email in emails:
         domain = _domain_of(email)
-        on_domain = bool(domain) and (domain == target_root or domain.endswith("." + target_root))
+        on_domain = same_site(domain, target_host)
         findings.append(Finding(
             module=MODULE,
             title=f"Exposed Email{' (on-domain)' if on_domain else ''}: {email}",
