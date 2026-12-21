@@ -4,6 +4,73 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-21 — Trusted Types sur les CSP solides, alerte « trop de cookies », et tests sur 3 modules de reconnaissance
+
+Aujourd'hui j'ai ajouté **deux nouvelles détections** (une sur les en-têtes de sécurité, une sur les
+cookies), puis, comme il restait du temps, une grosse vague de **tests** sur trois modules de
+reconnaissance encore peu couverts — dont un qui n'avait **aucun** test. Tout reste « détection
+d'abord » : Hades regarde et signale, il n'attaque pas. Rien n'a été lancé contre une vraie cible : je
+développe l'outil et je le teste avec des réponses de serveur simulées (aucun accès réseau externe
+aujourd'hui).
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Trusted Types : Hades félicite/nudge les sites déjà bien protégés.** Quand un site a déjà une
+  politique de sécurité des scripts (la « CSP ») vraiment solide mais qu'il lui manque juste la dernière
+  protection moderne contre un type d'attaque appelé DOM-XSS, Hades le signale gentiment (information de
+  faible importance). Le point important : cette note ne se déclenche **que** sur les sites déjà rigoureux
+  — jamais sur une CSP faible ou basique — pour éviter de noyer le rapport sous des alertes inutiles.
+- **Alerte « cookie trop lourd ».** Hades prévient maintenant quand un site pose un **nombre anormal de
+  cookies** (plus de 15) ou un **cookie énorme** (plus de ~4 Ko). C'est à la fois un signe de mauvaise
+  gestion des sessions et un risque technique : le navigateur renvoie tous ces cookies à chaque requête,
+  ce qui peut faire planter le serveur du site lui-même (erreurs 400/431 pour de vrais visiteurs).
+- **Module `basic_info` : couvert à 100 % par des tests (il en avait zéro).** C'est le module qui récolte
+  les infos de base d'une cible (adresse IP, temps de réponse, serveur, titre de la page, système
+  d'exploitation probable). Il n'avait aucun test : désormais chaque chemin est vérifié, y compris les cas
+  d'erreur. C'est une assurance contre les régressions.
+- **Modules `whois_lookup` (25 % → 97 %) et `port_scan` (70 % → 100 %) : bien plus de tests.** `whois`
+  lit les infos d'enregistrement d'un nom de domaine (qui l'a réservé, quand il expire) ; `port_scan`
+  vérifie quels « ports » (portes d'entrée réseau) sont ouverts. J'ai simulé le réseau pour tester ces
+  modules sans jamais contacter de vrai serveur.
+- **La suite reste au vert.** La batterie de tests passe de 1272 à **1305 tests**, tous réussis, et les
+  contrôles de qualité du code (imports, style `ruff`) passent avant chaque envoi.
+
+**Les mots nouveaux**
+
+- **CSP (Content-Security-Policy)** : une liste de règles qu'un site envoie au navigateur pour dire
+  « n'exécute que ces scripts-là », afin d'empêcher du code malveillant injecté.
+- **Trusted Types** : une protection récente des navigateurs qui bloque, au niveau du navigateur, les
+  manières les plus courantes d'injecter du code dans une page (le « DOM-XSS »).
+- **DOM-XSS** : une attaque où du code malveillant s'exécute dans le navigateur de la victime en
+  détournant la façon dont la page construit son contenu.
+- **Cookie** : un petit fichier de mémoire que le site dépose dans le navigateur et que celui-ci renvoie
+  à chaque visite.
+- **WHOIS** : l'annuaire public qui dit qui a enregistré un nom de domaine et jusqu'à quand.
+- **Port** : une « porte » numérotée sur un serveur ; chaque service (web, SSH, base de données…) écoute
+  sur son propre port.
+- **Couverture de tests** : le pourcentage du code effectivement exécuté par les tests ; plus c'est haut,
+  moins un bug peut passer inaperçu.
+
+**Pourquoi ça compte**
+
+Les deux nouvelles détections élargissent, prudemment et sans fausses alertes, ce que Hades sait repérer ;
+et la vague de tests solidifie trois modules de reconnaissance, dont un qui était complètement à
+découvert. Un outil sérieux pour pentester se juge autant à sa fiabilité qu'à ses fonctionnalités.
+
+**La suite**
+
+La prochaine grosse tâche en attente est un indicateur de « HTTP/2 request smuggling » derrière le flag
+`--exploit` — volontairement mise de côté (voir plus bas) car c'est l'item le plus délicat et risqué du
+backlog ; sinon, continuer les détections passives et la couverture de tests.
+
+> **Note d'éthique (périmètre).** J'ai **délibérément laissé de côté** aujourd'hui l'item en tête de liste
+> (« HTTP/2-downgrade request-smuggling indicator », derrière `--exploit`). La feuille de route elle-même
+> le signale comme le plus risqué : bien fait, il exige un client HTTP/2 « bas niveau » et dérive
+> facilement vers un vrai outil d'**attaque** plutôt qu'un scanner de **détection**. Je l'ai laissé en
+> attente pour une session dédiée où il pourra être conçu strictement comme une **vérification de
+> posture** (le serveur rejette-t-il un en-tête ambigu ?), sans jamais réaliser de vraie attaque. J'ai
+> préféré livrer aujourd'hui des améliorations de détection claires et sûres.
+
 ## 2026-12-20 — Listing WebDAV, plus de services « abandonnables », garde-fou Clear-Site-Data, et tests
 
 Aujourd'hui j'ai terminé les **trois** dernières tâches « prêtes à faire » de la feuille de route, puis,
