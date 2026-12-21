@@ -37,7 +37,7 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 `secrets_scan` (exposed cloud/SaaS credentials &amp; private keys) &middot;
 `websocket_detect` (WebSocket endpoint discovery + cross-site WebSocket hijacking / CSWSH indicator, active confirmation gated behind `--exploit`) &middot;
 `xmlrpc_detect` (exposed XML-RPC endpoint across WordPress/Drupal/Ghost/generic stacks + high-risk pingback.ping / system.multicall methods and credential-method auth surface, with `--exploit`-gated pingback liveness confirmation, OOB SSRF proof, and system.multicall batched-array confirmation) &middot;
-`http2_check` (passive protocol-version posture &mdash; ALPN HTTP/2 vs HTTP/1.1-only + HTTP/3 availability read from the `Alt-Svc` header, scaffold for H2-downgrade request-smuggling detection; no QUIC handshake)
+`http2_check` (passive protocol-version posture &mdash; ALPN HTTP/2 vs HTTP/1.1-only + HTTP/3 availability read from the `Alt-Svc` header, plus a benign H2.TE front-end posture check behind `--exploit`; no QUIC handshake)
 
 ## Vulnerability Detection (21)
 

@@ -6,7 +6,24 @@ JSON report backward-compatible.
 
 ## [Unreleased]
 
+### Fixed
+- **Scope enforcement.** `--scope` / `--deny` now apply to every redirect hop, to the headless browser and
+  to raw port probes, and can no longer be sidestepped by a port, an encoded path or a `..` segment.
+  Patterns accept `host:port` and CIDR ranges. An unreadable scope file, config or pattern stops Hades.
+- **Operator session.** `--cookies` / `--auth-token` are no longer sent to third-party hosts, and are kept
+  across the target's own redirects (the cookie used to be dropped, logging the scan out).
+- **`--proxy`** works with an intercepting proxy (Burp, ZAP) on HTTPS targets.
+- **`subdomain_scan`** no longer enumerates `co.uk` or `github.io` for a target below them;
+  **`websocket_detect`** no longer probes third-party sockets.
+- **Crawler** follows a site to its canonical `www.` host and ignores pages that land on another site.
+- **`ssl_check`** detects TLS 1.0/1.1 left enabled behind a modern default, untrusted chains and
+  certificates without SAN, and accepts certificates issued for an IP address.
+- **`dns_check`** examines the registrable domain, and no longer reports a failed lookup as a missing record.
+
 ### Added
+- **`http2_check` — H2.TE front-end posture** (`--exploit`): checks whether an HTTP/2 front-end refuses a
+  `transfer-encoding` header, using a self-consistent request that cannot desynchronise a connection. The
+  `h2` dependency is now part of the `[full]` extra (and `[http2]` alone).
 - **`http2_check` — passive HTTP/2 negotiation posture.** A new read-only recon module that opens one
   HTTP/2-capable connection and reports whether the target negotiates HTTP/2 over TLS (ALPN `h2`) or is
   HTTP/1.1 only. HTTP/2 → INFO plus a `smuggling_scaffold` marker (groundwork for a later H2-downgrade

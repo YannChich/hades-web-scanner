@@ -175,9 +175,12 @@ evidence**, and every piece of evidence comes with the next move.
   repeated engagements don't retype the same options. A flag passed on the command line always wins
   over the file, which wins over the built-in default (point elsewhere with `--config`).
 - **Scope / deny rules** (`--scope`, `--deny`, `--scope-file`): keep a scan inside an authorised
-  boundary. Allow/deny patterns (host, host/path-prefix, `*.wildcard` subdomains) are enforced in
-  the engine **before any request leaves** — out-of-scope hosts/paths are blocked and counted, with
-  deny always taking precedence.
+  boundary. Allow/deny patterns (host, `host:port`, host/path-prefix, `*.wildcard` subdomains, CIDR
+  ranges) are enforced **before any request leaves**, on every redirect hop, in the headless browser
+  and for port probes. Out-of-scope requests are blocked and counted, with deny always taking
+  precedence. A scope that can't be read stops the scan.
+- **Session containment**: the session given with `--cookies` / `--auth-token` is sent to the target's
+  own host only, never to the third parties a scan also contacts.
 - **False-positive suppression** (`--ignore-file`, defaults to `./.hadesignore`): record triaged
   false positives once — by `module:`, `id:`, `fingerprint:` or a `title:` glob (a bare line matches
   a finding ID or fingerprint) — and later scans drop them **before scoring and reporting**, so
