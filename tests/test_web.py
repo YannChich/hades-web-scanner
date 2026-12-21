@@ -334,6 +334,46 @@ class TestHeadersCheck:
         assert _csp_host_of("data:") is None
         assert _csp_host_of("*") is None
 
+    def test_csp_strong_policy_missing_trusted_types_is_flagged(self):
+        """A strong nonce-based CSP with no Trusted Types enforcement gets a LOW hardening note."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = (
+            "default-src 'self'; script-src 'nonce-abc123' 'strict-dynamic'; object-src 'none'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        )
+        tt = [f for f in _check_csp(csp) if "trusted types" in f.title.lower()]
+        assert len(tt) == 1 and tt[0].severity.name == "LOW"
+
+    def test_csp_with_require_trusted_types_not_flagged(self):
+        """A strong CSP that already enforces require-trusted-types-for 'script' raises no note."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = (
+            "default-src 'self'; script-src 'nonce-abc123' 'strict-dynamic'; object-src 'none'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
+            "require-trusted-types-for 'script'; trusted-types myPolicy"
+        )
+        assert not any("trusted types" in f.title.lower() for f in _check_csp(csp))
+
+    def test_csp_weak_policy_not_nagged_about_trusted_types(self):
+        """A weak CSP (a MEDIUM weakness present) is NOT nagged about Trusted Types — stays low-FP."""
+        from scanner.web.headers_check import _check_csp
+
+        # Missing default-src is a MEDIUM weakness, so the strong-policy gate must not open.
+        csp = "script-src 'nonce-abc123' 'strict-dynamic'; object-src 'none'"
+        assert not any("trusted types" in f.title.lower() for f in _check_csp(csp))
+
+    def test_csp_plain_self_policy_not_flagged_for_trusted_types(self):
+        """A plain 'self' script-src (no nonce/hash/strict-dynamic) is not 'strong' → no TT note."""
+        from scanner.web.headers_check import _check_csp
+
+        csp = (
+            "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; "
+            "form-action 'self'; frame-ancestors 'none'"
+        )
+        assert not any("trusted types" in f.title.lower() for f in _check_csp(csp))
+
     def test_hsts_missing_includesubdomains_and_preload(self, engine_factory, base_url):
         from scanner.web.headers_check import run
 

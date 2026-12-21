@@ -178,6 +178,22 @@ def _csp_weaknesses(value: str) -> list[tuple[Severity, str, str]]:
     if "frame-ancestors" not in d:
         add(Severity.LOW, "no frame-ancestors directive",
             "Add frame-ancestors 'none' or 'self' to defend against clickjacking via CSP.")
+    # Trusted Types — the modern DOM-XSS sink defence (`require-trusted-types-for 'script'`). Only
+    # surfaced when the policy ALREADY invests in strong script control (a nonce/hash or
+    # 'strict-dynamic' script-src and no MEDIUM-severity weakness so far), so a site that has clearly
+    # hardened its CSP is nudged toward the one DOM-XSS hardening it still lacks. Deliberately low-FP:
+    # never fires on a weak or absent CSP, where the bigger script-src gaps dominate the report.
+    strong_script_src = bool(script_src) and (
+        has_nonce_or_hash or "'strict-dynamic'" in script_src
+    )
+    no_medium_weakness = not any(sev == Severity.MEDIUM for sev, _, _ in out)
+    require_tt = d.get("require-trusted-types-for", [])
+    if strong_script_src and no_medium_weakness and "'script'" not in require_tt:
+        add(Severity.LOW, "no Trusted Types enforcement",
+            "The CSP has strong script control (nonce/hash or 'strict-dynamic') but does not enforce "
+            "Trusted Types. Add require-trusted-types-for 'script' (and a trusted-types policy "
+            "allowlist) so the browser blocks unsafe assignments to DOM-XSS sinks (innerHTML, "
+            "document.write, script.src, eval) — defence-in-depth against DOM-based XSS (CWE-79).")
     return out
 
 
