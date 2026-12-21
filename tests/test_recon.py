@@ -2907,3 +2907,117 @@ class TestTechStack:
             raise httpx.ConnectError("down")
         monkeypatch.setattr(eng, "get", boom)
         assert tech_stack.run(eng) == []
+
+
+class TestBasicInfo:
+    """Offline coverage for the surface-metadata recon module (IP, headers, title, TTL/OS)."""
+
+    def test_guess_os_maps_common_ttls(self):
+        from scanner.recon.basic_info import _guess_os
+
+        assert "Linux" in _guess_os(64)
+        assert "Windows" in _guess_os(128)
+        assert "Cisco" in _guess_os(255)
+        assert _guess_os(200) == "Unknown (TTL=200)"
+
+    def test_resolve_ip_dedupes_results(self, monkeypatch):
+        from scanner.recon import basic_info
+
+        def fake_getaddrinfo(host, port):
+            return [
+                (2, 1, 6, "", ("93.184.216.34", 0)),
+                (2, 1, 6, "", ("93.184.216.34", 0)),  # duplicate collapses
+                (10, 1, 6, "", ("2606:2800:220:1:248:1893:25c8:1946", 0, 0, 0)),
+            ]
+
+        monkeypatch.setattr(basic_info.socket, "getaddrinfo", fake_getaddrinfo)
+        ips = basic_info._resolve_ip("example.com")
+        assert set(ips) == {"93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"}
+
+    def test_resolve_ip_handles_failure(self, monkeypatch):
+        from scanner.recon import basic_info
+
+        def boom(host, port):
+            raise basic_info.socket.gaierror("no such host")
+
+        monkeypatch.setattr(basic_info.socket, "getaddrinfo", boom)
+        assert basic_info._resolve_ip("nope.invalid") == []
+
+    def test_ping_ttl_parses_reply(self, monkeypatch):
+        from scanner.recon import basic_info
+
+        monkeypatch.setattr(basic_info.subprocess, "check_output",
+                            lambda *a, **k: b"Reply from 1.2.3.4: bytes=32 time=1ms TTL=57")
+        assert basic_info._ping_ttl("1.2.3.4") == 57
+
+    def test_ping_ttl_returns_none_on_no_match_or_error(self, monkeypatch):
+        from scanner.recon import basic_info
+
+        monkeypatch.setattr(basic_info.subprocess, "check_output", lambda *a, **k: b"no ttl here")
+        assert basic_info._ping_ttl("1.2.3.4") is None
+
+        def boom(*a, **k):
+            raise basic_info.subprocess.TimeoutExpired(cmd="ping", timeout=5)
+
+        monkeypatch.setattr(basic_info.subprocess, "check_output", boom)
+        assert basic_info._ping_ttl("1.2.3.4") is None
+
+    def test_run_full_metadata(self, engine_factory, base_url, monkeypatch):
+        from scanner.recon import basic_info
+
+        monkeypatch.setattr(basic_info, "_resolve_ip", lambda host: ["93.184.216.34"])
+        monkeypatch.setattr(basic_info, "_ping_ttl", lambda ip: 64)
+        eng = engine_factory({
+            base_url: httpx.Response(
+                200,
+                headers={"server": "nginx/1.25.3", "x-powered-by": "PHP/8.2",
+                         "content-type": "text/html; charset=utf-8"},
+                text="<html><head><title>  Example Domain  </title></head></html>"),
+        })
+        titles = {f.title: f for f in basic_info.run(eng)}
+        assert "IP Address" in titles and "93.184.216.34" in titles["IP Address"].raw["ips"]
+        assert "HTTP Response Time" in titles
+        assert titles["Server Header"].raw["server"] == "nginx/1.25.3"
+        assert titles["X-Powered-By Header"].raw["x_powered_by"] == "PHP/8.2"
+        assert "text/html" in titles["Content-Type"].raw["content_type"]
+        assert titles["Page Title"].raw["page_title"] == "Example Domain"
+        assert "Linux" in titles["OS Fingerprint (TTL)"].title or \
+               "Linux" in titles["OS Fingerprint (TTL)"].description
+
+    def test_run_no_dns_skips_ip_and_ttl(self, engine_factory, base_url, monkeypatch):
+        from scanner.recon import basic_info
+
+        monkeypatch.setattr(basic_info, "_resolve_ip", lambda host: [])
+        # _ping_ttl must never be called when there is no IP.
+        monkeypatch.setattr(basic_info, "_ping_ttl",
+                            lambda ip: (_ for _ in ()).throw(AssertionError("ping called")))
+        eng = engine_factory({base_url: httpx.Response(200, text="<html></html>")})
+        titles = {f.title for f in basic_info.run(eng)}
+        assert "IP Address" not in titles and "OS Fingerprint (TTL)" not in titles
+        assert "HTTP Response Time" in titles
+
+    def test_run_survives_request_failure(self, engine_factory, base_url, monkeypatch):
+        from scanner.recon import basic_info
+
+        monkeypatch.setattr(basic_info, "_resolve_ip", lambda host: ["10.0.0.1"])
+        monkeypatch.setattr(basic_info, "_ping_ttl", lambda ip: None)
+        eng = engine_factory({base_url: httpx.Response(200, text="<html></html>")})
+
+        def boom():
+            raise httpx.ConnectError("down")
+
+        monkeypatch.setattr(eng, "get", boom)
+        titles = {f.title for f in basic_info.run(eng)}
+        # IP still resolved, HTTP block swallowed the error, no crash.
+        assert "IP Address" in titles and "HTTP Response Time" not in titles
+
+    def test_run_survives_title_parse_failure(self, engine_factory, base_url, monkeypatch):
+        from scanner.recon import basic_info
+
+        monkeypatch.setattr(basic_info, "_resolve_ip", lambda host: [])
+        monkeypatch.setattr(basic_info, "BeautifulSoup",
+                            lambda *a, **k: (_ for _ in ()).throw(ValueError("bad html")))
+        eng = engine_factory({base_url: httpx.Response(200, text="<title>x</title>")})
+        titles = {f.title for f in basic_info.run(eng)}
+        # The title parse blew up but the rest of the response block still produced findings.
+        assert "HTTP Response Time" in titles and "Page Title" not in titles
