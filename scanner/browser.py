@@ -6,7 +6,8 @@ Playwright is an *optional* dependency: every entry point degrades gracefully wh
 Chromium binary) is absent. ``ensure_chromium()`` is self-healing — if the browser is missing it
 runs a one-time, thread-safe ``playwright install chromium`` and retries. ``launch_context()``
 builds a context that inherits the scan's identity (User-Agent, cookies, Bearer token, proxy) so a
-browser pass sees the same session the httpx client does.
+browser pass sees the same session the httpx client does, under the same scope and with the token kept
+on the target's own host.
 """
 from __future__ import annotations
 
@@ -16,10 +17,12 @@ import sys
 import threading
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from loguru import logger
 
 if TYPE_CHECKING:
     from scanner.engine import ScanEngine
+    from scanner.scope import ScopeRules
 
 # Hardening flags so headless Chromium runs in CI/containers/locked-down hosts.
 _LAUNCH_ARGS = ["--no-sandbox", "--disable-dev-shm-usage"]
@@ -115,11 +118,57 @@ def launch_context(p: Any, engine: ScanEngine) -> tuple[Any, Any]:
         except Exception as exc:  # noqa: BLE001 — bad cookie string must not break the pass
             logger.debug(f"browser: could not seed cookies: {exc}")
 
+    # A page pulls in third-party scripts, images and redirects by itself, so scope and token
+    # containment have to be applied to every request the browser makes, not just the page we open.
+    scope = getattr(engine, "_scope", None)
     token = getattr(engine, "auth_token", "") or ""
-    if token:
-        try:
-            context.set_extra_http_headers({"Authorization": f"Bearer {token}"})
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(f"browser: could not set auth header: {exc}")
+    if scope is not None or token:
+        open_page = context.new_page
+
+        def _new_filtered_page() -> Any:
+            # Wrapped rather than hooked on the context's "page" event, which fires too late to
+            # cover the page's first navigation. (A popup opened by the site itself isn't covered;
+            # it never carries the token.)
+            page = open_page()
+            _filter_page(context, page, engine, scope, token)
+            return page
+
+        context.new_page = _new_filtered_page
 
     return browser, context
+
+
+def _filter_page(context: Any, page: Any, engine: ScanEngine, scope: ScopeRules | None,
+                 token: str) -> None:
+    """Apply the engine's per-hop rules (see request_guard) to everything *page* requests.
+
+    Out-of-scope requests are blocked, and the Bearer token is attached on first-party hosts only.
+    This uses Chromium's DevTools ``Fetch`` domain rather than Playwright's ``route()``, which never
+    sees redirect hops: a redirect could otherwise leave the scope or carry the token away.
+    """
+    cdp = context.new_cdp_session(page)
+
+    def _on_paused(event: dict[str, Any]) -> None:
+        request_id, url = event["requestId"], event["request"]["url"]
+        command, params = "Fetch.continueRequest", {"requestId": request_id}
+        try:
+            if scope is not None:
+                scope.check(url)
+            # Drop any token inherited from the previous hop, then add it back where it belongs.
+            headers = {k: v for k, v in event["request"]["headers"].items()
+                       if not (token and k.lower() == "authorization" and v == f"Bearer {token}")}
+            if token and engine._guard.is_first_party(url):
+                headers.setdefault("Authorization", f"Bearer {token}")
+            if headers != event["request"]["headers"]:
+                params["headers"] = [{"name": k, "value": v} for k, v in headers.items()]
+        except httpx.RequestError as exc:
+            logger.debug(f"browser: {exc}")
+            command = "Fetch.failRequest"
+            params["errorReason"] = "BlockedByClient"
+        try:
+            cdp.send(command, params)
+        except Exception as exc:  # noqa: BLE001 — the page was closed while the request was paused
+            logger.debug(f"browser: {command} {url} failed: {exc}")
+
+    cdp.on("Fetch.requestPaused", _on_paused)
+    cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "http://*"}, {"urlPattern": "https://*"}]})

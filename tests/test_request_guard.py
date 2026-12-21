@@ -189,3 +189,104 @@ class TestInterceptingProxy:
                 transport = client._transport_for_url(httpx.URL("https://target.com/"))
                 assert transport is not client._transport  # really goes through the proxy
                 assert transport._pool._ssl_context.verify_mode == ssl.CERT_NONE
+
+
+class TestBrowserFilter:
+    """The headless-browser passes follow the same rules as the HTTP client (scanner/browser.py)."""
+
+    class _CDP:
+        def __init__(self):
+            self.sent, self.handler = [], None
+
+        def on(self, event, handler):
+            assert event == "Fetch.requestPaused"
+            self.handler = handler
+
+        def send(self, command, params):
+            self.sent.append((command, params))
+
+    def _paused(self, url, headers=None, **engine_kwargs):
+        """Run one paused browser request through the filter; return (command, headers | None)."""
+        from types import SimpleNamespace
+
+        from scanner import browser
+
+        cdp = self._CDP()
+        context = SimpleNamespace(new_cdp_session=lambda page: cdp)
+        with _engine(**engine_kwargs) as eng:
+            browser._filter_page(context, object(), eng, eng._scope, eng.auth_token or "")
+            cdp.handler({"requestId": "1", "request": {"url": url, "headers": headers or {}}})
+        assert cdp.sent[0][0] == "Fetch.enable"
+        command, params = cdp.sent[1]
+        sent = {h["name"]: h["value"] for h in params["headers"]} if "headers" in params else None
+        return command, sent
+
+    def test_token_added_on_the_target_only(self):
+        assert self._paused("https://target.com/x", auth_token="TOK") == (
+            "Fetch.continueRequest",
+            {"Authorization": "Bearer TOK"},
+        )
+        assert self._paused("https://cdn.example.net/x.js", auth_token="TOK") == ("Fetch.continueRequest", None)
+
+    def test_token_inherited_from_a_redirect_is_removed(self):
+        inherited = {"Accept": "*/*", "Authorization": "Bearer TOK"}
+        assert self._paused("https://evil.com/", inherited, auth_token="TOK") == (
+            "Fetch.continueRequest",
+            {"Accept": "*/*"},
+        )
+
+    def test_out_of_scope_request_is_blocked(self):
+        rules = ScopeRules.build("https://target.com", allow=["target.com"])
+        assert self._paused("https://evil.com/", scope=rules)[0] == "Fetch.failRequest"
+        assert rules.blocked == 1
+
+    def test_real_chromium_end_to_end(self):
+        """Against two throwaway localhost servers; skipped where Chromium isn't installed."""
+        sync_api = pytest.importorskip("playwright.sync_api")
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from scanner import browser
+
+        if not browser.chromium_available():
+            pytest.skip("Chromium not installed")
+        seen: list[tuple[str, str, str | None]] = []
+
+        def serve(name: str) -> ThreadingHTTPServer:
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):  # noqa: N802 — http.server API
+                    seen.append((name, self.path, self.headers.get("Authorization")))
+                    if self.path == "/in":
+                        self.send_response(302)
+                        self.send_header("Location", "/dash")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    body = f'<img src="http://localhost:{third.server_port}/pixel">'.encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            return server
+
+        third = serve("third")
+        target = serve("target")
+        url = f"http://127.0.0.1:{target.server_port}"
+        try:
+            with _engine(url, auth_token="TOK") as eng, sync_api.sync_playwright() as p:
+                chromium, context = browser.launch_context(p, eng)
+                context.new_page().goto(url + "/in", wait_until="load")
+                chromium.close()
+        finally:
+            target.shutdown()
+            third.shutdown()
+        assert ("target", "/in", "Bearer TOK") in seen
+        assert ("target", "/dash", "Bearer TOK") in seen  # kept across the target's redirect
+        assert ("third", "/pixel", None) in seen  # never handed to the third party
