@@ -4,6 +4,46 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-22
+
+Aujourd'hui, peu de nouveautés visibles : en relisant le cœur de Hades, j'ai trouvé des bugs sérieux, et je
+les ai corrigés avant d'ajouter quoi que ce soit. Tout a été testé en local, jamais sur un vrai site.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades reste vraiment dans le périmètre autorisé.** Avec `--scope` / `--deny`, une simple redirection
+  suffisait à le faire sortir de la zone permise, et une interdiction se contournait avec un port ou une
+  adresse écrite autrement. C'est corrigé partout. Si le fichier de périmètre est illisible, Hades s'arrête.
+- **Ta session ne fuit plus.** Le cookie ou le jeton de connexion que tu donnes à Hades partait aussi vers des
+  sites tiers. Il ne va plus qu'à la cible. Il est aussi conservé après une redirection interne : avant, le scan
+  se retrouvait déconnecté sans prévenir.
+- **Hades fonctionne avec Burp.** `--proxy` échouait sur tous les sites HTTPS.
+- **Plus de sites d'inconnus scannés par erreur.** Pour `www.exemple.co.uk`, Hades cherchait les sous-domaines de
+  `co.uk`, donc ceux de tout le Royaume-Uni. Il se limite maintenant au domaine de la cible.
+- **Moins de fausses alertes, et des oublis réparés.** Hades repère enfin les vieilles versions de TLS restées
+  actives (cette détection ne marchait pas), et une panne DNS n'est plus annoncée comme « protection absente ».
+- **Un contrôle HTTP/2**, seulement avec `--exploit` : le serveur refuse-t-il un en-tête interdit qui peut servir
+  au « request smuggling » ? La requête envoyée est construite pour être sans danger.
+- **Des tests plus fiables.** On passe de 1305 à 1453 tests. Douze essayaient d'aller sur Internet : c'est
+  maintenant interdit et vérifié.
+
+**Les mots nouveaux**
+
+- **Périmètre (scope)** : la liste des sites qu'on a le droit de tester. En sortir peut être illégal.
+- **Redirection** : quand un site répond « va plutôt à cette autre adresse ».
+- **Proxy d'interception (Burp)** : un outil placé entre toi et le site pour voir et modifier les échanges.
+- **TLS** : le chiffrement derrière le cadenas du navigateur ; ses versions 1.0 et 1.1 sont dépassées.
+- **Request smuggling** : profiter de deux serveurs qui ne découpent pas une requête au même endroit.
+
+**Pourquoi ça compte**
+
+Un pentester doit pouvoir prouver qu'il n'a touché que ce qui était autorisé. Un scanner qui déborde ou qui
+laisse fuiter une session est un risque pour lui et pour son client.
+
+**La suite**
+
+Vérifier dans `dns_check` qu'un enregistrement SPF ne dépasse pas la limite de 10 recherches DNS.
+
 ## 2026-12-21 — Trusted Types sur les CSP solides, alerte « trop de cookies », et tests sur 3 modules de reconnaissance
 
 Aujourd'hui j'ai ajouté **deux nouvelles détections** (une sur les en-têtes de sécurité, une sur les
