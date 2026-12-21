@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone  # noqa: F401
 from unittest.mock import MagicMock  # noqa: F401
 from urllib.parse import parse_qs, urlparse  # noqa: F401
 
+import dns.resolver
 import httpx  # noqa: F401
 import pytest  # noqa: F401
 from _support import (  # noqa: F401
@@ -547,13 +548,98 @@ class TestSitemap:
 
 
 class TestDnsCheck:
-    def test_base_domain_strips_www_prefix_not_characters(self):
-        from scanner.recon.dns_check import _base_domain
+    def test_checks_the_registrable_domain_and_caa_on_the_host(self, monkeypatch):
+        from scanner.recon import dns_check
 
-        assert _base_domain("www.example.com") == "example.com"
-        # Regression: lstrip('www.') used to mangle any host starting with w/./… .
-        assert _base_domain("web.example.com") == "web.example.com"
-        assert _base_domain("west.foo.com") == "west.foo.com"
+        asked = []
+
+        def fake(name, rdtype):
+            asked.append((name, rdtype))
+            return []
+
+        monkeypatch.setattr(dns_check, "_query", fake)
+        dns_check.run(ScanEngine("https://west.app.example.co.uk", rate_delay=0))
+        assert ("example.co.uk", "MX") in asked and ("example.co.uk", "DNSKEY") in asked
+        assert ("_dmarc.example.co.uk", "TXT") in asked
+        assert ("west.app.example.co.uk", "CAA") in asked
+
+    @pytest.mark.parametrize("host", ["10.0.0.5", "localhost"])
+    def test_not_applicable_without_a_domain(self, monkeypatch, host):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_query", lambda *a: pytest.fail("queried"))
+        findings = dns_check.run(ScanEngine(f"http://{host}", rate_delay=0))
+        assert [f.title for f in findings] == ["DNS Check Not Applicable"]
+
+    @pytest.mark.parametrize(
+        "error", [dns.resolver.LifetimeTimeout(timeout=10, errors=[]), dns.resolver.NoNameservers()]
+    )
+    def test_failed_lookup_is_never_reported_as_missing(self, monkeypatch, error):
+        """A flaky resolver used to produce bogus 'SPF/DMARC missing' findings."""
+        from scanner.recon import dns_check
+
+        def fail(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(dns_check.dns.resolver, "resolve", fail)
+        findings = dns_check.run(ScanEngine("https://example.com", rate_delay=0))
+        assert len(findings) == 7
+        assert all(f.severity == Severity.INFO for f in findings)
+        assert not any("Missing" in f.title or "Not Enabled" in f.title for f in findings)
+
+    def test_long_txt_record_is_reassembled(self, monkeypatch):
+        """The dangerous '+all' may sit in the second 255-byte string of a long SPF record."""
+        from scanner.recon import dns_check
+
+        self._patch_resolve(monkeypatch, {"TXT": [_NS(strings=(b"v=spf1 include:a.exam", b"ple.net +all"))]})
+        f = dns_check._check_spf("example.com")
+        assert f.raw["spf"] == "v=spf1 include:a.example.net +all"
+        assert f.severity == Severity.HIGH
+
+    @pytest.mark.parametrize(
+        ("record", "severity"),
+        [
+            ("v=spf1 mx all", Severity.HIGH),  # bare "all" means "+all"
+            ("v=spf1 mx", Severity.LOW),  # no "all" → neutral
+            ("v=spf1 redirect=_spf.example.net", Severity.INFO),
+            ("v=spf1 include:not+all.example.net -all", Severity.INFO),  # "+all" inside a name
+        ],
+    )
+    def test_spf_all_mechanism(self, monkeypatch, record, severity):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: [record])
+        assert dns_check._check_spf("example.com").severity == severity
+
+    def test_duplicate_policies_are_invalid(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: ["v=spf1 -all", "v=spf1 mx -all"])
+        assert "Multiple" in dns_check._check_spf("example.com").title
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: ["v=DMARC1; p=reject"] * 2)
+        assert "Multiple" in dns_check._check_dmarc("example.com").title
+
+    @pytest.mark.parametrize(
+        ("record", "title", "severity"),
+        [
+            ("v=DMARC1; p=reject; sp=none", "Subdomain Policy", Severity.LOW),
+            ("v=DMARC1; rua=mailto:a@example.com", "p=missing", Severity.MEDIUM),
+            ("v=DMARC1;p=quarantine;sp=reject", "DMARC Record", Severity.INFO),
+        ],
+    )
+    def test_dmarc_effective_policy(self, monkeypatch, record, title, severity):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: [record])
+        f = dns_check._check_dmarc("example.com")
+        assert title in f.title and f.severity == severity
+
+    def test_caa_is_inherited_from_the_parent(self, monkeypatch):
+        from scanner.recon import dns_check
+
+        record = _NS(flags=0, tag=b"issue", value=b"letsencrypt.org")
+        monkeypatch.setattr(dns_check, "_query", lambda name, rdtype: [record] if name == "example.com" else [])
+        assert dns_check._check_caa("app.example.com").severity == Severity.INFO
 
     def test_spf_plus_all_is_high(self, monkeypatch):
         from scanner.recon import dns_check

@@ -12,7 +12,6 @@ High-severity information disclosure (CWE-200).
 """
 from __future__ import annotations
 
-import re
 from urllib.parse import urlparse
 
 import dns.exception
@@ -21,6 +20,7 @@ import dns.resolver
 import dns.zone
 from loguru import logger
 
+from scanner.domains import registrable_domain
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "dns_check"
@@ -55,72 +55,94 @@ def _finding(
     )
 
 
-def _resolve_txt(name: str) -> list[str]:
-    """Return all TXT record strings for *name*, or [] if NXDOMAIN / no answer."""
+def _query(name: str, rdtype: str) -> list | None:
+    """Resolve *name*. ``[]`` means the record does not exist; ``None`` that we could not find out
+    (timeout, SERVFAIL…), which must never be reported as an absence."""
     try:
-        answer = dns.resolver.resolve(name, "TXT", lifetime=10)
-        return [b.decode() for rdata in answer for b in rdata.strings]
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
+        return list(dns.resolver.resolve(name, rdtype, lifetime=10))
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return []
     except dns.exception.DNSException as exc:
-        logger.debug(f"dns_check: TXT lookup failed for {name}: {exc}")
-        return []
+        logger.debug(f"dns_check: {rdtype} lookup failed for {name}: {exc}")
+        return None
+
+
+def _resolve_txt(name: str) -> list[str] | None:
+    """TXT records of *name* (see :func:`_query` for ``[]`` vs ``None``).
+
+    A record longer than 255 bytes is published as several strings that form one value once
+    concatenated without separator (RFC 7208 §3.3): long SPF records and DKIM keys rely on it.
+    """
+    answer = _query(name, "TXT")
+    if answer is None:
+        return None
+    return [b"".join(rdata.strings).decode("utf-8", "replace") for rdata in answer]
+
+
+def _lookup_error(what: str, name: str, **taxonomy) -> Finding:
+    return _finding(
+        f"{what} — Lookup Error",
+        f"The DNS query for {name} failed (timeout or server error), so its presence is unknown.",
+        Severity.INFO,
+        raw={"error": "lookup_failed"},
+        **taxonomy,
+    )
 
 
 def _check_mx(domain: str) -> Finding:
-    try:
-        answer = dns.resolver.resolve(domain, "MX", lifetime=10)
-        records = sorted(
-            f"{r.preference} {r.exchange.to_text(omit_final_dot=True)}"
-            for r in answer
-        )
-        return _finding(
-            "MX Records",
-            f"Mail servers: {', '.join(records)}",
-            Severity.INFO,
-            raw={"mx": records},
-        )
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
+    answer = _query(domain, "MX")
+    if answer is None:
+        return _lookup_error("MX Records", domain)
+    if not answer:
         return _finding(
             "MX Records — Not Found",
             f"No MX records found for {domain}. The domain may not handle email.",
             Severity.INFO,
             raw={"mx": []},
         )
-    except dns.exception.DNSException as exc:
-        logger.debug(f"dns_check: MX lookup failed for {domain}: {exc}")
-        return _finding(
-            "MX Records — Lookup Error",
-            f"MX query failed: {exc}",
-            Severity.INFO,
-            raw={"error": str(exc)},
-        )
+    records = sorted(f"{r.preference} {r.exchange.to_text(omit_final_dot=True)}" for r in answer)
+    return _finding("MX Records", f"Mail servers: {', '.join(records)}", Severity.INFO, raw={"mx": records})
 
 
 def _check_spf(domain: str) -> Finding:
     txts = _resolve_txt(domain)
-    spf = [t for t in txts if t.lower().startswith("v=spf1")]
+    if txts is None:
+        return _lookup_error("SPF Record", domain)
+    spf = [t for t in txts if t.lower().split(" ")[0] == "v=spf1"]
+    if len(spf) > 1:
+        return _finding(
+            "SPF Record — Multiple Records (Invalid)",
+            f"{domain} publishes {len(spf)} SPF records. Receivers must treat that as a permanent error "
+            "(RFC 7208 §4.5), so none of them protects the domain against spoofing.",
+            Severity.MEDIUM,
+            recommendation="Merge the mechanisms into a single 'v=spf1 … -all' TXT record.",
+            raw={"spf": spf},
+        )
     if spf:
         record = spf[0]
-        low = record.lower()
-        # The trailing "all" qualifier is what matters: +all authorises ANY host to send as the
-        # domain (spoofing wide open), ?all is neutral (no protection). -all/~all are the safe forms.
-        if "+all" in low:
+        terms = record.lower().split()[1:]
+        # The "all" mechanism decides what happens to unlisted senders: +all (or a bare "all", "+" being
+        # the default qualifier) authorises ANY host, ?all is neutral. -all/~all are the safe forms.
+        # A record with neither "all" nor "redirect=" is neutral too (RFC 7208 §4.7).
+        qualifier = next(((t[:-3] or "+") for t in terms if t in ("all", "+all", "-all", "~all", "?all")), None)
+        if qualifier == "+":
             return _finding(
                 "SPF Record — Allows Any Sender (+all)",
-                f"The SPF record ends with '+all', which authorises ANY server to send mail as "
-                f"{domain}: {record}. This is worse than having no SPF — spoofing is explicitly allowed.",
+                f"The SPF record contains 'all' with a pass qualifier, which authorises ANY server to send "
+                f"mail as {domain}: {record}. This is worse than having no SPF — spoofing is explicitly "
+                "allowed.",
                 Severity.HIGH,
                 recommendation="Replace '+all' with '-all' (hard fail) or '~all' (soft fail).",
                 raw={"spf": record, "all_qualifier": "+all"},
             )
-        if "?all" in low:
+        if qualifier == "?" or (qualifier is None and not any(t.startswith("redirect=") for t in terms)):
+            how = "ends with '?all'" if qualifier else "has no 'all' mechanism"
             return _finding(
                 "SPF Record — Neutral (?all)",
-                f"The SPF record ends with '?all' (neutral): {record}. Receivers are told to accept "
+                f"The SPF record {how} (neutral): {record}. Receivers are told to accept "
                 "mail from unlisted senders anyway, so it provides little anti-spoofing value.",
                 Severity.LOW,
-                recommendation="Use '-all' (hard fail) or '~all' (soft fail) instead of '?all'.",
+                recommendation="End the record with '-all' (hard fail) or '~all' (soft fail).",
                 raw={"spf": record, "all_qualifier": "?all"},
             )
         return _finding(
@@ -138,27 +160,55 @@ def _check_spf(domain: str) -> Finding:
     )
 
 
+def _dmarc_tags(record: str) -> dict[str, str]:
+    """Split a DMARC record into its ``tag=value`` pairs (lowercased, blanks dropped)."""
+    pairs = (part.partition("=") for part in record.lower().split(";"))
+    return {name.strip(): value.strip() for name, _, value in pairs if name.strip()}
+
+
 def _check_dmarc(domain: str) -> Finding:
     dmarc_name = f"_dmarc.{domain}"
     txts = _resolve_txt(dmarc_name)
+    if txts is None:
+        return _lookup_error("DMARC Record", dmarc_name)
     dmarc = [t for t in txts if t.lower().startswith("v=dmarc1")]
+    if len(dmarc) > 1:
+        return _finding(
+            "DMARC Record — Multiple Records (Invalid)",
+            f"{dmarc_name} publishes {len(dmarc)} DMARC records. Receivers then ignore them all "
+            "(RFC 7489 §6.6.3), so spoofed mail is not rejected.",
+            Severity.MEDIUM,
+            recommendation="Keep a single 'v=DMARC1; p=…' TXT record.",
+            raw={"dmarc": dmarc},
+        )
     if dmarc:
         record = dmarc[0]
-        m = re.search(r"\bp\s*=\s*(none|quarantine|reject)", record, re.IGNORECASE)
-        policy = (m.group(1).lower() if m else "")
-        if policy == "none":
-            # p=none is monitoring-only: reports are collected but spoofed mail is NOT rejected.
+        tags = _dmarc_tags(record)
+        policy = tags.get("p", "")
+        if policy not in ("quarantine", "reject"):
+            # p=none is monitoring-only: reports are collected but spoofed mail is NOT rejected. A
+            # missing or misspelt policy is handled the same way by receivers.
+            shown = policy or "missing"
             return _finding(
-                "DMARC Policy Not Enforced (p=none)",
-                f"A DMARC record exists but its policy is 'p=none' (monitor only): {record}. "
+                f"DMARC Policy Not Enforced (p={shown})",
+                f"A DMARC record exists but its policy is '{shown}' (monitor only at best): {record}. "
                 "Receiving servers will still deliver spoofed mail — DMARC is not actually enforcing.",
                 Severity.MEDIUM,
                 recommendation="Once DMARC reports look clean, move to 'p=quarantine' and then 'p=reject'.",
-                raw={"dmarc": record, "policy": "none"},
+                raw={"dmarc": record, "policy": policy},
+            )
+        if tags.get("sp") == "none":
+            return _finding(
+                "DMARC Subdomain Policy Not Enforced (sp=none)",
+                f"{domain} itself is protected (p={policy}) but 'sp=none' exempts its sub-domains: "
+                f"{record}. An attacker can still send mail as any-name.{domain}.",
+                Severity.LOW,
+                recommendation="Remove 'sp=none' so sub-domains inherit the main policy, or set 'sp=reject'.",
+                raw={"dmarc": record, "policy": policy, "subdomain_policy": "none"},
             )
         return _finding(
             "DMARC Record",
-            f"DMARC policy present (p={policy or '?'}): {record}",
+            f"DMARC policy present (p={policy}): {record}",
             Severity.INFO,
             raw={"dmarc": record, "policy": policy},
         )
@@ -178,6 +228,8 @@ def _check_dmarc(domain: str) -> Finding:
 def _check_dkim(domain: str) -> Finding:
     dkim_name = f"{_DKIM_SELECTOR}._domainkey.{domain}"
     txts = _resolve_txt(dkim_name)
+    if txts is None:
+        return _lookup_error("DKIM Record", dkim_name)
     dkim = [t for t in txts if "v=dkim1" in t.lower() or "p=" in t.lower()]
     if dkim:
         return _finding(
@@ -203,13 +255,17 @@ def _check_caa(domain: str) -> Finding:
     mis-issuance (or a compromised/duped CA) yields a valid cert an attacker can use for a
     machine-in-the-middle. A CAA record pins issuance to named CAs. Absence is a LOW hygiene gap.
     """
-    try:
-        answer = dns.resolver.resolve(domain, "CAA", lifetime=10)
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
-        answer = []
-    except dns.exception.DNSException as exc:
-        logger.debug(f"dns_check: CAA lookup failed for {domain}: {exc}")
-        answer = []
+    # CAA is inherited: a CA climbs from the host towards the root and stops at the first name that
+    # publishes a record set (RFC 8659 §3).
+    labels = domain.split(".")
+    answer: list = []
+    for i in range(len(labels) - 1):
+        found = _query(".".join(labels[i:]), "CAA")
+        if found is None:
+            return _lookup_error("CAA Record", ".".join(labels[i:]), cwe="CWE-295")
+        if found:
+            answer = found
+            break
 
     records: list[str] = []
     issuers: set[str] = set()
@@ -255,14 +311,9 @@ def _check_dnssec(domain: str) -> Finding:
     poisoning, on-path answer forgery). Absence is a LOW defence-in-depth gap (DNSSEC is optional
     but recommended for high-value domains).
     """
-    try:
-        answer = dns.resolver.resolve(domain, "DNSKEY", lifetime=10)
-        keys = list(answer)
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
-        keys = []
-    except dns.exception.DNSException as exc:
-        logger.debug(f"dns_check: DNSKEY lookup failed for {domain}: {exc}")
-        keys = []
+    keys = _query(domain, "DNSKEY")
+    if keys is None:
+        return _lookup_error("DNSSEC", domain, cwe="CWE-345", mitre=["T1557"])
 
     # DNSSEC is about the authenticity of DNS answers (forgery/cache-poisoning), an on-path/AiTM
     # concern — its own CWE-345 (Insufficient Verification of Data Authenticity) + ATT&CK T1557,
@@ -295,15 +346,8 @@ _AXFR_MAX_SAMPLE = 10
 
 def _nameservers(domain: str) -> list[str]:
     """Authoritative nameserver hostnames for *domain* (empty on any failure)."""
-    try:
-        answer = dns.resolver.resolve(domain, "NS", lifetime=10)
-        return [r.target.to_text(omit_final_dot=True) if hasattr(r, "target")
-                else str(r).rstrip(".") for r in answer]
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
-        return []
-    except dns.exception.DNSException as exc:
-        logger.debug(f"dns_check: NS lookup failed for {domain}: {exc}")
-        return []
+    return [r.target.to_text(omit_final_dot=True) if hasattr(r, "target") else str(r).rstrip(".")
+            for r in _query(domain, "NS") or []]
 
 
 def _attempt_axfr(ns: str, domain: str) -> list[str] | None:
@@ -376,25 +420,25 @@ def _check_zone_transfer(domain: str) -> Finding:
     )
 
 
-def _base_domain(hostname: str) -> str:
-    """Strip a leading 'www.' label (string prefix, not characters) to get the mail domain."""
-    return hostname[4:] if hostname.startswith("www.") else hostname
-
-
 def run(engine: ScanEngine) -> list[Finding]:
     hostname = urlparse(engine.url).hostname or ""
-    domain = _base_domain(hostname)
-
-    if not domain:
-        logger.warning("dns_check: could not extract domain from URL")
-        return []
+    # Mail policy, DNSSEC keys and name servers live at the domain's apex, not on app.example.com.
+    domain = registrable_domain(hostname)
+    if domain is None:
+        return [_finding(
+            "DNS Check Not Applicable",
+            f"'{hostname}' is an IP address, a local name or a public suffix: it has no domain of its "
+            "own whose email and DNS posture could be assessed.",
+            Severity.INFO,
+            raw={"hostname": hostname},
+        )]
 
     return [
         _check_mx(domain),
         _check_spf(domain),
         _check_dmarc(domain),
         _check_dkim(domain),
-        _check_caa(domain),
+        _check_caa(hostname),
         _check_dnssec(domain),
         _check_zone_transfer(domain),
     ]
