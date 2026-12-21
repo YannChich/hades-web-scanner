@@ -589,15 +589,21 @@ natively for Hades' Python CLI architecture — no code is copied.
 > smuggling indicator. These are the next high-value, detection-first gaps (verified absent on 2026-12-20),
 > keeping the three-track rotation and the detection-first / `--exploit`-gated discipline.
 
-- [ ] **Track-3 — `security_headers`/`csp` Trusted-Types posture.** A CSP that enforces `require-trusted-types-for 'script'`
+- [x] **Track-3 — `security_headers`/`csp` Trusted-Types posture.** A CSP that enforces `require-trusted-types-for 'script'`
   (and `trusted-types` policies) is the modern DOM-XSS sink defence. `headers_check` parses CSP deeply but
   does not yet note the *absence* of Trusted Types on a site that otherwise ships a strong CSP. Passive
   INFO/LOW hardening note (CWE-79 defence-in-depth), low-FP (only when a CSP is present and strong but lacks
-  the directive). *(Proposed 2026-12-20.)*
-- [ ] **Track-1 — `cookie_analysis` cookie-count / header-bloat note.** A response that sets an unusually
+  the directive). *(Shipped 2026-12-21: `_csp_weaknesses` now emits a LOW "no Trusted Types enforcement"
+  note, but ONLY when the policy already invests in strong script control — a nonce/hash or `'strict-dynamic'`
+  script-src AND no MEDIUM-severity weakness so far — and lacks `require-trusted-types-for 'script'`. A weak
+  or plain-`'self'` CSP is never nagged, keeping it low-FP. +4 tests.)*
+- [x] **Track-1 — `cookie_analysis` cookie-count / header-bloat note.** A response that sets an unusually
   large number of cookies (or very large cookie values) is both a session-management smell and a potential
   request-header-size DoS vector against the app's own upstream. Passive INFO when a single response sets
-  more than N cookies or a cookie exceeds ~4KB. Reads headers already fetched, low-FP. *(Proposed 2026-12-20.)*
+  more than N cookies or a cookie exceeds ~4KB. Reads headers already fetched, low-FP. *(Shipped 2026-12-21:
+  new `_check_cookie_bloat` emits one response-level INFO "Cookie Header Bloat" when a response sets > 15
+  cookies or any cookie value exceeds ~4 KB, explaining the upstream header-size (nginx/Apache ~8 KB) DoS
+  angle. +3 tests.)*
 - [ ] **Track-3 — test-coverage hardening (ongoing).** Continue lifting the remaining thinner modules with
   offline tests (mock HTTP). Good next targets after today: `scanner/recon/` sibling modules and any
   `scanner/output/*` renderer below ~90%. Pure regression insurance, no scan-behaviour change. *(Proposed 2026-12-20.)*
@@ -725,6 +731,24 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-21 — **Test-coverage hardening pass (Track-3, ongoing) — suite 1272 → 1305 green.** Lifted the
+  three thinnest recon modules with offline-only tests (no scan-behaviour change): `basic_info` 0% → 100%
+  (it had **no tests at all** — now covers IP resolution/dedupe + DNS-failure, the `ping`/TTL probe and
+  parse, the TTL→OS map, full run() metadata, the no-DNS short-circuit, and both exception paths),
+  `whois_lookup` 25% → 97% (registrable-domain reduction incl. multi-part ccTLDs and hosting-platform
+  skips, date normalisation, the lib-missing/platform/bare-IP skips, a full record with the <30-day
+  expiry warning, the far-out no-warning case, and the query-error path — remaining lines are the
+  unimportable optional-dep branch) and `port_scan` 70% → 100% (`_resolve` success/failure, `_probe_port`
+  open-with-banner / open-no-banner / closed / socket-error, and `_is_accept_all` both ways).
+- 2026-12-21 — **Track-3: `headers_check`/CSP — Trusted Types posture note.** `_csp_weaknesses` now emits a
+  LOW "no Trusted Types enforcement" hardening note when a CSP already invests in strong script control (a
+  nonce/hash or `'strict-dynamic'` script-src with no MEDIUM weakness) but omits `require-trusted-types-for
+  'script'` — the modern DOM-XSS sink defence (CWE-79). Low-FP: never fires on a weak or plain-`'self'`
+  policy. +4 tests.
+- 2026-12-21 — **Track-1: `cookie_analysis` — cookie-count / header-bloat note.** New `_check_cookie_bloat`
+  emits one response-level INFO "Cookie Header Bloat" when a response sets more than 15 cookies or any
+  cookie value exceeds ~4 KB, flagging both the session-management smell and the upstream request-header-size
+  DoS angle (nginx/Apache ~8 KB limit). Reads only headers already fetched. +3 tests.
 - 2026-12-20 — **Test-coverage hardening pass (Track-3, ongoing) — suite 1236 → 1268 green.** Lifted the
   three thinnest modules flagged in the 2026-12-19 note with offline-only tests (no scan-behaviour change):
   `tech_stack` 70% → 95% (every fingerprint pass — headers, extra headers, meta, scripts, cookies, link
