@@ -3021,3 +3021,110 @@ class TestBasicInfo:
         titles = {f.title for f in basic_info.run(eng)}
         # The title parse blew up but the rest of the response block still produced findings.
         assert "HTTP Response Time" in titles and "Page Title" not in titles
+
+
+class TestWhoisLookup:
+    """Offline coverage for WHOIS parsing, domain reduction and expiry logic."""
+
+    @pytest.mark.parametrize("host,expected,platform", [
+        ("example.com", "example.com", False),
+        ("www.example.com", "example.com", False),
+        ("a.b.example.com", "example.com", False),
+        ("shop.example.co.uk", "example.co.uk", False),
+        ("foo.vercel.app", None, True),
+        ("netlify.app", None, True),
+        ("93.184.216.34", None, False),
+        ("", None, False),
+    ])
+    def test_registrable_domain(self, host, expected, platform):
+        from scanner.recon.whois_lookup import _registrable_domain
+
+        domain, is_platform = _registrable_domain(host)
+        assert domain == expected and is_platform == platform
+
+    def test_normalize_date_unwraps_and_filters(self):
+        from scanner.recon.whois_lookup import _normalize_date
+
+        dt = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        assert _normalize_date([dt, "later"]) == dt
+        assert _normalize_date(dt) == dt
+        assert _normalize_date([]) is None
+        assert _normalize_date("not a date") is None
+
+    @staticmethod
+    def _eng(url="https://example.com"):
+        from _support import ScanEngine
+        return ScanEngine(url, rate_delay=0)
+
+    def test_run_skips_when_lib_missing(self, monkeypatch):
+        from scanner.recon import whois_lookup
+
+        monkeypatch.setattr(whois_lookup, "whois", None)
+        out = whois_lookup.run(self._eng())
+        assert len(out) == 1 and "Skipped" in out[0].title
+
+    def test_run_skips_platform_subdomain(self, monkeypatch):
+        from scanner.recon import whois_lookup
+
+        monkeypatch.setattr(whois_lookup, "whois", object())  # present but never called
+        out = whois_lookup.run(self._eng("https://foo.vercel.app"))
+        assert len(out) == 1 and "Not Applicable" in out[0].title
+        assert "hosting platform" in out[0].description
+
+    def test_run_skips_bare_ip(self, monkeypatch):
+        from scanner.recon import whois_lookup
+
+        monkeypatch.setattr(whois_lookup, "whois", object())
+        out = whois_lookup.run(self._eng("https://93.184.216.34"))
+        assert len(out) == 1 and "not a registrable domain" in out[0].description
+
+    def test_run_full_record_and_expiry_warning(self, monkeypatch):
+        import types
+
+        from scanner.recon import whois_lookup
+
+        soon = datetime.now(timezone.utc) + timedelta(days=10)
+        created = datetime(2015, 6, 1, tzinfo=timezone.utc)
+        fake = types.SimpleNamespace(
+            registrar="Example Registrar LLC",
+            creation_date=[created],
+            expiration_date=soon,
+            name_servers=["NS1.EXAMPLE.COM", "ns2.example.com", None],
+            country="US",
+        )
+        monkeypatch.setattr(whois_lookup, "whois",
+                            types.SimpleNamespace(whois=lambda domain: fake))
+        out = {f.title: f for f in whois_lookup.run(self._eng())}
+        assert out["WHOIS Registrar"].raw["registrar"] == "Example Registrar LLC"
+        assert out["Domain Creation Date"].raw["creation_date"].startswith("2015-06-01")
+        assert out["Domain Expiration Date"].raw["days_remaining"] <= 10
+        assert out["Name Servers"].raw["name_servers"] == ["ns1.example.com", "ns2.example.com"]
+        assert out["Registrant Country"].raw["country"] == "US"
+        warn = out["Domain Expiring Soon"]
+        assert warn.severity == Severity.MEDIUM
+
+    def test_run_no_expiry_warning_when_far_out(self, monkeypatch):
+        import types
+
+        from scanner.recon import whois_lookup
+
+        far = datetime.now(timezone.utc) + timedelta(days=400)
+        fake = types.SimpleNamespace(
+            registrar=None, creation_date=None, expiration_date=far,
+            name_servers=None, country=None,
+        )
+        monkeypatch.setattr(whois_lookup, "whois",
+                            types.SimpleNamespace(whois=lambda domain: fake))
+        titles = {f.title for f in whois_lookup.run(self._eng())}
+        assert "Domain Expiration Date" in titles and "Domain Expiring Soon" not in titles
+
+    def test_run_returns_empty_on_query_error(self, monkeypatch):
+        import types
+
+        from scanner.recon import whois_lookup
+
+        def boom(domain):
+            raise OSError("socket error")
+
+        monkeypatch.setattr(whois_lookup, "whois", types.SimpleNamespace(whois=boom))
+        assert whois_lookup.run(self._eng()) == []
