@@ -2407,6 +2407,79 @@ class TestGobusterScan:
         assert findings[0].raw.get("evidence")
 
 
+class TestCrawlerRedirects:
+    """Pages are recorded where they are served from, and other sites' content is left out."""
+
+    @staticmethod
+    def _crawl(routes, start="https://example.com", **kwargs):
+        """routes: URL → html body, or ("redirect", location)."""
+        from scanner.crawler import crawl
+
+        def handle(request):
+            route = routes.get(str(request.url))
+            if route is None:
+                return httpx.Response(404)
+            if isinstance(route, tuple):
+                return httpx.Response(302, headers={"location": route[1]})
+            return httpx.Response(200, headers={"content-type": "text/html"}, text=route)
+
+        eng = ScanEngine(start, rate_delay=0, **kwargs)
+        eng._client = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+        return crawl(eng)
+
+    def test_follows_the_site_to_its_canonical_host(self):
+        result = self._crawl({
+            "https://example.com": ("redirect", "https://www.example.com/"),
+            "https://www.example.com/": '<a href="https://www.example.com/item?id=1">x</a>',
+            "https://www.example.com/item?id=1": "item",
+        })
+        assert result.parametrised_urls == ["https://www.example.com/item?id=1"]
+        assert "https://www.example.com/item?id=1" in result.pages
+        assert not result.external_links
+
+    def test_relative_links_resolve_against_the_landing_url(self):
+        result = self._crawl({
+            "https://example.com": '<a href="/docs">docs</a>',
+            "https://example.com/docs": ("redirect", "/docs/"),
+            "https://example.com/docs/": '<a href="intro?p=1">intro</a>',
+        })
+        assert result.parametrised_urls == ["https://example.com/docs/intro?p=1"]
+
+    def test_another_sites_forms_are_never_collected(self):
+        result = self._crawl({
+            "https://example.com": '<a href="/partner">p</a>',
+            "https://example.com/partner": ("redirect", "https://other.net/login"),
+            "https://other.net/login": '<form action="/session"><input name="user"></form>',
+        })
+        assert result.forms == [] and list(result.pages) == ["https://example.com"]
+        assert result.external_links == {"https://other.net/login"}
+
+    def test_start_page_leaving_the_site_yields_nothing(self):
+        result = self._crawl({
+            "https://example.com": ("redirect", "https://parking.net/"),
+            "https://parking.net/": "for sale",
+        })
+        assert not result.pages
+
+    def test_page_reached_twice_is_recorded_once(self):
+        result = self._crawl({
+            "https://example.com": '<a href="/a">a</a><a href="/b">b</a>',
+            "https://example.com/a": ("redirect", "/c"),
+            "https://example.com/b": ("redirect", "/c"),
+            "https://example.com/c": '<form><input name="q"></form>',
+        })
+        assert len(result.forms) == 1
+
+    def test_redirect_into_a_disallowed_path_is_dropped(self):
+        result = self._crawl({
+            "https://example.com/robots.txt": "User-agent: *\nDisallow: /private",
+            "https://example.com": '<a href="/a">a</a>',
+            "https://example.com/a": ("redirect", "/private/x"),
+            "https://example.com/private/x": "secret",
+        })
+        assert list(result.pages) == ["https://example.com"]
+
+
 class TestCrawler:
     def _site(self, base_url: str) -> dict[str, httpx.Response]:
         return {

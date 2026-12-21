@@ -23,6 +23,7 @@ import httpx
 from bs4 import BeautifulSoup
 from loguru import logger
 
+from scanner.domains import same_site
 from scanner.web.robots_txt import _parse_disallow
 
 if TYPE_CHECKING:
@@ -219,10 +220,13 @@ def _collect_emails(html: str) -> set[str]:
 def crawl(engine: ScanEngine, max_depth: int = 2, max_pages: int = 50) -> CrawlResult:
     """
     Breadth-first crawl from engine.url, bounded by *max_depth* and *max_pages*.
-    Stays on the start host. Honours robots.txt unless engine.ignore_robots.
+    Stays on the start host, plus the host the start page itself redirects to when it belongs to the
+    same site (example.com → www.example.com). Honours robots.txt unless engine.ignore_robots.
+    Pages are recorded under the URL they were finally served from.
     """
     result = CrawlResult()
     base_netloc = urlparse(engine.url).netloc
+    netlocs = {base_netloc}
 
     disallow: list[str] = [] if engine.ignore_robots else _load_disallow(engine)
     if disallow:
@@ -244,6 +248,23 @@ def crawl(engine: ScanEngine, max_depth: int = 2, max_pages: int = 50) -> CrawlR
         except httpx.HTTPError as exc:
             logger.debug(f"crawler: GET {url} failed: {exc}")
             continue
+
+        # Redirects were followed: links and forms are relative to where we landed, and a page that
+        # left the site is not the target's content, so its forms must never be tested.
+        landed = _normalise(str(resp.url))
+        landed_parts = urlparse(landed)
+        if landed_parts.netloc not in netlocs:
+            if depth == 0 and same_site(landed_parts.netloc, base_netloc):
+                netlocs.add(landed_parts.netloc)
+            else:
+                logger.debug(f"crawler: {url} redirects off-site to {landed} — skipped")
+                result.external_links.add(landed)
+                continue
+        if landed != url:
+            if landed in visited or (depth and _is_disallowed(landed_parts.path, disallow)):
+                continue
+            visited.add(landed)
+            url = landed
 
         ctype = resp.headers.get("content-type", "")
         if "html" not in ctype.lower():
@@ -268,7 +289,7 @@ def crawl(engine: ScanEngine, max_depth: int = 2, max_pages: int = 50) -> CrawlR
             if parsed.scheme not in ("http", "https"):
                 continue
 
-            if parsed.netloc != base_netloc:
+            if parsed.netloc not in netlocs:
                 result.external_links.add(absolute)
                 continue
 
