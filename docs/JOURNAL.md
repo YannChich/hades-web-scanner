@@ -24,7 +24,9 @@ les ai corrigés avant d'ajouter quoi que ce soit. Tout a été testé en local,
   actives (cette détection ne marchait pas), et une panne DNS n'est plus annoncée comme « protection absente ».
 - **Un contrôle HTTP/2**, seulement avec `--exploit` : le serveur refuse-t-il un en-tête interdit qui peut servir
   au « request smuggling » ? La requête envoyée est construite pour être sans danger.
-- **Des tests plus fiables.** On passe de 1305 à 1453 tests. Douze essayaient d'aller sur Internet : c'est
+- **Contrôle SPF plus poussé.** Hades signale une règle anti-usurpation d'e-mail trop compliquée (plus de 10
+  recherches DNS) : les serveurs de messagerie cessent alors de l'appliquer.
+- **Des tests plus fiables.** On passe de 1305 à 1461 tests. Douze essayaient d'aller sur Internet : c'est
   maintenant interdit et vérifié.
 
 **Les mots nouveaux**
@@ -33,6 +35,7 @@ les ai corrigés avant d'ajouter quoi que ce soit. Tout a été testé en local,
 - **Redirection** : quand un site répond « va plutôt à cette autre adresse ».
 - **Proxy d'interception (Burp)** : un outil placé entre toi et le site pour voir et modifier les échanges.
 - **TLS** : le chiffrement derrière le cadenas du navigateur ; ses versions 1.0 et 1.1 sont dépassées.
+- **SPF** : la liste publique des serveurs autorisés à envoyer des e-mails au nom d'un domaine.
 - **Request smuggling** : profiter de deux serveurs qui ne découpent pas une requête au même endroit.
 
 **Pourquoi ça compte**
@@ -42,7 +45,7 @@ laisse fuiter une session est un risque pour lui et pour son client.
 
 **La suite**
 
-Vérifier dans `dns_check` qu'un enregistrement SPF ne dépasse pas la limite de 10 recherches DNS.
+Appliquer aussi le périmètre aux fenêtres « popup » qu'un site ouvre tout seul dans le navigateur de Hades.
 
 ## 2026-12-21 — Trusted Types sur les CSP solides, alerte « trop de cookies », et tests sur 3 modules de reconnaissance
 

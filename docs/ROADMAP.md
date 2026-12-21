@@ -614,7 +614,7 @@ natively for Hades' Python CLI architecture — no code is copied.
 > **Fresh backlog (added 2026-12-22).** An audit of the engine found trust bugs (scope, session, proxy) that
 > mattered more than new detections; they are fixed. What that audit left open:
 
-- [ ] **Track-3 — SPF lookup limit.** `dns_check` should count DNS-querying SPF mechanisms recursively and
+- [x] **Track-3 — SPF lookup limit.** `dns_check` should count DNS-querying SPF mechanisms recursively and
   flag a record above the limit of 10 (RFC 7208 §4.6.4), which receivers treat as a permanent error.
 - [ ] **Track-3 — popups in the browser filter.** `scanner/browser.py` filters the pages Hades opens, but not
   a popup the site opens by itself. It never carries the token, but it can leave the scope.
@@ -750,6 +750,7 @@ natively for Hades' Python CLI architecture — no code is copied.
   confined to the target (`scanner/request_guard.py`); `--proxy` usable with Burp/ZAP; one shared
   registrable-domain helper (`scanner/domains.py`) so no module targets someone else's sites; crawler, `ssl_check`
   and `dns_check` accuracy fixes. 12 tests that reached for the network were fixed and a fixture now forbids it.
+- 2026-12-22 — **Track-3: `dns_check` — SPF 10-lookup limit**, includes followed (RFC 7208 §4.6.4).
 - 2026-12-22 — **Track-2: `http2_check` — H2.TE front-end posture check** (`--exploit`, benign, unverified LOW).
 - 2026-12-21 — **Test-coverage hardening pass (Track-3, ongoing) — suite 1272 → 1305 green.** Lifted the
   three thinnest recon modules with offline-only tests (no scan-behaviour change): `basic_info` 0% → 100%
