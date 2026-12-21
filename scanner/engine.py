@@ -63,6 +63,7 @@ from scanner.output.logger import get_log_path
 from scanner.output.report_html import generate_html
 from scanner.output.report_json import generate_json
 from scanner.output.scorer import calculate_score
+from scanner.request_guard import RequestGuard
 from scanner.severity import sort_by_severity
 
 console = Console()
@@ -365,6 +366,8 @@ class ScanEngine:
         # to parallelise up to MAX_CONCURRENCY lanes so the scan isn't capped at one request/delay.
         concurrency = 1 if rate_delay >= SAFE_MODE_RATE_DELAY else max(1, min(lane_target, MAX_CONCURRENCY))
         self._rate_limiter = RateLimiter(rate_delay, concurrency, jitter=jitter)
+        # Per-hop rules (scope on every redirect), wired into the HTTP clients' event hooks.
+        self._guard        = RequestGuard(scope)
         self._client       = self._build_client()
         self._anon_client: httpx.Client | None = None   # lazy, for access-control checks
         self.findings: list[Finding] = []
@@ -417,6 +420,7 @@ class ScanEngine:
         return httpx.Client(
             headers=headers,
             mounts=mounts,
+            event_hooks=self._guard.hooks(),
             follow_redirects=True,
             timeout=DEFAULT_TIMEOUT,
             verify=False,  # targets may have self-signed certs; caller controls this
@@ -437,7 +441,7 @@ class ScanEngine:
             raise httpx.ConnectError(f"circuit breaker open: {self.url} unresponsive")
         self._rate_limiter.acquire()
         try:
-            resp = self._client.request(method, url, **kwargs)
+            resp = self._guard.send(self._client, method, url, **kwargs)
         except (httpx.TimeoutException, httpx.ConnectError):
             with self._breaker_lock:
                 self._fail_streak += 1
@@ -507,10 +511,11 @@ class ScanEngine:
             )
             self._anon_client = httpx.Client(
                 headers={"User-Agent": USER_AGENT}, mounts=mounts,
+                event_hooks=self._guard.hooks(),
                 follow_redirects=True, timeout=DEFAULT_TIMEOUT, verify=False,
             )
         self._rate_limiter.acquire()
-        return self._anon_client.request(method, url, **kwargs)
+        return self._guard.send(self._anon_client, method, url, **kwargs)
 
     def _establish_session(self) -> None:
         """Log in so the shared client carries the session for the crawler and every module.
@@ -605,8 +610,15 @@ class ScanEngine:
         # launching dozens of modules (and seed the shared GET cache with the homepage). A returned
         # response — even 4xx/5xx — means the host is up; only a connection-level failure aborts.
         if self.profile in _WEB_CENTRIC_PROFILES and not self.modules:
+            from scanner.scope import OutOfScopeError  # local import avoids a cycle
             try:
                 self.get()
+            except OutOfScopeError as exc:
+                console.print(f"[bold red]✗ The target itself is out of scope[/bold red] [dim]({exc})"
+                              "[/dim] — check --scope / --deny. Aborting the scan.")
+                logger.error(f"pre-flight: {exc}")
+                self.findings = []
+                return []
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 from rich.panel import Panel  # noqa: PLC0415
                 console.print(Panel(
