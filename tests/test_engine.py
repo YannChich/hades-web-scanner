@@ -1504,3 +1504,54 @@ class TestCheckpoint:
         seen = {s["name"]: s["status"] for s in engine._run_stats}
         assert seen["cors_check"] == "error"
         assert seen["sqli_detect"] == "ok"
+
+
+class TestScopeInputFailsClosed:
+    """A scope or config that can't be read stops Hades instead of scanning without a boundary."""
+
+    @staticmethod
+    def _collect(*argv):
+        import main
+
+        return main._collect_scope(main.build_parser().parse_args(["-u", "http://target.com", *argv]))
+
+    def test_unreadable_scope_file(self, tmp_path):
+        with pytest.raises(ValueError, match="cannot read --scope-file"):
+            self._collect("--scope-file", str(tmp_path / "typo.txt"))
+
+    def test_scope_file_without_any_pattern(self, tmp_path):
+        f = tmp_path / "scope.txt"
+        f.write_text("# TODO\n\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="contains no pattern"):
+            self._collect("--scope-file", str(f))
+
+    def test_inline_comment(self, tmp_path):
+        f = tmp_path / "scope.txt"
+        f.write_text("api.target.com  # REST API\n!pay.target.com # third party\n", encoding="utf-8")
+        assert self._collect("--scope-file", str(f)) == (["api.target.com"], ["pay.target.com"])
+
+    def test_config_may_give_a_plain_string(self):
+        import argparse
+
+        import main
+
+        args = argparse.Namespace(scope="target.com", deny="admin.target.com", scope_file=None)
+        assert main._collect_scope(args) == (["target.com"], ["admin.target.com"])
+
+    @pytest.mark.parametrize(
+        ("extra", "message"),
+        [
+            (["--deny", "foo*.target.com"], "invalid scope pattern"),
+            (["--scope-file", "/nonexistent/scope.txt"], "cannot read --scope-file"),
+            (["--config", "/nonexistent/hades.toml"], "config file not found"),
+        ],
+    )
+    def test_main_exits_before_scanning(self, monkeypatch, capsys, extra, message):
+        import main
+
+        monkeypatch.setattr("sys.argv", ["hades", "-u", "http://target.com", "--profile", "quick", *extra])
+        monkeypatch.setattr(main, "run_scan", lambda **kw: pytest.fail("scan started"))
+        with pytest.raises(SystemExit) as exc:
+            main.main()
+        assert exc.value.code == 2
+        assert message in capsys.readouterr().err

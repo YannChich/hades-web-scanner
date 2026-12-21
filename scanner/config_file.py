@@ -53,27 +53,36 @@ def find_config(explicit: str | None = None) -> str | None:
     return str(local) if local.is_file() else None
 
 
-def load_config(path: str | None) -> dict[str, Any]:
-    """Read the ``[hades]`` defaults table from *path*. Empty dict on any problem (never raises)."""
-    if not path:
-        return {}
+def read_config(path: str) -> dict[str, Any]:
+    """Read the ``[hades]`` defaults table from *path*.
+
+    Raises ``ValueError`` when the file is missing or malformed.
+    """
     if _toml is None:  # pragma: no cover
-        logger.warning("config: no TOML parser available (need Python 3.11+ or `tomli`); ignoring config")
-        return {}
+        raise ValueError(f"cannot read config {path}: no TOML parser (need Python 3.11+ or `tomli`)")
     p = Path(path)
     if not p.is_file():
-        logger.warning(f"config: file not found: {path}")
-        return {}
+        raise ValueError(f"config file not found: {path}")
     try:
         data = _toml.loads(p.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001 — a bad config must never crash the scan
-        logger.warning(f"config: cannot parse {path}: {exc}")
-        return {}
+    except Exception as exc:  # noqa: BLE001 — decoding or TOML error, reported alike
+        raise ValueError(f"cannot parse config {path}: {exc}") from exc
     table = data.get(CONFIG_TABLE)
     if isinstance(table, dict):
         return table
     # Fall back to top-level keys (minus any nested tables) for a flat config.
     return {k: v for k, v in data.items() if not isinstance(v, dict)}
+
+
+def load_config(path: str | None) -> dict[str, Any]:
+    """Lenient :func:`read_config`: an empty dict (and a log line) on any problem."""
+    if not path:
+        return {}
+    try:
+        return read_config(path)
+    except ValueError as exc:
+        logger.warning(f"config: {exc}")
+        return {}
 
 
 def select_defaults(config: dict[str, Any], valid_dests: Iterable[str]) -> dict[str, Any]:

@@ -4,6 +4,7 @@ Handles CLI argument parsing, the interactive menu, and delegates to the scan en
 """
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -406,20 +407,29 @@ def _collect_scope(args: argparse.Namespace) -> tuple[list[str], list[str]]:
     """Merge --scope / --deny flags with an optional --scope-file into (allow, deny) lists.
 
     In a scope file, one pattern per line; a line starting with '!' is a deny, '#' is a comment,
-    blank lines are ignored. Missing/unreadable files are skipped with a warning (never fatal).
+    blank lines are ignored. Raises ``ValueError`` when the file can't be read or holds no pattern:
+    carrying on without the boundary the user asked for would scan out of scope.
     """
-    allow = list(getattr(args, "scope", None) or [])
-    deny = list(getattr(args, "deny", None) or [])
+    def _patterns(value: str | list[str] | None) -> list[str]:
+        return [value] if isinstance(value, str) else list(value or [])   # hades.toml may give a string
+
+    allow = _patterns(getattr(args, "scope", None))
+    deny = _patterns(getattr(args, "deny", None))
     path = getattr(args, "scope_file", None)
     if path:
         try:
-            for line in Path(path).read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                (deny if line.startswith("!") else allow).append(line.lstrip("!").strip())
-        except OSError as exc:
-            console.print(f"[warn]  ⚠ Could not read --scope-file {path}: {exc}[/warn]")
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"cannot read --scope-file {path}: {exc}") from exc
+        found = 0
+        for line in lines:
+            line = re.sub(r"(^|\s)#.*", "", line).strip()
+            if not line:
+                continue
+            (deny if line.startswith("!") else allow).append(line.lstrip("!").strip())
+            found += 1
+        if not found:
+            raise ValueError(f"--scope-file {path} contains no pattern")
     return allow, deny
 
 
@@ -639,13 +649,17 @@ def _parse_args_with_config(parser: "argparse.ArgumentParser"):
     Config values are fed to ``set_defaults`` and the args are re-parsed, so a flag the user actually
     typed still overrides the config. Returns (args, config_path_or_None).
     """
-    from scanner.config_file import find_config, load_config, select_defaults
+    from scanner.config_file import find_config, read_config, select_defaults
     args = parser.parse_args()
     cfg_path = find_config(getattr(args, "config", None))
     if not cfg_path:
         return args, None
+    try:
+        config = read_config(cfg_path)
+    except ValueError as exc:               # it may hold the scope: never scan as if it weren't there
+        parser.error(str(exc))
     valid_dests = {a.dest for a in parser._actions}
-    defaults = select_defaults(load_config(cfg_path), valid_dests)
+    defaults = select_defaults(config, valid_dests)
     if defaults:
         parser.set_defaults(**defaults)
         args = parser.parse_args()          # re-parse: explicit flags win over config defaults
@@ -680,6 +694,14 @@ def main() -> int:
         from scanner.intel.skills_library import open_skills_library
         open_skills_library(open_browser=not args.no_open)
         return 0
+
+    # Engagement scope — validated before anything is asked or sent.
+    from scanner.scope import ScopeRules
+    try:
+        scope_allow, scope_deny = _collect_scope(args)
+        ScopeRules.build(args.url or "", allow=scope_allow, deny=scope_deny)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     modules: list[str] | None = None
 
@@ -741,8 +763,6 @@ def main() -> int:
     scope = f"module=[ok]{profile}[/ok]" if modules else f"profile=[ok]{profile}[/ok]"
     console.print(f"\n[accent]>>  Starting scan[/accent]  target=[ok]{url}[/ok]  {scope}")
     console.print(f"[info]    Log: {log_path}[/info]\n")
-
-    scope_allow, scope_deny = _collect_scope(args)
 
     return run_scan(
         url=url,
