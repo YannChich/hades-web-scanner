@@ -8,7 +8,6 @@ reported only when the server completes the handshake with it.
 """
 from __future__ import annotations
 
-import ipaddress
 import socket
 import ssl
 import warnings
@@ -20,8 +19,8 @@ from cryptography import x509
 from cryptography.x509.oid import NameOID
 from loguru import logger
 
-from scanner.domains import is_ip
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.tls.cert_names import covers, subject_alt_names
 
 MODULE = "ssl_check"
 
@@ -210,16 +209,7 @@ def _check_self_signed(cert: x509.Certificate) -> Finding | None:
 
 
 def _check_hostname(cert: x509.Certificate, hostname: str) -> Finding | None:
-    host = hostname.lower().rstrip(".")
-    dns_names: list[str] = []
-    ip_names: list[str] = []
-    try:
-        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-        dns_names = san.get_values_for_type(x509.DNSName)
-        ip_names = [str(ip) for ip in san.get_values_for_type(x509.IPAddress)]
-    except x509.ExtensionNotFound:
-        pass
-
+    dns_names, ip_names = subject_alt_names(cert)
     if not dns_names and not ip_names:
         cn = _get_name_attr(cert.subject, NameOID.COMMON_NAME)
         return _finding(
@@ -231,15 +221,7 @@ def _check_hostname(cert: x509.Certificate, hostname: str) -> Finding | None:
             raw={"hostname": hostname, "cert_names": [cn] if cn else []},
         )
 
-    def _matches(name: str) -> bool:
-        name = name.lower().rstrip(".")
-        if name.startswith("*."):            # a wildcard covers exactly one label
-            return host.partition(".")[2] == name[2:]
-        return name == host
-
-    # An IP target must be listed as an IP entry; DNS names and wildcards never cover it.
-    matched = str(ipaddress.ip_address(host)) in ip_names if is_ip(host) else any(map(_matches, dns_names))
-    if not matched:
+    if not covers(dns_names, ip_names, hostname):
         names = dns_names + ip_names
         return _finding(
             "Hostname Mismatch",

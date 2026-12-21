@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.tls.cert_names import covers, subject_alt_names
 
 MODULE = "hephaestus_tls"
 
@@ -226,19 +227,12 @@ def _analyze_ciphers(sr, host: str, port: int) -> list[Finding]:
 
 def _hostname_matches(cert, host: str) -> bool | None:
     try:
-        import cryptography.x509 as x509
-        san = cert.extensions.get_extension_for_class(
-            x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
-    except Exception:  # noqa: BLE001 — no SAN or parse issue → unknown
+        dns_names, ip_names = subject_alt_names(cert)
+    except Exception:  # noqa: BLE001 — unparseable extension → unknown
         return None
-    host = host.lower().rstrip(".")
-    for name in (n.lower() for n in san):
-        if name == host:
-            return True
-        if name.startswith("*.") and host.count(".") >= name.count(".") and \
-                host.split(".", 1)[-1] == name[2:]:
-            return True
-    return False
+    if not dns_names and not ip_names:
+        return None
+    return covers(dns_names, ip_names, host)
 
 
 def _cert_expiry(cert) -> datetime | None:

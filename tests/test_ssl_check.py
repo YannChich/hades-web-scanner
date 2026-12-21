@@ -160,3 +160,12 @@ def test_unreachable_server():
         port = s.getsockname()[1]
     engine = ScanEngine(f"https://127.0.0.1:{port}", rate_delay=0)
     assert list(_problems(engine)) == ["SSL Connection Failed"]
+
+
+def test_tls_audit_uses_the_same_name_rules():
+    from scanner.tls.hephaestus_tls import _hostname_matches
+
+    ip_cert, _ = _issue()
+    assert _hostname_matches(ip_cert, "127.0.0.1") is True
+    assert _hostname_matches(ip_cert, "10.0.0.1") is False
+    assert _hostname_matches(_issue(sans=())[0], "127.0.0.1") is None
