@@ -1580,6 +1580,83 @@ class TestPortScan:
         findings = port_scan.run(ScanEngine(base_url, rate_delay=0))
         assert len(findings) == 1 and "resolution failed" in findings[0].title.lower()
 
+    def test_resolve_helper(self, monkeypatch):
+        from scanner.recon import port_scan
+
+        monkeypatch.setattr(port_scan.socket, "gethostbyname", lambda h: "203.0.113.9")
+        assert port_scan._resolve("example.com") == "203.0.113.9"
+
+        def boom(h):
+            raise OSError("no host")
+
+        monkeypatch.setattr(port_scan.socket, "gethostbyname", boom)
+        assert port_scan._resolve("nope.invalid") is None
+
+    @staticmethod
+    def _patch_socket(monkeypatch, *, connect_rc, banner=b""):
+        """Install a fake socket into port_scan whose connect/recv are scripted."""
+        from scanner.recon import port_scan
+
+        class _FakeSock:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def settimeout(self, _t):
+                pass
+
+            def connect_ex(self, _addr):
+                return connect_rc
+
+            def recv(self, _n):
+                if banner is None:
+                    raise OSError("reset")
+                return banner
+
+        monkeypatch.setattr(port_scan.socket, "socket", lambda *a, **k: _FakeSock())
+
+    def test_probe_port_open_with_banner(self, monkeypatch):
+        from scanner.recon import port_scan
+
+        self._patch_socket(monkeypatch, connect_rc=0, banner=b"SSH-2.0-OpenSSH_9.6\r\nextra")
+        is_open, banner = port_scan._probe_port("1.2.3.4", 22)
+        assert is_open and banner == "SSH-2.0-OpenSSH_9.6"
+
+    def test_probe_port_open_no_banner(self, monkeypatch):
+        from scanner.recon import port_scan
+
+        self._patch_socket(monkeypatch, connect_rc=0, banner=None)  # recv raises → no banner
+        is_open, banner = port_scan._probe_port("1.2.3.4", 80)
+        assert is_open and banner == ""
+
+    def test_probe_port_closed(self, monkeypatch):
+        from scanner.recon import port_scan
+
+        self._patch_socket(monkeypatch, connect_rc=111)  # ECONNREFUSED
+        assert port_scan._probe_port("1.2.3.4", 3306) == (False, "")
+
+    def test_probe_port_socket_error(self, monkeypatch):
+        from scanner.recon import port_scan
+
+        def boom(*a, **k):
+            raise OSError("socket creation failed")
+
+        monkeypatch.setattr(port_scan.socket, "socket", boom)
+        assert port_scan._probe_port("1.2.3.4", 443) == (False, "")
+
+    def test_is_accept_all_true_and_false(self, monkeypatch):
+        from scanner.recon import port_scan
+
+        # Every probe "open" → well above threshold → accept-all host.
+        monkeypatch.setattr(port_scan, "_probe_port", lambda ip, port, timeout=1.5: (True, ""))
+        assert port_scan._is_accept_all("1.2.3.4") is True
+
+        # Every probe closed → not accept-all.
+        monkeypatch.setattr(port_scan, "_probe_port", lambda ip, port, timeout=1.5: (False, ""))
+        assert port_scan._is_accept_all("1.2.3.4") is False
+
 
 class TestSubdomainScan:
     def _patch(self, monkeypatch, labels, resolve, crtsh=None, fetch=None, cname=None):
