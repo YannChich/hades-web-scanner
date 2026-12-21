@@ -1233,6 +1233,79 @@ class TestScopeRules:
         assert r.blocked == 1
 
 
+class TestScopeCanonicalMatching:
+    """Alternative spellings of a URL must get the same scope decision."""
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://admin.target.com:8443/",
+            "https://ADMIN.target.com./",
+            "https://user:pw@admin.target.com/",
+            "https://target.com:443/admin",
+            "https://target.com/%61dmin/users",
+            "https://target.com//admin",
+            "https://target.com/x/../admin",
+            "https://target.com/x/%2e%2e/admin",
+            "https://target.com/admin;v=1",
+            "https://target.com/ADMIN",
+            "https://target.com:notaport/",  # malformed → refused
+        ],
+    )
+    def test_deny_cannot_be_sidestepped(self, url):
+        from scanner.scope import ScopeRules
+
+        rules = ScopeRules.build("https://target.com", deny=["admin.target.com", "target.com/admin"])
+        assert not rules.in_scope(url)
+
+    def test_neighbouring_paths_stay_in_scope(self):
+        from scanner.scope import ScopeRules
+
+        rules = ScopeRules.build("https://target.com", deny=["target.com/admin"])
+        assert rules.in_scope("https://target.com/administrators")
+        assert rules.in_scope("https://target.com/x/admin")
+        assert rules.in_scope("https://target.com/admin/../public")
+
+    def test_allowed_prefix_cannot_be_escaped(self):
+        from scanner.scope import ScopeRules
+
+        rules = ScopeRules.build("https://target.com", allow=["api.other.com/v1"])
+        assert rules.in_scope("https://api.other.com:8443/v1/users")
+        assert not rules.in_scope("https://api.other.com/v1/../v2")
+
+    def test_port_specific_pattern(self):
+        from scanner.scope import ScopeRules
+
+        rules = ScopeRules.build("https://target.com", deny=["target.com:8443", "[2001:db8::1]:80"])
+        assert rules.in_scope("https://target.com/")
+        assert not rules.in_scope("https://target.com:8443/")
+        assert not rules.in_scope("http://[2001:db8::1]/")
+        assert "[2001:db8::1]:80" in rules.describe()
+
+    def test_target_is_allowed_with_or_without_its_default_port(self):
+        from scanner.scope import ScopeRules
+
+        rules = ScopeRules.build("https://target.com", allow=["other.com"])
+        assert rules.in_scope("https://target.com:443/x")
+
+    def test_cidr_range(self):
+        from scanner.scope import ScopeRules
+
+        rules = ScopeRules.build("http://10.0.0.5", allow=["10.0.0.0/24"], deny=["10.0.0.128/25"])
+        assert rules.in_scope("http://10.0.0.20:8080/x")
+        assert not rules.in_scope("http://10.0.0.200/")  # denied half
+        assert not rules.in_scope("http://10.0.1.1/")
+        assert not rules.in_scope("http://example.com/")
+        assert rules.describe() == "allow 10.0.0.0/24 · deny 10.0.0.128/25"
+
+    @pytest.mark.parametrize("pattern", ["foo*.target.com", "target.com:http", "https://", "a b.com", "[::1"])
+    def test_unusable_pattern_is_an_error_not_ignored(self, pattern):
+        from scanner.scope import ScopeRules
+
+        with pytest.raises(ValueError, match="invalid scope pattern"):
+            ScopeRules.build("https://target.com", deny=[pattern])
+
+
 class TestScopeEnforcement:
     """The engine blocks out-of-scope requests before they leave (scanner/scope.py in engine)."""
 
