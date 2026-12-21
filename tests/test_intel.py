@@ -329,11 +329,14 @@ class TestLLMRecon:
         leak = next(f for f in fs if f.raw["ai_category"] == "system_prompt_leak")
         assert leak.owasp.startswith("LLM07:2025") and "AML.T0057" in leak.mitre
 
-    def test_run_emits_exposure_score_and_panel(self):
+    def test_run_emits_exposure_score_and_panel(self, monkeypatch):
+        import socket
         from unittest.mock import MagicMock
 
         from scanner.ai import llm_recon
         from scanner.crawler import CrawlResult
+
+        monkeypatch.setattr(socket, "gethostbyname", MagicMock(side_effect=OSError("no such host")))
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req: httpx.Request) -> httpx.Response:

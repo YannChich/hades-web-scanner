@@ -2665,6 +2665,13 @@ class TestEmailExposure:
 
 
 class TestCmsDetect:
+    @pytest.fixture(autouse=True)
+    def _no_cve_lookup(self, monkeypatch):
+        """A detected version triggers a live NVD query; these tests are about detection only."""
+        from scanner.vulns import cve_mapping
+
+        monkeypatch.setattr(cve_mapping, "lookup", lambda *args: [])
+
     def _eng(self, home_html="", home_headers=None, paths=None):
         """home_html/home_headers answer engine.get(); paths maps extra path -> (status, text)."""
         home_headers = home_headers or {}

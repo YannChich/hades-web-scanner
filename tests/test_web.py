@@ -1826,9 +1826,12 @@ class TestHephaestusTls:
         assert f.raw["affected_component"] == "TLS/SSL endpoint (t.test:443)"
         assert "T1557" in f.mitre
 
-    def test_run_graceful_when_host_unresolvable(self):
+    def test_run_graceful_when_host_unresolvable(self, monkeypatch):
+        import socket
+
         from scanner.tls import hephaestus_tls
 
+        monkeypatch.setattr(socket, "getaddrinfo", MagicMock(side_effect=socket.gaierror("no such host")))
         eng = _NS(url="https://nonexistent.invalid.host.local")
         fs = hephaestus_tls.run(eng)
         assert len(fs) == 1 and fs[0].severity == Severity.INFO and "Skipped" in fs[0].title
@@ -4559,10 +4562,11 @@ class TestXmlRpcDetect:
         assert not any(f.raw.get("method") for f in findings)   # no high-risk method flagged
 
     def test_safe_mode_skips_enumeration(self, base_url):
+        from config import SAFE_MODE_RATE_DELAY
         from scanner.web import xmlrpc_detect
 
         spy = {"called": False}
-        eng = self._eng(base_url, self._transport(post_spy=spy), rate_delay=5)
+        eng = self._eng(base_url, self._transport(post_spy=spy), rate_delay=SAFE_MODE_RATE_DELAY)
         findings = xmlrpc_detect.run(eng)
         assert spy["called"] is False                           # no POST enumeration in safe mode
         assert any("Endpoint Exposed" in f.title for f in findings)
@@ -4880,7 +4884,9 @@ class TestHttp2Check:
             raise ImportError("No module named 'h2'")
 
         monkeypatch.setattr(http2_check, "_http2_client", _raise)
-        findings = http2_check.run(self._eng(base_url))
+        eng = self._eng(base_url)
+        eng._client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200)))
+        findings = http2_check.run(eng)
         assert "h2 Not Installed" in findings[0].title
         assert findings[0].raw["skipped"] == "not_installed"
 

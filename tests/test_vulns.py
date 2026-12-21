@@ -724,6 +724,8 @@ class TestCVE:
         seed.close()
         monkeypatch.setattr(fd, "update_vulndb_if_stale", lambda *a, **k: True)
         monkeypatch.setattr(fd, "query_nvd", lambda *a, **k: {})  # rely on the seeded data
+        monkeypatch.setattr(detector, "_NVD_DELAY", 0)
+        monkeypatch.setattr("scanner.recon.port_scan.run", lambda engine: [])
 
         class _ServerTransport(httpx.BaseTransport):  # fresh response per request
             def handle_request(self, request: httpx.Request) -> httpx.Response:

@@ -87,3 +87,53 @@ def fake_skills_repo(tmp_path, monkeypatch):
     yield repo
     for fn in (skills_kb.find_skills_repo, skills_kb._load_index, skills_kb._skill_detail, skills_kb._skill_meta):
         fn.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch):
+    """Tests never touch the network: refuse any connection or DNS lookup beyond the loopback.
+
+    The refusal fails the test even when the code under test swallows the ``OSError``, so a missing
+    mock shows up instead of silently depending on (and contacting) a real host.
+    """
+    import ipaddress
+    import socket
+
+    # A proxy inherited from the developer's shell would hide the real destination (and sit on
+    # loopback, unnoticed).
+    for var in ("http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+        monkeypatch.delenv(var.upper(), raising=False)
+
+    attempts: list[str] = []
+
+    def _is_local(host) -> bool:
+        if host in (None, "", "localhost", b"localhost"):
+            return True
+        try:
+            return ipaddress.ip_address(host.decode() if isinstance(host, bytes) else host).is_loopback
+        except ValueError:
+            return False
+
+    def _guard(name, host_of):
+        real = getattr(socket, name) if name in ("getaddrinfo", "gethostbyname") else getattr(socket.socket, name)
+
+        def wrapper(*args, **kwargs):
+            host = host_of(args)
+            if not _is_local(host):
+                attempts.append(f"{name}({host!r})")
+                raise OSError(f"network access is disabled in tests: {name}({host!r})")
+            return real(*args, **kwargs)
+
+        return wrapper
+
+    for name in ("getaddrinfo", "gethostbyname"):
+        monkeypatch.setattr(socket, name, _guard(name, lambda a: a[0]))
+    for name in ("connect", "connect_ex", "sendto"):
+        # AF_UNIX addresses are plain strings/bytes; AF_INET(6) ones are (host, port, …) tuples.
+        monkeypatch.setattr(
+            socket.socket, name,
+            _guard(name, lambda a: a[-1][0] if isinstance(a[-1], tuple) else None))
+    yield
+    if attempts:
+        pytest.fail("test tried to reach the network: " + ", ".join(sorted(set(attempts))))
