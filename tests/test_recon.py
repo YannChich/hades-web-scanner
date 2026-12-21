@@ -611,6 +611,37 @@ class TestDnsCheck:
         monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: [record])
         assert dns_check._check_spf("example.com").severity == severity
 
+    @staticmethod
+    def _spf_zone(monkeypatch, zone):
+        from scanner.recon import dns_check
+
+        monkeypatch.setattr(dns_check, "_resolve_txt", lambda name: [zone[name]] if name in zone else [])
+        return dns_check
+
+    @pytest.mark.parametrize(("nested", "severity"), [(8, Severity.INFO), (9, Severity.MEDIUM)])
+    def test_spf_lookup_limit_counts_includes(self, monkeypatch, nested, severity):
+        """mx + include = 2, plus the included record's own terms: 10 is allowed, 11 is not."""
+        zone = {
+            "example.com": "v=spf1 mx include:mail.net ip4:192.0.2.1 -all",
+            "mail.net": "v=spf1 " + " ".join(f"a:h{i}.mail.net" for i in range(nested)) + " -all",
+        }
+        assert self._spf_zone(monkeypatch, zone)._check_spf("example.com").severity == severity
+
+    @pytest.mark.parametrize(
+        ("record", "expected"),
+        [
+            ("v=spf1 ip4:192.0.2.0/24 ip6:2001:db8::/32 -all", 0),
+            ("v=spf1 a/24 ?mx:x.net exists:%{i}.x.net -all", 3),
+            ("v=spf1 include:loop.net -all", 2),  # loop.net includes itself: followed once
+            ("v=spf1 redirect=five.net", 6),
+            ("v=spf1 redirect=five.net -all", 0),  # "all" makes redirect moot
+            ("v=spf1 include:unknown.net -all", 1),
+        ],
+    )
+    def test_spf_lookup_count(self, monkeypatch, record, expected):
+        zone = {"loop.net": "v=spf1 include:loop.net -all", "five.net": "v=spf1 a mx ptr a:x.net mx:x.net -all"}
+        assert self._spf_zone(monkeypatch, zone)._spf_lookups(record, "example.com") == expected
+
     def test_duplicate_policies_are_invalid(self, monkeypatch):
         from scanner.recon import dns_check
 

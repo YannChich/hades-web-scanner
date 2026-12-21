@@ -12,6 +12,7 @@ High-severity information disclosure (CWE-200).
 """
 from __future__ import annotations
 
+import re
 from urllib.parse import urlparse
 
 import dns.exception
@@ -104,6 +105,37 @@ def _check_mx(domain: str) -> Finding:
     return _finding("MX Records", f"Mail servers: {', '.join(records)}", Severity.INFO, raw={"mx": records})
 
 
+_SPF_MAX_LOOKUPS = 10
+
+
+def _spf_lookups(record: str, domain: str, path: tuple[str, ...] = ()) -> int:
+    """Count the DNS-querying terms a receiver evaluates for *record*, following include/redirect.
+
+    Stops as soon as the limit is exceeded. An included record that can't be read counts for its own
+    lookup only, so the result is a lower bound and never overstates the problem.
+    """
+    path = (*path, domain.lower())
+    terms = [t.lstrip("+-~?") for t in record.lower().split()[1:]]
+    has_all = "all" in terms
+    count = 0
+    for term in terms:
+        name = re.split(r"[:=/]", term, maxsplit=1)[0]
+        if name not in ("include", "redirect", "a", "mx", "ptr", "exists"):
+            continue
+        if name == "redirect" and has_all:           # ignored when "all" is present (RFC 7208 §6.1)
+            continue
+        count += 1
+        target = re.split(r"[:=]", term, maxsplit=1)[-1].rstrip(".")
+        # Macros (%{i}…) depend on the message, and a loop is an error of its own: don't follow them.
+        if name in ("include", "redirect") and "%" not in target and target not in path:
+            nested = [t for t in _resolve_txt(target) or [] if t.lower().split(" ")[0] == "v=spf1"]
+            if len(nested) == 1:
+                count += _spf_lookups(nested[0], target, path)
+        if count > _SPF_MAX_LOOKUPS:
+            break
+    return count
+
+
 def _check_spf(domain: str) -> Finding:
     txts = _resolve_txt(domain)
     if txts is None:
@@ -144,6 +176,17 @@ def _check_spf(domain: str) -> Finding:
                 Severity.LOW,
                 recommendation="End the record with '-all' (hard fail) or '~all' (soft fail).",
                 raw={"spf": record, "all_qualifier": "?all"},
+            )
+        lookups = _spf_lookups(record, domain)
+        if lookups > _SPF_MAX_LOOKUPS:
+            return _finding(
+                "SPF Record — Too Many DNS Lookups",
+                f"Evaluating the SPF record takes more than {_SPF_MAX_LOOKUPS} DNS lookups, includes "
+                f"counted: {record}. Receivers stop there with a permanent error (RFC 7208 §4.6.4), so "
+                "the policy may not be applied and legitimate mail can fail SPF.",
+                Severity.MEDIUM,
+                recommendation="Remove unused 'include' terms, or replace some with 'ip4:'/'ip6:' ranges.",
+                raw={"spf": record, "lookups": f">{_SPF_MAX_LOOKUPS}"},
             )
         return _finding(
             "SPF Record",

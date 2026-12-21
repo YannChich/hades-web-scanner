@@ -21,6 +21,7 @@ JSON report backward-compatible.
 - **`dns_check`** examines the registrable domain, and no longer reports a failed lookup as a missing record.
 
 ### Added
+- **`dns_check` — SPF lookup limit**: flags a record needing more than 10 DNS lookups, includes counted.
 - **`http2_check` — H2.TE front-end posture** (`--exploit`): checks whether an HTTP/2 front-end refuses a
   `transfer-encoding` header, using a self-consistent request that cannot desynchronise a connection. The
   `h2` dependency is now part of the `[full]` extra (and `[http2]` alone).
