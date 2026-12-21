@@ -47,6 +47,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
+from scanner.domains import same_site
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "websocket_detect"
@@ -345,10 +346,16 @@ def run(engine: ScanEngine) -> list[Finding]:
         logger.info(f"websocket_detect: {len(endpoints)} endpoint(s); CSWSH probe skipped (safe mode)")
         return findings
 
+    # Only the target's own endpoints are probed. A chat or analytics widget's socket belongs to its
+    # vendor: it is outside the authorisation, and public by design, so it would be a false positive.
+    target_host = urlparse(engine.url).hostname or ""
     origin = _foreign_origin()
     accepted: list[str] = []
     validated: list[str] = []
     for ws_url, _page in endpoint_list:
+        if not same_site(urlparse(ws_url).hostname or "", target_host):
+            logger.debug(f"websocket_detect: {ws_url} is third-party — listed, not probed")
+            continue
         result = _handshake(engine, ws_url, origin)
         if result is None:
             continue

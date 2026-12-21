@@ -4337,6 +4337,19 @@ class TestWebSocketDetect:
         # A 7-bit length > 125 is never a real control frame — refuse rather than over-read.
         assert w._parse_pong(bytes([0x80 | w._WS_PONG_OPCODE, 126]) + b"x" * 130, b"x") is False
 
+    def test_third_party_socket_is_listed_but_never_probed(self, base_url, monkeypatch):
+        """A chat widget's WebSocket belongs to its vendor — out of the authorisation."""
+        from scanner.web import websocket_detect as w
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._crawl_result = _NS(
+            pages={base_url: '<script>new WebSocket("wss://ws.vendor.net/chat")</script>'}
+        )
+        monkeypatch.setattr(w, "_handshake", lambda *a: pytest.fail("probed a third party"))
+        findings = w.run(eng)
+        assert len(findings) == 1
+        assert findings[0].raw["examples"] == ["wss://ws.vendor.net/chat"]
+
     def test_ws_target_resolves_scheme_port_path_query(self):
         from scanner.web import websocket_detect as w
 
