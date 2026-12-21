@@ -22,6 +22,8 @@ tomli>=2.5.0 ; python_version < "3.11"   # hades.toml config parsing (stdlib tom
 playwright>=1.44.0
 # Offensive TLS/SSL audit (tls_scan / menu option 9). Heavy; brings its own crypto stack.
 sslyze>=6.0
+# HTTP/2 negotiation + front-end posture (scanner/web/http2_check.py).
+h2>=4.1.0
 
 # ── Dev only ───────────────────────────────────────────────────────────────
 # Test runner — run:  pytest tests/
