@@ -492,6 +492,11 @@ class ScanEngine:
         skip destructive/active probing. Single source of truth — see SAFE_MODE_RATE_DELAY."""
         return self._rate_limiter._delay >= SAFE_MODE_RATE_DELAY
 
+    def port_in_scope(self, port: int) -> bool:
+        """True when the engagement scope lets modules open a raw connection to *port* on the target.
+        Modules that use sockets instead of :meth:`request` must ask before connecting."""
+        return self._scope is None or self._scope.port_in_scope(httpx.URL(self.url).host, port)
+
     def request_anonymous(self, method: str, url: str, **kwargs) -> httpx.Response:
         """Rate-limited request with NO session cookie or auth header — used by access-control
         checks to tell whether an object is reachable without being logged in."""

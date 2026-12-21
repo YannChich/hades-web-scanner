@@ -27,7 +27,7 @@ from loguru import logger
 from config import PROJECT_ROOT
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
-from scanner.recon.port_scan import _is_accept_all, _probe_port, _resolve  # reuse connect/banner/accept-all
+from scanner.recon.port_scan import ANY_PORT, _is_accept_all, _probe_port, _resolve  # reuse connect/banner/accept-all
 from scanner.severity import CONSOLE_STYLE as _SEV_COLOR
 from scanner.severity import severity_rank
 from scanner.vulns._common import Injector, get, is_safe_mode, iter_injectors
@@ -329,10 +329,12 @@ def _fingerprint_version(banner: str) -> str:
     return m.group(1) if m else ""
 
 
-def _scan_ports(ip: str, safe: bool, workers: int) -> list[_OpenPort]:
-    ports = list(_SAFE_PORTS if safe else _DB_PORTS.keys())
+def _scan_ports(engine: ScanEngine, ip: str, safe: bool) -> list[_OpenPort]:
+    ports = [p for p in (_SAFE_PORTS if safe else _DB_PORTS) if engine.port_in_scope(p)]
+    if not ports:
+        return []
     found: list[_OpenPort] = []
-    with ThreadPoolExecutor(max_workers=max(workers, len(ports))) as pool:
+    with ThreadPoolExecutor(max_workers=max(engine.threads, len(ports))) as pool:
         futures = {pool.submit(_probe_port, ip, p): p for p in ports}
         for fut in as_completed(futures):
             port = futures[fut]
@@ -1651,7 +1653,7 @@ def run(engine: ScanEngine) -> list[Finding]:
         try:
             # If the host answers random unused ports (WAF/CDN/honeypot), every DB port
             # would look open — skip the scan instead of reporting false positives.
-            if _is_accept_all(ip):
+            if engine.port_in_scope(ANY_PORT) and _is_accept_all(ip):
                 logger.info(f"db_security: {ip} answers all ports — DB port scan skipped (accept-all)")
                 findings.append(_f(f"DB Port Scan Unreliable — Host Answers All Ports ({ip})",
                                    f"{hostname} ({ip}) accepts connections on random unused ports — a "
@@ -1661,7 +1663,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                                    "Scan the real origin IP from an allowed network for accurate DB exposure results.",
                                    "info", host=ip))
             else:
-                open_ports = _scan_ports(ip, safe, engine.threads)
+                open_ports = _scan_ports(engine, ip, safe)
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"db_security: port scan failed: {exc}")
 

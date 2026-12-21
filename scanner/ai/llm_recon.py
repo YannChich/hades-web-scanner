@@ -408,7 +408,7 @@ def _check_local_llm_servers(engine: ScanEngine, active: bool, loot) -> list[Fin
     hit_ports: set[int] = set()
     for name, probes in _LOCAL_LLM.items():
         for port, path, sig in probes:
-            if port in hit_ports or not _probe_port(ip, port):
+            if port in hit_ports or not engine.port_in_scope(port) or not _probe_port(ip, port):
                 continue
             for scheme in ("http", "https"):
                 url = f"{scheme}://{host}:{port}{path}"

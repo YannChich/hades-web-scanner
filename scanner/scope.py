@@ -168,6 +168,14 @@ class ScopeRules:
             return any(p.matches(addr) for p in self.allow)
         return True
 
+    def port_in_scope(self, host: str, port: int) -> bool:
+        """True when a raw TCP connection to *host*:*port* is allowed.
+
+        A pattern limited to a path authorises that part of a web site, not the host's other services.
+        """
+        host = f"[{host}]" if ":" in host else host
+        return self.in_scope(f"tcp://{host}:{port}/")
+
     def check(self, url: str) -> None:
         """Raise :class:`OutOfScopeError` (and count it) when *url* is out of scope."""
         if not self.in_scope(url):

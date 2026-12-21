@@ -101,6 +101,10 @@ def _probe_port(ip: str, port: int, timeout: float = _TIMEOUT) -> tuple[bool, st
         return False, ""
 
 
+# An arbitrary unused port, to ask whether the scope covers "any port" of the host.
+ANY_PORT = 65499
+
+
 def _is_accept_all(ip: str, timeout: float = _TIMEOUT) -> bool:
     """True if the host answers random high ports that should be closed (firewall/IPS/honeypot)."""
     ports = random.sample(range(40000, 65500), _ACCEPT_ALL_PROBES)
@@ -117,8 +121,15 @@ def run(engine: ScanEngine) -> list[Finding]:
                         f"Could not resolve {hostname} to an IP address.",
                         Severity.INFO, "", {"hostname": hostname, "confidence": "high"})]
 
-    # Accept-all detection: collapse the whole scan if the host answers everything.
-    if _is_accept_all(ip):
+    ports = [entry for entry in _PORTS if engine.port_in_scope(entry[0])]
+    if not ports:
+        return [Finding(MODULE, "Port Scan Skipped — Out of Scope",
+                        f"The engagement scope does not cover any of the {len(_PORTS)} probed ports of "
+                        f"{hostname}.", Severity.INFO, "", {"hostname": hostname, "confidence": "high"})]
+
+    # Accept-all detection: collapse the whole scan if the host answers everything. It needs random
+    # ports, so it only runs when the scope covers the host as a whole.
+    if engine.port_in_scope(ANY_PORT) and _is_accept_all(ip):
         logger.info(f"port_scan: {ip} answers random closed ports — accept-all host, results unreliable")
         return [Finding(
             module=MODULE,
@@ -133,9 +144,9 @@ def run(engine: ScanEngine) -> list[Finding]:
         )]
 
     open_ports: list[tuple[int, str, Severity, str]] = []
-    with ThreadPoolExecutor(max_workers=min(len(_PORTS), _MAX_WORKERS)) as pool:
+    with ThreadPoolExecutor(max_workers=min(len(ports), _MAX_WORKERS)) as pool:
         futures = {pool.submit(_probe_port, ip, port): (port, svc, sev)
-                   for port, svc, sev in _PORTS}
+                   for port, svc, sev in ports}
         for future in as_completed(futures):
             port, svc, sev = futures[future]
             is_open, banner = future.result()
@@ -144,7 +155,7 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     if not open_ports:
         return [Finding(MODULE, f"Port Scan: No Common Ports Open ({ip})",
-                        f"None of the {len(_PORTS)} probed ports were open on {ip}.",
+                        f"None of the {len(ports)} probed ports were open on {ip}.",
                         Severity.INFO, "", {"ip": ip, "confidence": "high"})]
 
     findings: list[Finding] = []

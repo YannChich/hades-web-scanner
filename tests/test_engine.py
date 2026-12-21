@@ -1555,3 +1555,48 @@ class TestScopeInputFailsClosed:
             main.main()
         assert exc.value.code == 2
         assert message in capsys.readouterr().err
+
+
+class TestScopeOnRawPorts:
+    """Socket-based modules bypass engine.request, so they must consult the scope themselves."""
+
+    @staticmethod
+    def _probed(monkeypatch, **scope):
+        from scanner.recon import port_scan
+        from scanner.scope import ScopeRules
+
+        probed = []
+        monkeypatch.setattr(port_scan, "_resolve", lambda host: "192.0.2.1")
+        monkeypatch.setattr(port_scan, "_probe_port", lambda ip, port, *a: probed.append(port) or (False, ""))
+        eng = ScanEngine("https://target.com", rate_delay=0, scope=ScopeRules.build("https://target.com", **scope))
+        findings = port_scan.run(eng)
+        return {p for p in probed if p < 40000}, len(probed), findings
+
+    def test_denied_port_is_never_contacted(self, monkeypatch):
+        from scanner.recon.port_scan import _PORTS
+
+        ports, _, _ = self._probed(monkeypatch, deny=["target.com:3306"])
+        assert ports == {p for p, _, _ in _PORTS} - {3306}
+
+    def test_scope_limited_to_ports_or_paths(self, monkeypatch):
+        """Only the target's own port stays allowed: no random accept-all ports either."""
+        ports, total, _ = self._probed(monkeypatch, allow=["target.com/app", "target.com:22"])
+        assert ports == {22, 443} and total == 2
+
+    def test_nothing_in_scope(self, monkeypatch):
+        _, total, findings = self._probed(monkeypatch, deny=["target.com"])
+        assert total == 0 and "Out of Scope" in findings[0].title
+
+    def test_database_ports_follow_the_same_rule(self, monkeypatch):
+        from scanner.db import db_security
+        from scanner.scope import ScopeRules
+
+        probed = []
+        monkeypatch.setattr(db_security, "_probe_port", lambda ip, port: probed.append(port) or (False, ""))
+        rules = ScopeRules.build("https://target.com", deny=["target.com:6379"])
+        eng = ScanEngine("https://target.com", rate_delay=0, scope=rules)
+        db_security._scan_ports(eng, "192.0.2.1", False)
+        assert probed and 6379 not in probed
+
+    def test_no_scope_allows_every_port(self):
+        assert ScanEngine("https://target.com", rate_delay=0).port_in_scope(6379)
