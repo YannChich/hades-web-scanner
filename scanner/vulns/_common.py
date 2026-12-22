@@ -24,6 +24,18 @@ from scanner.engine import ScanEngine
 InjectFn = Callable[[str], "httpx.Response | None"]
 ProofFn = Callable[[str], str]
 
+# Errors a single crafted probe can raise that must *never* end a whole module. httpx.HTTPError
+# covers transport/status failures, but building or sending a request can also raise a few siblings
+# that are NOT under HTTPError: a malformed URL (a crawl yields an odd href, or a payload with
+# control characters reshapes the path) raises httpx.InvalidURL, and a smuggled Set-Cookie can
+# raise httpx.CookieConflict. One bad input point must only skip that input, so the active modules
+# catch this tuple rather than httpx.HTTPError alone.
+REQUEST_ERRORS: tuple[type[Exception], ...] = (
+    httpx.HTTPError,
+    httpx.InvalidURL,
+    httpx.CookieConflict,
+)
+
 
 @dataclass
 class Injector:
@@ -57,7 +69,7 @@ def inject_param(url: str, param: str, payload: str) -> str:
 def get(engine: ScanEngine, url: str, **kwargs) -> httpx.Response | None:
     try:
         return engine.request("GET", url, **kwargs)
-    except httpx.HTTPError as exc:
+    except REQUEST_ERRORS as exc:
         logger.debug(f"inject: GET {url} → {exc}")
         return None
 
@@ -67,7 +79,7 @@ def timed_get(engine: ScanEngine, url: str, **kwargs) -> float | None:
     start = time.monotonic()
     try:
         engine.request("GET", url, **kwargs)
-    except httpx.HTTPError:
+    except REQUEST_ERRORS:
         return None
     return time.monotonic() - start
 
@@ -108,7 +120,7 @@ def _form_inject(engine: ScanEngine, form, field: str) -> InjectFn:
             if form.method == "post":
                 return engine.request("POST", form.action, data=data)
             return engine.request("GET", form.action, params=data)
-        except httpx.HTTPError as exc:
+        except REQUEST_ERRORS as exc:
             logger.debug(f"inject: form {form.action} → {exc}")
             return None
     return inject
