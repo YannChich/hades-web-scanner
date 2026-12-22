@@ -1440,6 +1440,39 @@ class TestBlacklistCheck:
         findings = blacklist_check.run(ScanEngine(base_url, rate_delay=0))
         assert len(findings) == 1 and "clean" in findings[0].title.lower()
 
+    def test_resolution_failure_skips_gracefully(self, base_url, monkeypatch):
+        """When the hostname does not resolve, the module emits a single INFO skip, not an error."""
+        import socket
+
+        from scanner.web import blacklist_check
+
+        def _boom(host):
+            raise OSError("NXDOMAIN")
+
+        monkeypatch.setattr(socket, "gethostbyname", _boom)
+        assert blacklist_check._resolve("nope.invalid") is None
+        findings = blacklist_check.run(ScanEngine(base_url, rate_delay=0))
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "DNS Resolution Failed" in findings[0].title
+
+    def test_domain_blocklists_queried_for_registrable_domain(self, monkeypatch):
+        """A host with a registrable domain is also checked against the domain-based DNSBLs."""
+        from scanner.web import blacklist_check
+
+        queried: list[str] = []
+
+        monkeypatch.setattr(blacklist_check, "_resolve", lambda h: "203.0.113.7")
+
+        def _record(q):
+            queried.append(q)
+            return False
+
+        monkeypatch.setattr(blacklist_check, "_is_listed", _record)
+        blacklist_check.run(ScanEngine("https://shop.example.com", rate_delay=0))
+        # Reversed-IP IP-DNSBL queries AND a domain-based query for the registrable domain.
+        assert any(q.startswith("7.113.0.203.") for q in queried)
+        assert any(q == "example.com.dbl.spamhaus.org" for q in queried)
+
     def test_dnsbl_error_codes_are_not_listings(self, monkeypatch):
         import socket
 
