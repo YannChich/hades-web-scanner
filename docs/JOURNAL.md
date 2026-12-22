@@ -4,6 +4,36 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-22 (session du matin)
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Le navigateur de Hades ne sort plus du périmètre.** Hades ouvre certaines pages dans un vrai navigateur. Un
+  site pouvait encore lui faire contacter une adresse non autorisée, avec une fenêtre popup ou des connexions en
+  arrière-plan. Je l'ai reproduit en local, puis bloqué avec un petit filtre placé entre le navigateur et le réseau.
+- **Un module bloqué ne bloque plus le scan.** Avec peu de threads, les modules suivants attendaient celui qui
+  était figé. Sa place est maintenant donnée au suivant, et Hades se ferme sans l'attendre.
+- **Un contrôle automatique de plus sur le code.** L'outil mypy signalait 109 incohérences ; il n'en reste aucune,
+  et GitHub signale désormais toute nouvelle erreur comme un échec.
+- **Un essai complet sur deux faux sites, en local.** L'un a des failles, l'autre non. Hades a trouvé plusieurs
+  failles, mais l'essai a aussi montré des défauts **pas encore corrigés** : deux modules (`crlf_detect` et
+  `lfi_detect`) s'arrêtent sur une erreur, une injection SQL n'est pas vue, et WordPress est annoncé à tort.
+
+**Les mots nouveaux**
+
+- **WebSocket** : une connexion qui reste ouverte entre le navigateur et un serveur, pour un chat par exemple.
+- **Worker** : un script qui tourne en arrière-plan dans le navigateur, sans fenêtre visible.
+- **Thread** : une file de travail ; plusieurs threads permettent de lancer plusieurs modules en même temps.
+- **mypy** : un outil qui relit le code pour repérer les incohérences sans l'exécuter.
+
+**Pourquoi ça compte**
+
+Un pentester doit pouvoir garantir qu'il est resté dans la zone autorisée, et compter sur un scan qui se termine.
+
+**La suite**
+
+Corriger les défauts trouvés pendant l'essai local, en commençant par les deux modules qui s'arrêtent.
+
 ## 2026-12-22
 
 Aujourd'hui, peu de nouveautés visibles : en relisant le cœur de Hades, j'ai trouvé des bugs sérieux, et je
