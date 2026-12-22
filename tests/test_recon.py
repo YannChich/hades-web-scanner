@@ -2879,6 +2879,39 @@ class TestWafDetect:
         eng, waf = self._eng(200, headers={"via": "1.1 abc.cloudfront.net (CloudFront)"})
         assert any("CloudFront" in f.title for f in waf.run(eng))
 
+    def test_blanket_403_homepage_is_not_a_waf(self):
+        """A site whose clean homepage already 403s must not be read as a WAF reacting to the probe."""
+        eng, waf = self._eng(403, probe_status=403)  # homepage itself blocks → ambiguous, not a WAF
+        titles = [f.title for f in waf.run(eng)]
+        assert not any("Generic WAF" in t for t in titles)
+        assert any("No WAF" in t for t in titles)
+
+    def test_probe_request_error_degrades_to_no_waf(self):
+        """A transport error on the active probe is swallowed and reported as no WAF, not a crash."""
+        import scanner.recon.waf_detect as waf
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                if request.url.query:  # the malicious probe
+                    raise httpx.ConnectError("probe refused")
+                return httpx.Response(200, text="<html></html>")
+
+        eng = ScanEngine("https://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        assert any("No WAF" in f.title for f in waf.run(eng))
+
+    def test_baseline_request_error_returns_empty(self):
+        """If even the clean homepage can't be fetched, the module yields nothing rather than raising."""
+        import scanner.recon.waf_detect as waf
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                raise httpx.ConnectError("origin down")
+
+        eng = ScanEngine("https://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        assert waf.run(eng) == []
+
 
 class TestEmailExposure:
     def _eng(self, url, emails=None, pages=None):
