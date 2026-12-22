@@ -30,7 +30,7 @@ pytest -q                              # full suite must pass
 pytest -q --cov --cov-fail-under=78    # coverage gate (as CI runs it)
 ruff check .                           # lint (blocking in CI)
 ruff format .                          # format (optional locally)
-mypy scanner main.py config.py         # type-check (non-blocking for now)
+mypy scanner main.py config.py         # type-check (blocking in CI)
 bandit -c pyproject.toml -r scanner main.py config.py   # SAST
 ```
 

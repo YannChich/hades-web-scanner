@@ -113,8 +113,8 @@ ignore = [
 quote-style = "preserve"
 
 # ── mypy (type-check) ────────────────────────────────────────────────────────
-# Introduced lenient (non-blocking in CI): Hades carries return-type annotations on
-# ~92% of functions but has no third-party stubs. Tighten over time.
+# Blocking in CI, with a lenient configuration (most third-party packages ship no stubs).
+# Tighten over time.
 [tool.mypy]
 python_version = "3.10"
 ignore_missing_imports = true
