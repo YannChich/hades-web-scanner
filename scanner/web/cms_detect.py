@@ -64,6 +64,23 @@ def _probe_path(engine: ScanEngine, path: str) -> httpx.Response | None:
         return None
 
 
+def _probe_confirms(engine: ScanEngine, path: str, pattern: str) -> bool:
+    """True only when *path* both exists (<400) AND its body matches *pattern* (case-insensitive).
+
+    A bare ``<400`` is meaningless on a catch-all / soft-404 server that answers 200 to every path
+    (the 2026-12 lab reproduced a WordPress false positive this way: ``/wp-login.php`` "existed"
+    because every path did). Requiring a CMS-specific marker in the body makes the probe prove the
+    software is really there, not just that the path returned a page.
+    """
+    resp = _probe_path(engine, path)
+    if resp is None:
+        return False
+    try:
+        return re.search(pattern, resp.text, re.I) is not None
+    except Exception:  # noqa: BLE001 — a pathological body must never crash the probe
+        return False
+
+
 def _meta_generator(soup: BeautifulSoup) -> str:
     tag = soup.find("meta", attrs={"name": re.compile(r"^generator$", re.I)})
     return attr(tag, "content") if tag else ""
@@ -88,13 +105,15 @@ def _detect_wordpress(engine: ScanEngine, soup: BeautifulSoup, html: str, header
     if headers.get("x-wp-total") or headers.get("x-wp-totalpages"):
         result.signals.append("header:x-wp-total")
 
-    if _probe_path(engine, "/wp-login.php"):
+    # Confirm the login page is really WordPress's, not just any 200 a catch-all server returns.
+    if _probe_confirms(engine, "/wp-login.php", r"wp-submit|user_login|loginform|wp-login\.php"):
         result.signals.append("path:wp-login.php")
 
-    # Version from readme if not yet found
+    # Version from readme if not yet found — but only trust a readme that actually names WordPress,
+    # so a catch-all page that happens to contain "Version 1.2" is not mistaken for one.
     if not version:
         readme = _probe_path(engine, "/readme.html")
-        if readme:
+        if readme and re.search(r"WordPress", readme.text, re.I):
             m = re.search(r"Version\s+([0-9.]+)", readme.text, re.I)
             if m:
                 version = m.group(1)
@@ -122,7 +141,9 @@ def _detect_joomla(engine: ScanEngine, soup: BeautifulSoup, html: str, headers: 
     if re.search(r"/media/jui/|/components/com_", html):
         result.signals.append("html:joomla-paths")
 
-    if _probe_path(engine, "/administrator/"):
+    # The admin path exists on many stacks; require a Joomla login marker so a catch-all 200 or an
+    # unrelated /administrator/ page is not counted as Joomla.
+    if _probe_confirms(engine, "/administrator/", r"com_login|mod-login|option=com_|Joomla"):
         result.signals.append("path:/administrator/")
 
     if not version:
@@ -187,13 +208,14 @@ def _detect_magento(engine: ScanEngine, soup: BeautifulSoup, html: str, headers:
     if re.search(r"Mage\.Cookies|/skin/frontend/|/mage/", html):
         result.signals.append("html:magento-patterns")
 
-    if _probe_path(engine, "/magento_version"):
-        ver_resp = _probe_path(engine, "/magento_version")
-        if ver_resp:
-            m = re.search(r"([0-9]+\.[0-9.]+)", ver_resp.text)
-            if m:
-                version = m.group(1)
-                result.signals.append("path:magento_version")
+    # The /magento_version endpoint returns a short "Magento/<edition> <version>" string. Require
+    # the "Magento" marker so a catch-all page with any version-like number is not mistaken for it.
+    ver_resp = _probe_path(engine, "/magento_version")
+    if ver_resp and re.search(r"Magento", ver_resp.text, re.I):
+        m = re.search(r"([0-9]+\.[0-9.]+)", ver_resp.text)
+        if m:
+            version = m.group(1)
+        result.signals.append("path:magento_version")
 
     if result.signals:
         result.detected = True

@@ -2886,6 +2886,23 @@ class TestCmsDetect:
 
         assert run(self._eng(home_html="<html><body>plain site</body></html>")) == []
 
+    def test_catch_all_200_is_not_a_false_wordpress(self):
+        """A server that answers 200 to every path (soft-404 / catch-all) must not be reported as
+        WordPress just because /wp-login.php "exists" (regression — the 2026-12 lab saw exactly this).
+        The path probe now requires a WordPress login marker in the body, which the catch-all page
+        lacks."""
+        from scanner.web.cms_detect import run
+
+        catch_all = "<html><body>welcome to my site</body></html>"
+
+        class _CatchAll(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text=catch_all)  # 200 + same body for EVERY path
+
+        eng = ScanEngine("https://example.com", rate_delay=0)
+        eng._client = httpx.Client(transport=_CatchAll(), follow_redirects=True, verify=False)
+        assert run(eng) == []
+
     def test_request_failure_returns_empty(self):
         from scanner.web.cms_detect import run
 
@@ -2917,7 +2934,9 @@ class TestCmsDetect:
         from scanner.web.cms_detect import run
 
         html = '<html><body>powered by /wp-includes/js</body></html>'
-        eng = self._eng(home_html=html, paths={"/readme.html": (200, "Version 5.9")})
+        # A real readme.html names WordPress in its heading — the version alone is not trusted.
+        eng = self._eng(home_html=html,
+                        paths={"/readme.html": (200, "<h1>WordPress</h1>\nVersion 5.9")})
         f = run(eng)[0]
         assert f.raw["cms"] == "WordPress" and f.raw["version"] == "5.9"
         assert "path:readme.html" in f.raw["signals"]
@@ -2927,12 +2946,15 @@ class TestCmsDetect:
 
         html = '<html><head><meta name="generator" content="Joomla! - Open Source"></head></html>'
         manifest = "<extension><version>4.3.1</version></extension>"
+        # The admin page carries a Joomla login marker so the path signal is trusted.
         eng = self._eng(
             home_html=html,
-            paths={"/administrator/": (200, "admin"), "/administrator/manifests/files/joomla.xml": (200, manifest)},
+            paths={"/administrator/": (200, '<form action="index.php?option=com_login">'),
+                   "/administrator/manifests/files/joomla.xml": (200, manifest)},
         )
         f = run(eng)[0]
         assert f.raw["cms"] == "Joomla" and f.raw["version"] == "4.3.1"
+        assert "path:/administrator/" in f.raw["signals"]
 
     def test_drupal_detected_via_header_and_changelog(self):
         from scanner.web.cms_detect import run
@@ -2958,11 +2980,14 @@ class TestCmsDetect:
     def test_magento_detected_with_version(self):
         from scanner.web.cms_detect import run
 
+        # /magento_version returns a "Magento/<edition> <version>" string, not a bare number.
         eng = self._eng(
-            home_html='<html><body>Mage.Cookies()</body></html>', paths={"/magento_version": (200, "2.4.6")}
+            home_html='<html><body>Mage.Cookies()</body></html>',
+            paths={"/magento_version": (200, "Magento/2.4.6 (Community)")},
         )
         f = run(eng)[0]
         assert f.raw["cms"] == "Magento" and f.raw["version"] == "2.4.6"
+        assert "path:magento_version" in f.raw["signals"]
 
     def test_shopify_hosted_platform(self):
         from scanner.web.cms_detect import run
