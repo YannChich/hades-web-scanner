@@ -28,7 +28,13 @@ import httpx
 from loguru import logger
 
 from scanner.engine import Finding, ScanEngine, Severity
-from scanner.vulns._common import Injector, evidence, is_safe_mode, iter_injectors
+from scanner.vulns._common import (
+    REQUEST_ERRORS,
+    Injector,
+    evidence,
+    is_safe_mode,
+    iter_injectors,
+)
 
 MODULE = "crlf_detect"
 
@@ -111,7 +117,9 @@ def _test(engine: ScanEngine, inj: Injector) -> Finding | None:
         url = inj.proof(payload)
         try:
             resp = engine.request("GET", url, follow_redirects=False)
-        except httpx.HTTPError as exc:
+        except REQUEST_ERRORS as exc:
+            # A malformed base URL or a payload that reshapes the path raises InvalidURL (outside the
+            # HTTPError tree) — skip this one probe, never the whole module.
             logger.debug(f"crlf_detect: {url} → {exc}")
             continue
         where = _injected_where(resp, sentinel)
