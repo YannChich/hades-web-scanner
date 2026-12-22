@@ -610,6 +610,30 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [ ] **Track-3 — test-coverage hardening (ongoing).** Continue lifting the remaining thinner modules with
   offline tests (mock HTTP). Good next targets after today: `scanner/recon/` sibling modules and any
   `scanner/output/*` renderer below ~90%. Pure regression insurance, no scan-behaviour change. *(Proposed 2026-12-20.)*
+  *(2026-12-22: lifted `favicon_hash` 81→96% and `waf_detect` 87→100%. Next thin modules worth a pass:
+  `scanner/vulns/dom_xss.py` defensive branches, `scanner/web/subdomain_scan.py` 67%, `scanner/web/websocket_detect.py` 76%.)*
+
+> **Fresh backlog (added 2026-12-22, force-de-proposition).** The lab-found robustness/accuracy bugs are
+> all shipped and the backlog's only older open item is the ongoing coverage pass. These are the next
+> high-value, detection-first gaps a credible scanner is expected to cover (standard Burp/nuclei territory),
+> each low-FP and decomposable into commits. Detection-only by default; nothing active.
+
+- [ ] **Track-1 — JavaScript source-map & build-artifact exposure** (`scanner/web/` new module, or extend
+  `js_recon`). Modern front-ends ship a `//# sourceMappingURL=app.js.map` comment or leave a guessable
+  `<script>.js.map` reachable in production. A served source map reveals the original (un-minified) source,
+  inline comments, internal paths and sometimes hard-coded secrets/endpoints. Detection-only: for each
+  in-scope script, resolve its `sourceMappingURL` (and try the `<src>.map` sibling), fetch it, and confirm
+  it is a real source map (JSON with `"version"`, `"sources"`, `"mappings"`). Report the reachable maps as
+  INFO→LOW (LOW when `sourcesContent` embeds the full source). CWE-540 (information exposure through source
+  code). No parsing of secrets beyond flagging that `sourcesContent` is present — leave deep secret-mining to
+  `secrets_scan`.
+- [ ] **Track-3 — CSP allowlist-bypass gadget check** (extend `headers_check._csp_weaknesses`). A CSP whose
+  `script-src` allowlists a host known to serve JSONP endpoints or script gadgets (e.g. several
+  `*.googleapis.com` paths, known AngularJS/CDN gadget hosts) is bypassable even though it looks restrictive.
+  Maintain a small curated allowlist-of-dangerous-origins and emit a LOW/MEDIUM defence-in-depth note when a
+  CSP `script-src`/`default-src` permits one (and the policy is otherwise relying on the allowlist, i.e. no
+  nonce/hash + `'strict-dynamic'`). Passive, reads the already-fetched CSP, low-FP (only fires on a curated
+  known-bypassable origin). CWE-693 (protection mechanism failure). Pairs with the existing Trusted-Types note.
 
 > **Fresh backlog (added 2026-12-22).** An audit of the engine found trust bugs (scope, session, proxy) that
 > mattered more than new detections; they are fixed. What that audit left open:
