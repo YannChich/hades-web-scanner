@@ -2066,6 +2066,21 @@ class TestLFI:
         high = [f for f in run(eng) if f.severity == Severity.HIGH]
         assert high and "PHP source" in high[0].raw["signal"]
 
+    def test_invalid_url_does_not_kill_module(self, base_url):
+        """A malformed URL raises httpx.InvalidURL, which is not an httpx.HTTPError. The shared
+        injector plumbing must swallow it so one bad input point is skipped, not the whole LFI pass
+        (regression — this previously ended the module mid-scan)."""
+        from scanner.vulns.lfi_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.InvalidURL("For absolute URLs, path must be empty or begin with '/'")
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/p?file=home")
+        findings = run(eng)  # must not raise
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert "None Detected" in findings[0].title
+
     def test_no_lfi_is_info(self, base_url):
         from scanner.vulns.lfi_detect import run
 
@@ -2223,6 +2238,20 @@ class TestCRLFDetect:
         findings = run(eng)
         assert findings[0].severity == Severity.INFO
         assert "No Injectable Parameters" in findings[0].title
+
+    def test_invalid_url_does_not_kill_module(self, base_url):
+        """A malformed URL raises httpx.InvalidURL (outside the HTTPError tree). One such probe must
+        be skipped, not propagate out of run() and end the whole module (regression)."""
+        from scanner.vulns.crlf_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.InvalidURL("For absolute URLs, path must be empty or begin with '/'")
+
+        eng = _inj_engine(base_url, _T(), f"{base_url}/r?p=1")
+        findings = run(eng)  # must not raise
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert "None Detected" in findings[0].title
 
 
 class TestSSRF:
