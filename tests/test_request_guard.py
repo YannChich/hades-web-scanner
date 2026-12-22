@@ -290,3 +290,80 @@ class TestBrowserFilter:
         assert ("target", "/in", "Bearer TOK") in seen
         assert ("target", "/dash", "Bearer TOK") in seen  # kept across the target's redirect
         assert ("third", "/pixel", None) in seen  # never handed to the third party
+
+    def test_popups_are_forbidden_only_when_the_pass_is_filtered(self):
+        from types import SimpleNamespace
+
+        from scanner import browser
+
+        rules = ScopeRules.build("https://target.com", allow=["target.com"])
+        launched: list[list[str]] = []
+        context = SimpleNamespace(new_page=lambda: None, add_cookies=lambda cookies: None)
+
+        def launch(**kwargs):
+            launched.append(kwargs["args"])
+            return SimpleNamespace(new_context=lambda **kw: context)
+
+        fake = SimpleNamespace(chromium=SimpleNamespace(launch=launch))
+        for kwargs in ({}, {"auth_token": "TOK"}, {"scope": rules}):
+            with _engine(**kwargs) as eng:
+                browser.launch_context(fake, eng)
+        assert [browser._NO_POPUPS_ARG in args for args in launched] == [False, True, True]
+
+    def test_real_chromium_popups_cannot_leave_the_scope(self):
+        """window.open, target=_blank links and forms, direct or through a redirect, against localhost."""
+        sync_api = pytest.importorskip("playwright.sync_api")
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from scanner import browser
+
+        if not browser.chromium_available():
+            pytest.skip("Chromium not installed")
+        seen: list[tuple[str, str]] = []
+
+        def serve(name: str) -> ThreadingHTTPServer:
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):  # noqa: N802 — http.server API
+                    seen.append((name, self.path))
+                    outside = f"http://localhost:{third.server_port}"
+                    body = (
+                        f'<a id="link" target="_blank" href="{outside}/link">x</a>'
+                        f'<form target="_blank" action="{outside}/form"><button id="form">x</button></form>'
+                        f'<script>window.open("{outside}/open"); window.open("/hop");</script>'
+                    ).encode()
+                    self.send_response(302 if self.path == "/hop" else 200)
+                    if self.path == "/hop":
+                        self.send_header("Location", outside + "/after-hop")
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            return server
+
+        third = serve("third")
+        target = serve("target")
+        url = f"http://127.0.0.1:{target.server_port}"
+        rules = ScopeRules.build(url, allow=["127.0.0.1"])
+        try:
+            with _engine(url, scope=rules) as eng, sync_api.sync_playwright() as p:
+                chromium, context = browser.launch_context(p, eng)
+                page = context.new_page()
+                page.goto(url + "/", wait_until="load")
+                page.click("#link")
+                page.click("#form")
+                page.wait_for_timeout(500)
+                pages = len(context.pages)
+                chromium.close()
+        finally:
+            target.shutdown()
+            third.shutdown()
+        assert ("target", "/") in seen
+        assert not [path for name, path in seen if name == "third"]
+        assert pages == 1

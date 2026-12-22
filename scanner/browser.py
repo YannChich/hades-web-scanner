@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 
 # Hardening flags so headless Chromium runs in CI/containers/locked-down hosts.
 _LAUNCH_ARGS = ["--no-sandbox", "--disable-dev-shm-usage"]
+# A window the site opens by itself (window.open, target=_blank) starts loading before any filter can be
+# attached to it, so a filtered pass forbids new windows altogether. No Hades check needs them.
+_NO_POPUPS_ARG = "--block-new-web-contents"
 _INSTALL_TIMEOUT = 600          # seconds for the one-time browser download
 
 _install_lock = threading.Lock()
@@ -99,7 +102,14 @@ def launch_context(p: Any, engine: ScanEngine) -> tuple[Any, Any]:
     pass operates with the same session (incl. authenticated scans) as the httpx client. The
     caller owns the lifecycle and must ``browser.close()``.
     """
-    launch_kwargs: dict[str, Any] = {"headless": True, "args": list(_LAUNCH_ARGS)}
+    # A page pulls in third-party scripts, images and redirects by itself, so scope and token
+    # containment have to be applied to every request the browser makes, not just the page we open.
+    scope = getattr(engine, "_scope", None)
+    token = getattr(engine, "auth_token", "") or ""
+    filtered = scope is not None or bool(token)
+
+    args = [*_LAUNCH_ARGS, _NO_POPUPS_ARG] if filtered else list(_LAUNCH_ARGS)
+    launch_kwargs: dict[str, Any] = {"headless": True, "args": args}
     if getattr(engine, "proxy", None):
         launch_kwargs["proxy"] = {"server": engine.proxy}
     browser = p.chromium.launch(**launch_kwargs)
@@ -118,17 +128,12 @@ def launch_context(p: Any, engine: ScanEngine) -> tuple[Any, Any]:
         except Exception as exc:  # noqa: BLE001 — bad cookie string must not break the pass
             logger.debug(f"browser: could not seed cookies: {exc}")
 
-    # A page pulls in third-party scripts, images and redirects by itself, so scope and token
-    # containment have to be applied to every request the browser makes, not just the page we open.
-    scope = getattr(engine, "_scope", None)
-    token = getattr(engine, "auth_token", "") or ""
-    if scope is not None or token:
+    if filtered:
         open_page = context.new_page
 
         def _new_filtered_page() -> Any:
             # Wrapped rather than hooked on the context's "page" event, which fires too late to
-            # cover the page's first navigation. (A popup opened by the site itself isn't covered;
-            # it never carries the token.)
+            # cover the page's first navigation.
             page = open_page()
             _filter_page(context, page, engine, scope, token)
             return page
