@@ -810,5 +810,11 @@ def cli() -> int:
         return 1
 
 
+def run() -> None:
+    """Process entry point: run the CLI, then exit without waiting for a hung module."""
+    from scanner.module_pool import exit_process
+    exit_process(cli())
+
+
 if __name__ == "__main__":
-    sys.exit(cli())
+    run()

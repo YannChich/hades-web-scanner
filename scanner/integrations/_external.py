@@ -15,9 +15,13 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from scanner.engine import Finding, Severity
+
+_running: set[subprocess.Popen] = set()
+_running_lock = threading.Lock()
 
 
 def which(*names: str) -> str | None:
@@ -37,13 +41,35 @@ def which(*names: str) -> str | None:
 def run_tool(cmd: list[str], timeout: float, input_text: str | None = None) -> tuple[int, str, str]:
     """Run *cmd*, capturing output. Returns (returncode, stdout, stderr); (-1, "", reason) on failure."""
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              input=input_text, errors="replace")
-        return proc.returncode, proc.stdout or "", proc.stderr or ""
-    except subprocess.TimeoutExpired:
-        return -1, "", f"timed out after {timeout:.0f}s"
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                stdin=subprocess.PIPE if input_text is not None else None)
     except (OSError, subprocess.SubprocessError) as exc:  # tool vanished / spawn error
         return -1, "", str(exc)
+    with _running_lock:
+        _running.add(proc)
+    try:
+        with proc:                                       # closes the pipes and reaps the process
+            try:
+                stdout, stderr = proc.communicate(input_text, timeout=timeout)
+            except BaseException:
+                proc.kill()
+                raise
+        return proc.returncode, stdout or "", stderr or ""
+    except subprocess.TimeoutExpired:
+        return -1, "", f"timed out after {timeout:.0f}s"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return -1, "", str(exc)
+    finally:
+        with _running_lock:
+            _running.discard(proc)
+
+
+def kill_running_tools() -> None:
+    """Kill the external tools still running, so none keeps scanning once Hades has exited."""
+    with _running_lock:
+        for proc in _running:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def missing_finding(module: str, tool: str, install_hint: str, what: str) -> Finding:

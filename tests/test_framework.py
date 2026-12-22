@@ -497,7 +497,7 @@ class TestV1Polish:
         import hades
         import main
 
-        assert callable(main.cli) and hasattr(hades, "cli")
+        assert callable(main.cli) and hades.run is main.run
 
 
 class TestVulnInfoSeparation:
@@ -769,7 +769,7 @@ class TestPackagingVersion:
 
         root = Path(__file__).resolve().parent.parent
         pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
-        assert 'hades = "main:cli"' in pyproject
+        assert 'hades = "main:run"' in pyproject
         assert 'requires-python = ">=3.10"' in pyproject
         # Version is sourced dynamically from _version, not hard-coded twice.
         assert 'attr = "_version.__version__"' in pyproject

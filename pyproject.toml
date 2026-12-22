@@ -64,7 +64,7 @@ Changelog = "https://github.com/YannChich/hades-web-scanner/blob/main/CHANGELOG.
 Issues = "https://github.com/YannChich/hades-web-scanner/issues"
 
 [project.scripts]
-hades = "main:cli"
+hades = "main:run"
 
 [tool.setuptools]
 # Flat layout: Hades' CLI lives in top-level modules (main/config/hades/hook_check),

@@ -8,7 +8,7 @@ import random
 import re
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -52,6 +52,7 @@ from config import (
     SEVERITY_CVSS,
     USER_AGENT,
 )
+from scanner.module_pool import ModulePool
 from scanner.output.console import (
     print_findings,
     print_playbooks,
@@ -589,8 +590,8 @@ class ScanEngine:
         """Execute the profile's modules in parallel and collect findings.
 
         Each module gets a wall-clock budget (``MODULE_TIMEOUT``): a module that runs longer is
-        *abandoned* — the scan stops waiting for it and shuts the pool down without blocking — so one
-        slow or hung module can never stall the whole scan. Per-module timing/status is captured for
+        *abandoned* — the scan stops waiting for it and hands its worker slot to the next module — so
+        one slow or hung module can never stall the whole scan. Per-module timing/status is captured for
         the run summary.
         """
         module_paths: list[str] = (
@@ -671,7 +672,7 @@ class ScanEngine:
             # Modules restored from a checkpoint are already "done" — advance the bar for them.
             if len(run_paths) < len(module_paths):
                 progress.advance(task_id, len(module_paths) - len(run_paths))
-            pool = ThreadPoolExecutor(max_workers=self.threads)
+            pool = ModulePool(self.threads)
             try:
                 fut_to_mod: dict[Future, str] = {pool.submit(_runner, p): p for p in run_paths}
                 pending = set(fut_to_mod)
@@ -707,7 +708,7 @@ class ScanEngine:
                                if (st := starts.get(fut_to_mod[f])) is not None and now - st > MODULE_TIMEOUT}
                     for fut in overdue:
                         name = fut_to_mod[fut].split(".")[-1]
-                        fut.cancel()
+                        pool.abandon(fut)
                         stats.append({"name": name, "seconds": MODULE_TIMEOUT, "count": 0,
                                       "status": "timeout"})
                         logger.warning(f"{fut_to_mod[fut]} exceeded {MODULE_TIMEOUT:.0f}s — abandoned")
@@ -717,7 +718,7 @@ class ScanEngine:
                         progress.advance(task_id)
                     pending -= overdue
             finally:
-                pool.shutdown(wait=False, cancel_futures=True)
+                pool.shutdown()
 
         # A clean, complete run supersedes any saved progress — drop the checkpoint so the next
         # scan of this target starts fresh. (If the process is killed before reaching here, the

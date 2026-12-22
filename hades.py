@@ -9,9 +9,7 @@ Quick start:
 This is the canonical entry point; it delegates to the CLI in main.py (which keeps working
 on its own for backward compatibility).
 """
-import sys
-
-from main import cli
+from main import run
 
 if __name__ == "__main__":
-    sys.exit(cli())
+    run()
