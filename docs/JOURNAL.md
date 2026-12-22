@@ -4,6 +4,55 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-22 (session — corrections de l'essai local + fiabilité)
+
+Aujourd'hui, j'ai corrigé les trois défauts que l'essai en local avait révélés la veille, puis renforcé la
+qualité de plusieurs modules. Rien n'a été lancé sur un vrai site ; tout est testé « à blanc » avec de faux
+serveurs.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Un seul mauvais lien ne coupe plus tout un module.** Pendant l'essai, deux modules (`crlf_detect` et
+  `lfi_detect`) s'arrêtaient net sur une adresse web mal formée. En fait, Hades « attrapait » la plupart des
+  erreurs réseau mais pas celle-ci (une catégorie d'erreur à part). Maintenant il l'attrape aussi : il saute
+  juste le lien fautif et continue le reste du scan.
+- **Plus de faux WordPress.** `cms_detect` annonçait « WordPress détecté » sur un site qui répond « page
+  trouvée » à **n'importe quelle** adresse. Il suffisait que `/wp-login.php` « existe ». Désormais Hades ne se
+  contente plus de l'existence de la page : il vérifie que la page contient vraiment un morceau propre à
+  WordPress (le formulaire de connexion). Même correction pour Joomla et Magento.
+- **Hades voit plus d'injections SQL.** Une page volontairement vulnérable n'était pas détectée parce que
+  Hades ne connaissait pas le message d'erreur de sa base de données. J'ai ajouté les messages d'erreur
+  typiques de PostgreSQL, SQL Server, SQLite, du PHP moderne et de Java. Les garde-fous anti-fausse-alerte
+  restent en place.
+- **Trois modules passés au peigne fin (tests).** `favicon_hash`, `waf_detect` et `blacklist_check` sont
+  maintenant couverts par des tests à 96–100 %. Ce sont des « filets de sécurité » : si un futur changement
+  casse l'un de ces modules, un test rouge le signale tout de suite.
+- **Deux nouvelles idées notées pour plus tard.** Détecter les fichiers « source map » oubliés en ligne (qui
+  révèlent le code d'origine) et repérer une protection CSP contournable. Ce sont des pistes écrites dans la
+  feuille de route, pas encore du code.
+
+**Les mots nouveaux**
+
+- **Injection SQL** : quand un site colle ce que tape l'utilisateur directement dans sa requête à la base de
+  données ; un attaquant peut alors lire ou modifier la base. Hades le repère notamment via les messages
+  d'erreur que la base renvoie.
+- **CMS** : un logiciel tout prêt pour faire un site (WordPress, Joomla…). Savoir lequel tourne aide le
+  pentester à chercher les failles connues de ce logiciel.
+- **Catch-all (ou soft-404)** : un serveur qui répond « OK, page trouvée » à toutes les adresses, même
+  inexistantes. Ça piège les outils qui croient qu'une page existe juste parce qu'elle répond.
+- **Couverture de tests** : la part du code vérifiée automatiquement. Plus elle est haute, moins un changement
+  risque de casser quelque chose sans qu'on le voie.
+
+**Pourquoi ça compte**
+
+Un scanner n'a de valeur que si on peut lui faire confiance : qu'il n'abandonne pas en cours de route, qu'il
+n'annonce pas des failles qui n'existent pas (fausses alertes) et qu'il ne rate pas celles qui existent. Les
+trois corrections d'aujourd'hui visent exactement ces trois travers.
+
+**La suite**
+
+Implémenter la première idée notée : détecter les fichiers « source map » laissés accessibles en production.
+
 ## 2026-12-22 (session du matin)
 
 **Ce que j'ai ajouté aujourd'hui**

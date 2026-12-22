@@ -610,7 +610,7 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [ ] **Track-3 — test-coverage hardening (ongoing).** Continue lifting the remaining thinner modules with
   offline tests (mock HTTP). Good next targets after today: `scanner/recon/` sibling modules and any
   `scanner/output/*` renderer below ~90%. Pure regression insurance, no scan-behaviour change. *(Proposed 2026-12-20.)*
-  *(2026-12-22: lifted `favicon_hash` 81→96% and `waf_detect` 87→100%. Next thin modules worth a pass:
+  *(2026-12-22: lifted `favicon_hash` 81→96%, `waf_detect` 87→100% and `blacklist_check` 86→100%. Next thin modules worth a pass:
   `scanner/vulns/dom_xss.py` defensive branches, `scanner/web/subdomain_scan.py` 67%, `scanner/web/websocket_detect.py` 76%.)*
 
 > **Fresh backlog (added 2026-12-22, force-de-proposition).** The lab-found robustness/accuracy bugs are
