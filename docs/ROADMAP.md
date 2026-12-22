@@ -616,11 +616,17 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 - [x] **Track-3 — SPF lookup limit.** `dns_check` should count DNS-querying SPF mechanisms recursively and
   flag a record above the limit of 10 (RFC 7208 §4.6.4), which receivers treat as a permanent error.
-- [ ] **Track-3 — popups in the browser filter.** `scanner/browser.py` filters the pages Hades opens, but not
+- [x] **Track-3 — popups in the browser filter.** `scanner/browser.py` filters the pages Hades opens, but not
   a popup the site opens by itself. It never carries the token, but it can leave the scope.
-- [ ] **Track-3 — hung modules at exit.** An abandoned module's thread is still joined by the interpreter at
+- [x] **Track-3 — hung modules at exit.** An abandoned module's thread is still joined by the interpreter at
   exit, so a truly hung one can delay the end of the process after the reports are written.
-- [ ] **Track-3 — mypy to zero.** Fix the remaining type errors, then make the CI step blocking.
+- [x] **Track-3 — mypy to zero.** Fix the remaining type errors, then make the CI step blocking.
+- [ ] **Track-3 — module errors seen on a local lab.** A full scan of a throwaway localhost site made
+  `crlf_detect` and `lfi_detect` stop with "For absolute URLs, path must be empty or begin with '/'". One bad
+  URL must not end a whole module.
+- [ ] **Track-3 — accuracy review from the same lab.** On the hardened copy of the site, `cms_detect` reported
+  WordPress although it was absent (the site answers 200 to every path). On the flawed copy, `sqli_detect`
+  reported nothing on a page built to be vulnerable. Find out why for each, and add regression tests.
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -745,6 +751,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-22 — **Scoped browser, hung modules and types — suite 1461 → 1496.** Popups, WebSockets, shared and
+  service workers can no longer leave the scope during a browser pass (`scanner/scope_proxy.py`); a hung module
+  no longer blocks the ones queued behind it nor the end of the process (`scanner/module_pool.py`); mypy went
+  from 109 errors to 0 and is now blocking in CI.
 - 2026-12-22 — **Trust and accuracy audit — suite 1305 → 1453, now provably offline.** Scope enforced on
   redirects, in the browser and on raw ports, with canonical matching and fail-closed input; operator session
   confined to the target (`scanner/request_guard.py`); `--proxy` usable with Burp/ZAP; one shared

@@ -7,6 +7,11 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Fixed
+- **Scope in the headless browser.** Popups, WebSockets, shared workers and service workers opened by the site
+  could reach out-of-scope hosts. A scoped browser pass now goes through a local proxy that refuses them. Only an
+  `http://` `--proxy` can be combined with it; with another kind, Hades warns that these are not checked.
+- **Hung modules** no longer keep the modules queued behind them from starting, nor delay the end of the process
+  (Ctrl+C included). External tools still running are killed on exit.
 - **Scope enforcement.** `--scope` / `--deny` now apply to every redirect hop, to the headless browser and
   to raw port probes, and can no longer be sidestepped by a port, an encoded path or a `..` segment.
   Patterns accept `host:port` and CIDR ranges. An unreadable scope file, config or pattern stops Hades.
