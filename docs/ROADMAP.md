@@ -621,12 +621,22 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [x] **Track-3 — hung modules at exit.** An abandoned module's thread is still joined by the interpreter at
   exit, so a truly hung one can delay the end of the process after the reports are written.
 - [x] **Track-3 — mypy to zero.** Fix the remaining type errors, then make the CI step blocking.
-- [ ] **Track-3 — module errors seen on a local lab.** A full scan of a throwaway localhost site made
+- [x] **Track-3 — module errors seen on a local lab.** A full scan of a throwaway localhost site made
   `crlf_detect` and `lfi_detect` stop with "For absolute URLs, path must be empty or begin with '/'". One bad
-  URL must not end a whole module.
-- [ ] **Track-3 — accuracy review from the same lab.** On the hardened copy of the site, `cms_detect` reported
+  URL must not end a whole module. *(Fixed 2026-12-22: the cause was `httpx.InvalidURL`, which is NOT an
+  `httpx.HTTPError`, so the `except httpx.HTTPError` in the shared injector plumbing and in `crlf_detect` let
+  it propagate out of `pool.map`/`future.result()`. Added a shared `REQUEST_ERRORS` tuple
+  (`HTTPError`+`InvalidURL`+`CookieConflict`) used by `_common.get`/`timed_get`/`_form_inject` and
+  `crlf_detect`, so one bad probe URL is skipped, not the module. +2 regression tests.)*
+- [x] **Track-3 — accuracy review from the same lab.** On the hardened copy of the site, `cms_detect` reported
   WordPress although it was absent (the site answers 200 to every path). On the flawed copy, `sqli_detect`
   reported nothing on a page built to be vulnerable. Find out why for each, and add regression tests.
+  *(Fixed 2026-12-22. **cms_detect:** path probes only checked for a `<400` status, so on a catch-all server
+  `/wp-login.php` etc. "existed" → phantom WordPress; each path probe now requires a CMS-specific marker in
+  the body. **sqli_detect:** the error-based signatures missed PostgreSQL `syntax error at or near`, MSSQL
+  `incorrect syntax near` / `conversion failed`, SQLite `unrecognized token`, modern-PHP `mysqli_sql_exception`
+  and JDBC `java.sql.SQL*Exception`, so a vulnerable page on those back-ends slipped through; added those
+  signatures (baseline+control guards keep them low-FP). +7 regression tests.)*
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -751,6 +761,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-22 — **Lab-found robustness & accuracy bugs fixed.** (1) A malformed probe URL raised
+  `httpx.InvalidURL` (outside the `HTTPError` tree) and ended `crlf_detect`/`lfi_detect` mid-scan — now
+  caught via a shared `REQUEST_ERRORS` tuple in the injector plumbing, so one bad URL is skipped not the
+  module. (2) `cms_detect` reported a phantom WordPress on catch-all (always-200) sites because path probes
+  only checked status — they now require a CMS-specific body marker. (3) `sqli_detect` missed error-based
+  injection on PostgreSQL/MSSQL/SQLite/modern-PHP/JDBC — added their canonical error signatures. +9 tests;
+  suite 1496 → 1505.
 - 2026-12-22 — **Scoped browser, hung modules and types — suite 1461 → 1496.** Popups, WebSockets, shared and
   service workers can no longer leave the scope during a browser pass (`scanner/scope_proxy.py`); a hung module
   no longer blocks the ones queued behind it nor the end of the process (`scanner/module_pool.py`); mypy went
