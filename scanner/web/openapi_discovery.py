@@ -289,10 +289,10 @@ def run(engine: ScanEngine) -> list[Finding]:
     # 2) No machine-readable spec parsed — note a doc UI if one is reachable (weaker, informational).
     ui_hits: list[str] = []
     with ThreadPoolExecutor(max_workers=max(1, min(getattr(engine, "threads", 8) or 8, 10))) as pool:
-        futures = {pool.submit(_probe_ui, engine, p): p for p in _UI_PATHS}
-        for fut in as_completed(futures):
+        probes = [pool.submit(_probe_ui, engine, p) for p in _UI_PATHS]
+        for probe in as_completed(probes):
             try:
-                hit = fut.result()
+                hit = probe.result()
             except Exception:  # noqa: BLE001
                 hit = None
             if hit:

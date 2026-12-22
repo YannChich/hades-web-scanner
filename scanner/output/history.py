@@ -95,7 +95,7 @@ def _first_seen_map(previous: dict | None) -> dict:
         fp = e.get("fp")
         if not fp:
             continue
-        out[fp] = e.get("first_seen") or e.get("last_seen") or (previous or {}).get("scan_date")
+        out[fp] = e.get("first_seen") or e.get("last_seen") or (previous or {}).get("scan_date") or ""
     return out
 
 

@@ -103,7 +103,7 @@ _SERVICES: tuple[_Service, ...] = (
 
 def _resolve(host: str) -> set[str] | None:
     try:
-        return {info[4][0] for info in socket.getaddrinfo(host, None)}
+        return {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
     except OSError:
         return None
 
@@ -287,10 +287,10 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     # --- Subdomain takeover (fingerprint AND DNS correlation required; see _detect_takeover) ---
     with ThreadPoolExecutor(max_workers=engine.threads) as pool:
-        futures = {pool.submit(_fetch_body, engine, name): name for name in names[:_MAX_TAKEOVER_CHECKS]}
-        for fut in as_completed(futures):
-            body = fut.result()
-            name = futures[fut]
+        fetches = {pool.submit(_fetch_body, engine, name): name for name in names[:_MAX_TAKEOVER_CHECKS]}
+        for fetch in as_completed(fetches):
+            body = fetch.result()
+            name = fetches[fetch]
             if not body:
                 continue
             match = _detect_takeover(body, _cname_targets(name), found.get(name, set()))

@@ -169,7 +169,7 @@ _RECO = (
 
 def _finding(version: str, ver: tuple[int, int, int], source: str,
              verdict: str, fix: tuple[int, int, int] | None) -> Finding:
-    if verdict == "vulnerable":
+    if verdict == "vulnerable" and fix is not None:
         detail = f"below the fixed {_dotted(fix)} for its branch, so it is vulnerable"
         extra = ""
     elif verdict == "affected_backport":

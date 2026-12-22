@@ -34,6 +34,8 @@ import string
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from functools import partial
+from typing import Any, TypeGuard
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 import httpx
@@ -180,7 +182,7 @@ def _value_kind(value: str) -> tuple[bool, bool]:
     return False, False
 
 
-def _meaningful(resp: httpx.Response | None, soft404: str) -> bool:
+def _meaningful(resp: httpx.Response | None, soft404: str) -> TypeGuard[httpx.Response]:
     """A real object response: 200, with content, and not the catch-all/soft-404 page."""
     if resp is None or resp.status_code != 200:
         return False
@@ -213,7 +215,7 @@ def _discover(engine: ScanEngine) -> list[_Ref]:
             refs.append(_Ref(
                 label=f"URL parameter '{param}'", base_url=url, value=value, is_int=is_int,
                 name_hint=param.lower() in _ID_NAMES,
-                build=(lambda v, u=url, p=param: inject_param(u, p, v)),
+                build=partial(inject_param, url, param),
             ))
 
     for url in param_urls + list(crawl.internal_links):
@@ -427,7 +429,7 @@ def _check_enumeration(engine: ScanEngine, ref: _Ref, base: httpx.Response, soft
                 evidence.append("anonymous re-request of the SAME neighbour object was denied/"
                                 "different — the cross-object read is scoped to the scan session")
 
-            raw = {"url": ref.build(nv), "proof_url": ref.build(nv), "param": ref.label,
+            raw: dict[str, Any] = {"url": ref.build(nv), "proof_url": ref.build(nv), "param": ref.label,
                    "confidence": "high" if verified else "medium",
                    "evidence": evidence,
                    "exploitation": [

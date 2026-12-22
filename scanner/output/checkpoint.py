@@ -103,13 +103,14 @@ def deserialize_finding(d: dict) -> Finding:
         sev = Severity(str(d.get("severity", "info")).lower())
     except ValueError:
         sev = Severity.INFO
+    raw = d.get("raw")
     return Finding(
         module=d.get("module", ""),
         title=d.get("title", ""),
         description=d.get("description", ""),
         severity=sev,
         recommendation=d.get("recommendation", ""),
-        raw=d.get("raw") if isinstance(d.get("raw"), dict) else {},
+        raw=raw if isinstance(raw, dict) else {},
         cwe=d.get("cwe", ""),
         owasp=d.get("owasp", ""),
         mitre=list(d.get("mitre") or []),

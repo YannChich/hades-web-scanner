@@ -141,10 +141,8 @@ def run(engine: ScanEngine) -> list[Finding]:
     # A meta-tag CSP frame-ancestors is ineffective (ignored in a meta policy), so flag it only when
     # it is the *apparent* framing defence: no effective header XFO/CSP backs it up and it would have
     # been protective had it been sent as a response header.
-    meta_fa = _meta_csp_frame_ancestors(resp.text)
-    meta_fa_ineffective = (
-        meta_fa is not None and fa is None and _fa_protects(meta_fa)
-    )
+    meta_fa = _meta_csp_frame_ancestors(resp.text) or []
+    meta_fa_ineffective = fa is None and _fa_protects(meta_fa)
 
     if ineffective:
         xfo_evidence = f"X-Frame-Options: {xfo_raw} — IGNORED ({ineffective})"

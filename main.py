@@ -262,6 +262,8 @@ def _discover_login(url: str) -> "tuple[str, str | None, str] | None":
 
     from bs4 import BeautifulSoup
 
+    from scanner.html_attrs import attr
+
     parsed = urlparse(url)
     base = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else url.rstrip("/")
     candidates: list[str] = []
@@ -273,7 +275,7 @@ def _discover_login(url: str) -> "tuple[str, str | None, str] | None":
             return on_home
         host = parsed.netloc
         for a in soup.find_all("a", href=True):          # homepage links that look like "login"
-            href = a["href"].strip()
+            href = attr(a, "href").strip()
             text = (a.get_text() or "").lower()
             if any(k in href.lower() or k in text for k in _LOGIN_HINTS):
                 absu = urljoin(base + "/", href)

@@ -30,6 +30,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.html_attrs import attr, rel_tokens
 
 MODULE = "js_libs"
 
@@ -253,7 +254,7 @@ def _extract_banners(text: str) -> list[tuple[str, str]]:
 def _scripts(soup: BeautifulSoup) -> list[str]:
     out: list[str] = []
     for el in soup.find_all("script"):
-        src = el.get("src")
+        src = attr(el, "src")
         if src:
             out.append(src.strip())
     return out
@@ -268,12 +269,9 @@ def _stylesheets(soup: BeautifulSoup) -> list[str]:
     """Return href URLs of <link> elements that reference a stylesheet/preloaded asset."""
     out: list[str] = []
     for el in soup.find_all("link"):
-        rel = el.get("rel") or []
-        # BeautifulSoup gives rel as a list; normalise and also accept a raw string.
-        rels = {r.lower() for r in (rel if isinstance(rel, list) else str(rel).split())}
-        if not rels & _STYLE_RELS:
+        if not rel_tokens(el) & _STYLE_RELS:
             continue
-        href = el.get("href")
+        href = attr(el, "href")
         if href:
             out.append(href.strip())
     return out
@@ -284,8 +282,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     pages = getattr(crawl, "pages", {}) or {}
 
     lib_by_name = {lib.name: lib for lib in _LIBS}
-    # (library, version) -> {"pages": set(page urls), "src": example src}
-    seen: dict[tuple[str, str], dict[str, object]] = {}
+    seen: dict[tuple[str, str], tuple[set[str], str]] = {}    # (library, version) → (page urls, example src)
     detected_versions: set[tuple[str, str]] = set()
     inspected = 0
 
@@ -302,26 +299,24 @@ def run(engine: ScanEngine) -> list[Finding]:
             if not hit:
                 continue
             detected_versions.add(hit)
-            entry = seen.setdefault(hit, {"pages": set(), "src": urljoin(url, src)})
-            entry["pages"].add(url)  # type: ignore[union-attr]
+            seen.setdefault(hit, (set(), urljoin(url, src)))[0].add(url)
 
         # Also read version banners inlined in the page / crawled library source.
         for hit in _extract_banners(html):
             detected_versions.add(hit)
-            entry = seen.setdefault(hit, {"pages": set(), "src": f"inline banner on {url}"})
-            entry["pages"].add(url)  # type: ignore[union-attr]
+            seen.setdefault(hit, (set(), f"inline banner on {url}"))[0].add(url)
 
     findings: list[Finding] = []
-    for (name, version), entry in sorted(seen.items()):
+    for (name, version), (seen_on, example_src) in sorted(seen.items(), key=lambda item: item[0]):
         lib = lib_by_name[name]
         vuln = _match_vuln(lib, version)
         if vuln is None:
             continue
-        example_pages = sorted(entry["pages"])[:_MAX_PAGES]  # type: ignore[arg-type]
-        more = len(entry["pages"]) - len(example_pages)  # type: ignore[arg-type]
+        example_pages = sorted(seen_on)[:_MAX_PAGES]
+        more = len(seen_on) - len(example_pages)
         evidence = [
             ev.note(f"{name} {version} is vulnerable ({vuln.cve}); fixed in {vuln.below}"),
-            ev.note(f"script: {entry['src']}"),
+            ev.note(f"script: {example_src}"),
         ]
         evidence += [ev.note(f"seen on: {p}") for p in example_pages]
         if more > 0:
@@ -342,7 +337,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                 "(OWASP Dependency-Check / retire.js) in CI, and drop end-of-life libraries that no "
                 "longer receive security fixes."),
             raw={"library": name, "version": version, "fixed_in": vuln.below, "cve": vuln.cve,
-                 "pages": len(entry["pages"]), "confidence": "high", "evidence": evidence},
+                 "pages": len(seen_on), "confidence": "high", "evidence": evidence},
         ))
 
     if findings:

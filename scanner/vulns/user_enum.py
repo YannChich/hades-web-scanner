@@ -38,6 +38,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.html_attrs import attr
 
 MODULE = "user_enum"
 
@@ -73,30 +74,30 @@ def _classify_forms(page_url: str, html: str) -> list[_AuthForm]:
     base_netloc = urlparse(page_url).netloc
 
     for form in soup.find_all("form"):
-        action = urljoin(page_url, form.get("action") or page_url)
+        action = urljoin(page_url, attr(form, "action") or page_url)
         if urlparse(action).netloc and urlparse(action).netloc != base_netloc:
             continue
-        method = (form.get("method") or "post").lower()
+        method = (attr(form, "method") or "post").lower()
 
         fields: dict[str, str] = {}
         password_field = ""
         identity_field = ""
         for inp in form.find_all(["input", "textarea"]):
-            name = inp.get("name")
+            name = attr(inp, "name")
             if not name:
                 continue
-            itype = (inp.get("type") or "text").lower()
+            itype = (attr(inp, "type") or "text").lower()
             if itype in ("submit", "button", "image", "reset", "file"):
                 continue
             if itype == "hidden":
-                fields[name] = inp.get("value", "")
+                fields[name] = attr(inp, "value")
                 continue
             if itype == "password":
                 password_field = password_field or name
-                fields[name] = inp.get("value", "")
+                fields[name] = attr(inp, "value")
                 continue
             # text / email / tel / search → a candidate identity field
-            fields[name] = inp.get("value", "")
+            fields[name] = attr(inp, "value")
             if not identity_field and (itype == "email" or _IDENTITY_NAME_RE.search(name)):
                 identity_field = name
 

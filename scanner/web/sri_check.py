@@ -26,6 +26,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.html_attrs import attr, rel_tokens
 
 MODULE = "sri_check"
 
@@ -68,7 +69,7 @@ def _collect(soup: BeautifulSoup, page_url: str) -> tuple[list[str], list[str], 
         return bool(el.get("integrity")) and not el.has_attr("crossorigin")
 
     for el in soup.find_all("script"):
-        src = el.get("src")
+        src = attr(el, "src")
         if not src or not _is_cross_origin(src, page_url):
             continue
         full = urljoin(page_url, src.strip())
@@ -79,11 +80,11 @@ def _collect(soup: BeautifulSoup, page_url: str) -> tuple[list[str], list[str], 
             scripts.append(full)
 
     for el in soup.find_all("link"):
-        rels = {r.lower() for r in (el.get("rel") or [])}
+        rels = rel_tokens(el)
         # Only rels that actually load executable/renderable sub-resources benefit from SRI.
         if not rels & {"stylesheet", "preload", "modulepreload"}:
             continue
-        href = el.get("href")
+        href = attr(el, "href")
         if not href or not _is_cross_origin(href, page_url):
             continue
         full = urljoin(page_url, href.strip())

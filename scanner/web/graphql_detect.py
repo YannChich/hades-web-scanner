@@ -30,6 +30,7 @@ run against an authorised target and is not gated behind `--exploit`.
 from __future__ import annotations
 
 import json as _json
+from typing import TypeGuard
 from urllib.parse import urlparse, urlunparse
 
 import httpx
@@ -259,7 +260,7 @@ def _as_json_any(resp: httpx.Response | None) -> object | None:
         return None
 
 
-def _is_graphql(resp: httpx.Response | None, data: dict | None) -> bool:
+def _is_graphql(resp: httpx.Response | None, data: dict | None) -> TypeGuard[httpx.Response]:
     """True when the response looks like a GraphQL engine (valid data or a GraphQL-shaped error)."""
     if data is not None:
         if "data" in data and isinstance(data.get("data"), dict):
@@ -296,7 +297,7 @@ def _probe_endpoint(engine: ScanEngine, url: str) -> list[Finding]:
     intro = _post_query(engine, url, _INTROSPECT_Q)
     idata = _as_json(intro)
     schema = (idata or {}).get("data", {}).get("__schema") if isinstance(idata, dict) else None
-    if isinstance(schema, dict) and schema.get("types"):
+    if intro is not None and isinstance(schema, dict) and schema.get("types"):
         type_count = len(schema.get("types") or [])
         findings.append(Finding(
             module=MODULE,

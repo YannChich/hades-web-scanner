@@ -22,6 +22,7 @@ import re
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import httpx
@@ -206,7 +207,7 @@ def _finding(where: str, ctx: str, payload: str, severity: Severity, confidence:
             desc += ("\n\nThe clickable proof link opens the injected request — in a browser it may "
                      "execute the payload (e.g. pop an alert). Verify/exploit with dalfox:\n"
                      f'  dalfox url "{proof_url}"')
-    raw = {"location": where, "context": ctx, "payload": payload, "confidence": confidence,
+    raw: dict[str, Any] = {"location": where, "context": ctx, "payload": payload, "confidence": confidence,
            "evidence": evidence or [f"injected into {where}: {ev.note(payload)[:80]}"]}
     if proof_url:
         raw["proof_url"] = proof_url
@@ -299,7 +300,7 @@ def _probe_stored(engine: ScanEngine, form: Form, field: str) -> Finding | None:
         if r is not None and not _looks_blocked(r) and canary in r.text:
             target_url, base = url, r
             break
-    if base is None:
+    if target_url is None or base is None:
         return None  # not stored server-side (or client-rendered → browser-verified pass)
 
     where = f"form field '{field}' ({form.method.upper()} {form.action}) → stored, rendered on {target_url}"

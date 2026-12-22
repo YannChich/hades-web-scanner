@@ -145,8 +145,9 @@ class Finding:
         if tax:
             self.cwe = self.cwe or str(tax.get("cwe", ""))
             self.owasp = self.owasp or str(tax.get("owasp", ""))
-            if not self.mitre and tax.get("mitre"):
-                self.mitre = list(tax["mitre"])  # type: ignore[arg-type]
+            techniques = tax.get("mitre")
+            if not self.mitre and isinstance(techniques, list):
+                self.mitre = list(techniques)
 
         # ATT&CK technique from a raw["attack"] string (db_security per-category).
         if not self.mitre and raw.get("attack"):
@@ -380,7 +381,7 @@ class ScanEngine:
 
         # Shared crawl cache — populated lazily on first get_crawl() call and
         # reused by every module so parallel scans share a single crawl.
-        self._crawl_result = None
+        self._crawl_result: CrawlResult | None = None
         self._crawl_lock   = threading.Lock()
 
         # Shared idempotent-GET cache — the homepage and a few well-known paths (robots/sitemap/
@@ -524,8 +525,9 @@ class ScanEngine:
         from scanner.crawler import extract_forms  # local import avoids a cycle
 
         creds = dict(parse_qsl(self.login_data or "", keep_blank_values=True))
-        login_url = self.login_url if self.login_url.startswith(("http://", "https://")) \
-            else f"{self.url}/{self.login_url.lstrip('/')}"
+        login_url = self.login_url or ""
+        if not login_url.startswith(("http://", "https://")):
+            login_url = f"{self.url}/{login_url.lstrip('/')}"
         action, data = login_url, dict(creds)
         try:
             page = self.request("GET", login_url)

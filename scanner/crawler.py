@@ -24,6 +24,7 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from scanner.domains import same_site
+from scanner.html_attrs import attr
 from scanner.web.robots_txt import _parse_disallow
 
 if TYPE_CHECKING:
@@ -108,8 +109,8 @@ def extract_forms(base_url: str, html: str) -> list[Form]:
     base_netloc = urlparse(base_url).netloc
 
     for form_tag in soup.find_all("form"):
-        action = urljoin(base_url, form_tag.get("action") or "")
-        method = (form_tag.get("method") or "get").lower()
+        action = urljoin(base_url, attr(form_tag, "action"))
+        method = (attr(form_tag, "method") or "get").lower()
 
         # Skip forms that submit off-host
         action_netloc = urlparse(action).netloc
@@ -118,10 +119,10 @@ def extract_forms(base_url: str, html: str) -> list[Form]:
 
         fields: dict[str, str] = {}
         for inp in form_tag.find_all(["input", "textarea"]):
-            name = inp.get("name")
+            name = attr(inp, "name")
             if not name:
                 continue
-            input_type = inp.get("type", "text").lower()
+            input_type = attr(inp, "type", "text").lower()
             if input_type in ("submit", "button", "image", "reset", "file"):
                 continue
             if input_type == "email":
@@ -129,9 +130,9 @@ def extract_forms(base_url: str, html: str) -> list[Form]:
             elif input_type == "number":
                 fields[name] = "1"
             elif input_type == "hidden":
-                fields[name] = inp.get("value", "")
+                fields[name] = attr(inp, "value")
             else:
-                fields[name] = inp.get("value", "test")
+                fields[name] = attr(inp, "value", "test")
 
         if fields:
             forms.append(Form(action=action, method=method, fields=fields, source_url=base_url))
@@ -201,7 +202,7 @@ def _collect_emails(html: str) -> set[str]:
     found: set[str] = set()
     soup = BeautifulSoup(html, "html.parser")
     for a in soup.find_all("a", href=True):
-        href = a["href"].strip()
+        href = attr(a, "href").strip()
         if href.lower().startswith("mailto:"):
             addr = href[len("mailto:"):].split("?")[0].strip()
             if addr and _is_real_email(addr):
@@ -278,7 +279,7 @@ def crawl(engine: ScanEngine, max_depth: int = 2, max_pages: int = 50) -> CrawlR
         # Discover links on this page
         soup = BeautifulSoup(html, "html.parser")
         for tag in soup.find_all("a", href=True):
-            href = tag["href"].strip()
+            href = attr(tag, "href").strip()
             if not href or href.startswith("#"):
                 continue
             if any(href.lower().startswith(s) for s in _SKIP_SCHEMES):

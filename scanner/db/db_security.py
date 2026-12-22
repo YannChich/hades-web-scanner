@@ -18,6 +18,7 @@ import ssl
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -567,8 +568,7 @@ def _check_etcd(engine: ScanEngine, host: str, port: int) -> list[Finding]:
         return []
     url = f"{scheme}://{host}:{port}"
     _, keys = _http_db_get(engine, host, port, "/v2/keys/?recursive=true")
-    unauth = keys is not None and keys.status_code == 200 and '"nodes"' in keys.text
-    if unauth:
+    if keys is not None and keys.status_code == 200 and '"nodes"' in keys.text:
         f = _unauth_finding("etcd", host, port, "/v2/keys returned the keyspace without auth")
         f.raw.update(
             evidence=ev.from_response(keys, indicator="etcd served its key/value store with no authentication"),
@@ -918,12 +918,17 @@ def _sqli_finding(inj, payload, technique, engine_name) -> Finding:
 # Expanded surface: SQL injection through HTTP headers & cookies
 # ---------------------------------------------------------------------------
 
+def _header_inject(engine: ScanEngine, header: str, prefix: str, payload: str) -> httpx.Response | None:
+    """Request the target with ``header: <prefix><payload>``."""
+    return get(engine, engine.url, headers={header: prefix + payload})
+
+
 def _header_cookie_injectors(engine: ScanEngine) -> list[Injector]:
     """Injectors that smuggle the payload through HTTP headers and cookies (no URL proof)."""
     base_url = engine.url
     injectors: list[Injector] = [
         Injector(label=f"HTTP header '{hdr}'", param=hdr,
-                 inject=(lambda payload, h=hdr: get(engine, base_url, headers={h: payload})),
+                 inject=partial(_header_inject, engine, hdr, ""),
                  proof=None)
         for hdr in _INJECT_HEADERS
     ]
@@ -935,7 +940,7 @@ def _header_cookie_injectors(engine: ScanEngine) -> list[Injector]:
     for cname in cookie_names[:5]:
         injectors.append(Injector(
             label=f"cookie '{cname}'", param=cname,
-            inject=(lambda payload, c=cname: get(engine, base_url, headers={"Cookie": f"{c}={payload}"})),
+            inject=partial(_header_inject, engine, "Cookie", f"{cname}="),
             proof=None))
     return injectors
 

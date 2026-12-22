@@ -616,8 +616,7 @@ _RETEST_BADGE = {
 
 def _retest_badge(f: Finding) -> str:
     """Inline new/still-present badge for a finding's title cell (empty unless --retest tagged it)."""
-    status = (f.raw or {}).get("retest")
-    pair = _RETEST_BADGE.get(status)
+    pair = _RETEST_BADGE.get((f.raw or {}).get("retest", ""))
     if not pair:
         return ""
     cls, label = pair
@@ -983,7 +982,7 @@ def _db_section_html(findings: list[Finding]) -> str:
             f'<ul class="rec-list">{loot_items}</ul>'
         )
 
-    engines = sorted({f.raw.get("engine") for f in db if f.raw.get("engine")})
+    engines = sorted({str(f.raw["engine"]) for f in db if f.raw.get("engine")})
     checklist = [_DB_REMEDIATION[e] for e in engines if e in _DB_REMEDIATION]
     checklist += [
         "Never expose database ports directly to the internet — use a VPN or allowlist.",

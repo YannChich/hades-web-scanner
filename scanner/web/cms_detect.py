@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.html_attrs import attr
 
 MODULE = "cms_detect"
 
@@ -65,7 +66,7 @@ def _probe_path(engine: ScanEngine, path: str) -> httpx.Response | None:
 
 def _meta_generator(soup: BeautifulSoup) -> str:
     tag = soup.find("meta", attrs={"name": re.compile(r"^generator$", re.I)})
-    return tag.get("content", "") if tag else ""  # type: ignore[union-attr]
+    return attr(tag, "content") if tag else ""
 
 
 # -- WordPress ----------------------------------------------------------------

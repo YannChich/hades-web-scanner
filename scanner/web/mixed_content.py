@@ -27,6 +27,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.html_attrs import attr, rel_tokens
 
 MODULE = "mixed_content"
 
@@ -68,14 +69,14 @@ def _is_https_page(url: str) -> bool:
 def _collect(soup: BeautifulSoup, specs) -> list[tuple[str, str]]:
     """Return (label, url) for every cleartext http:// resource matching *specs* in the page."""
     hits: list[tuple[str, str]] = []
-    for tag, attr, label in specs:
+    for tag, name, label in specs:
         for el in soup.find_all(tag):
             # <link> only carries a sub-resource for stylesheet/preload/modulepreload/import rels.
             if tag == "link":
-                rels = {r.lower() for r in (el.get("rel") or [])}
+                rels = rel_tokens(el)
                 if not rels & {"stylesheet", "preload", "modulepreload", "import", "prefetch"}:
                     continue
-            val = el.get(attr)
+            val = attr(el, name)
             if val and _is_http(val):
                 hits.append((label, val.strip()))
     return hits
@@ -85,7 +86,7 @@ def _collect_forms(soup: BeautifulSoup) -> list[str]:
     """Return the http:// action of every form posting over cleartext."""
     out: list[str] = []
     for form in soup.find_all("form"):
-        action = form.get("action") or ""
+        action = attr(form, "action")
         if action and _is_http(action):
             out.append(action.strip())
     return out

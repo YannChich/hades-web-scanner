@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import warnings
 from datetime import datetime, timezone
+from typing import Any, TypeGuard
 from urllib.parse import urlparse
 
 from loguru import logger
@@ -84,7 +85,7 @@ def _info(title: str, description: str, host: str = "", port: int = 0, **raw) ->
 # SSLyze result helpers (read attributes so the analysis is unit-testable with fakes)
 # ---------------------------------------------------------------------------
 
-def _ok(attempt) -> bool:
+def _ok(attempt: Any) -> TypeGuard[Any]:
     """True if a ScanCommandAttempt completed successfully."""
     return attempt is not None and getattr(getattr(attempt, "status", None), "name", "") == "COMPLETED"
 
@@ -262,7 +263,7 @@ def _cert_findings(info: dict, host: str, port: int) -> list[Finding]:
     days = info.get("days_left")
     expired = days is not None and days < 0
 
-    if expired:
+    if days is not None and days < 0:
         findings.append(_finding(
             "Certificate Expired", Severity.HIGH,
             f"The server's TLS certificate expired {abs(days)} day(s) ago.",

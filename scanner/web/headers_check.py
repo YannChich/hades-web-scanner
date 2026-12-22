@@ -11,6 +11,7 @@ frame-ancestors directive covers a missing X-Frame-Options).
 from __future__ import annotations
 
 import re
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -30,7 +31,7 @@ _HSTS_MIN = 31536000  # 1 year
 
 def _f(title: str, description: str, severity: Severity, recommendation: str,
        header: str, value: str | None, confidence: str = "high", cwe: str = "", **extra) -> Finding:
-    raw = {"header": header, "value": value, "confidence": confidence}
+    raw: dict[str, Any] = {"header": header, "value": value, "confidence": confidence}
     raw.update(extra)
     # Evidence is the exact header state that triggered the finding (present+value, or absent).
     raw.setdefault("evidence", [f"response header '{header}': {ev.note(value)[:160]}" if value

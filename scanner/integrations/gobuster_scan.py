@@ -57,10 +57,10 @@ def run(engine: ScanEngine) -> list[Finding]:
     wordlist = _wordlist(engine)
     cmd = [gobuster, "dir", "-u", engine.url, "-w", wordlist, "-q", "-t", _THREADS,
            "-k", "--no-error", "--timeout", "10s"]
-    if getattr(engine, "proxy", None):
-        cmd += ["--proxy", engine.proxy]
-    if getattr(engine, "cookies", None):
-        cmd += ["-c", engine.cookies]
+    if proxy := getattr(engine, "proxy", None):
+        cmd += ["--proxy", proxy]
+    if cookies := getattr(engine, "cookies", None):
+        cmd += ["-c", cookies]
     try:
         ua = engine._client.headers.get("User-Agent", "")
     except Exception:  # noqa: BLE001

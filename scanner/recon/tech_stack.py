@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.html_attrs import attr
 
 MODULE = "tech_stack"
 
@@ -216,7 +217,7 @@ def _from_headers(headers: httpx.Headers, seen: set[str]) -> list[Finding]:
 def _from_meta_tags(soup: BeautifulSoup, seen: set[str]) -> list[Finding]:
     findings: list[Finding] = []
     meta_content = " ".join(
-        tag.get("content", "")
+        attr(tag, "content")
         for tag in soup.find_all("meta", attrs={"name": re.compile(r"generator|author|framework", re.I)})
     )
     if not meta_content:
@@ -234,7 +235,7 @@ def _from_meta_tags(soup: BeautifulSoup, seen: set[str]) -> list[Finding]:
 def _from_scripts(soup: BeautifulSoup, seen: set[str]) -> list[Finding]:
     findings: list[Finding] = []
     script_srcs = " ".join(
-        tag.get("src", "") for tag in soup.find_all("script", src=True)
+        attr(tag, "src") for tag in soup.find_all("script", src=True)
     )
     inline_scripts = " ".join(
         tag.string or "" for tag in soup.find_all("script", src=False)
@@ -277,7 +278,7 @@ def _from_url_patterns(html: str, seen: set[str]) -> list[Finding]:
 def _from_link_tags(soup: BeautifulSoup, seen: set[str]) -> list[Finding]:
     findings: list[Finding] = []
     link_hrefs = " ".join(
-        tag.get("href", "") for tag in soup.find_all("link", href=True)
+        attr(tag, "href") for tag in soup.find_all("link", href=True)
     )
     for sig in _LINK_SIGS:
         if sig.tech in seen:

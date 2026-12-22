@@ -101,24 +101,24 @@ def _test(engine: ScanEngine, inj: Injector, allow_time: bool) -> Finding | None
 
     # 2. Time-based (URL parameters only — needs a timeable proof URL)
     if allow_time and inj.proof:
-        base = timed_get(engine, inj.proof("1"))
-        if base is not None:
+        base_t = timed_get(engine, inj.proof("1"))
+        if base_t is not None:
             for tmpl in _TIME_PAYLOADS:
                 long_t = timed_get(engine, inj.proof(tmpl.format(t=_TIME_LONG)))
-                if long_t is None or (long_t - base) < _TIME_LONG - 1.5:
+                if long_t is None or (long_t - base_t) < _TIME_LONG - 1.5:
                     continue
                 short_t = timed_get(engine, inj.proof(tmpl.format(t=_TIME_SHORT)))
                 if short_t is not None and (long_t - short_t) >= (_TIME_LONG - _TIME_SHORT) - 1.5:
                     # Re-confirm the long delay so a one-off network spike can't fake a hit.
                     confirm_t = timed_get(engine, inj.proof(tmpl.format(t=_TIME_LONG)))
-                    if confirm_t is None or (confirm_t - base) < _TIME_LONG - 1.5:
+                    if confirm_t is None or (confirm_t - base_t) < _TIME_LONG - 1.5:
                         continue  # delay didn't reproduce → jitter, not an injected sleep
                     long_payload = tmpl.format(t=_TIME_LONG)
                     return _finding(
                         inj, long_payload, "time-based", "",
                         [f"injected into {inj.label}: {long_payload}",
                          f"matched: response delay scales and reproduced — {long_t:.1f}s/{confirm_t:.1f}s "
-                         f"(t={_TIME_LONG}) vs {short_t:.1f}s (t={_TIME_SHORT}) vs {base:.1f}s baseline"])
+                         f"(t={_TIME_LONG}) vs {short_t:.1f}s (t={_TIME_SHORT}) vs {base_t:.1f}s baseline"])
     return None
 
 

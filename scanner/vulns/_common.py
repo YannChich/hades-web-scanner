@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import httpx
@@ -93,6 +94,11 @@ def evidence(injector: Injector, payload: str, resp: httpx.Response | None,
 # Injector enumeration (URL params + form fields, deduped by name)
 # ---------------------------------------------------------------------------
 
+def _url_inject(engine: ScanEngine, url: str, param: str, payload: str) -> httpx.Response | None:
+    """Send *payload* in the query parameter *param* of *url*."""
+    return get(engine, inject_param(url, param, payload))
+
+
 def _form_inject(engine: ScanEngine, form, field: str) -> InjectFn:
     def inject(payload: str) -> httpx.Response | None:
         # Refresh hidden tokens (ASP.NET __VIEWSTATE/__EVENTVALIDATION, CSRF) before each submit so a
@@ -126,8 +132,8 @@ def iter_injectors(engine: ScanEngine) -> list[Injector]:
             injectors.append(Injector(
                 label=f"URL parameter '{param}'",
                 param=param,
-                inject=(lambda payload, u=url, p=param: get(engine, inject_param(u, p, payload))),
-                proof=(lambda payload, u=url, p=param: inject_param(u, p, payload)),
+                inject=partial(_url_inject, engine, url, param),
+                proof=partial(inject_param, url, param),
                 url=url,
             ))
 

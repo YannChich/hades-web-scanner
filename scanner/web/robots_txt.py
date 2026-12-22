@@ -221,8 +221,8 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     # Wildcard extension leaks
     for path, _agent in r.disallows:
-        if ("*" in path or "$" in path) and _WILDCARD_EXT.search(path):
-            ext = _WILDCARD_EXT.search(path).group(1)
+        if ("*" in path or "$" in path) and (match := _WILDCARD_EXT.search(path)):
+            ext = match.group(1)
             findings.append(Finding(
                 MODULE, f"robots.txt Wildcard Leaks File Type: .{ext}",
                 f"The rule 'Disallow: {path}' reveals that '.{ext}' files exist on the server.",

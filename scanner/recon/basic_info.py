@@ -39,7 +39,7 @@ def _info(title: str, description: str, raw: dict | None = None) -> Finding:
 def _resolve_ip(hostname: str) -> list[str]:
     try:
         results = socket.getaddrinfo(hostname, None)
-        return list({r[4][0] for r in results})
+        return list({str(r[4][0]) for r in results})
     except socket.gaierror as exc:
         logger.warning(f"basic_info: DNS resolution failed for {hostname}: {exc}")
         return []

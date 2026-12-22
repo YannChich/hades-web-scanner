@@ -36,7 +36,7 @@ COLUMNS: list[str] = [
 
 def _sev_value(f: Finding) -> str:
     sev = getattr(f, "severity", None)
-    return sev.value if hasattr(sev, "value") else str(sev)
+    return str(getattr(sev, "value", sev))
 
 
 def _proof_url(f: Finding) -> str:

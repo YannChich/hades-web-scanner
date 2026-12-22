@@ -11,7 +11,7 @@ of a Severity), so it can be imported freely without creating cycles.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 # Most-severe → least-severe. The canonical order used for sorting and counting.
 SEVERITY_ORDER: list[str] = ["critical", "high", "medium", "low", "info"]
@@ -27,12 +27,16 @@ def severity_rank(value: str) -> int:
 _T = TypeVar("_T")
 
 
-def sort_by_severity(items: Iterable[_T], key: Callable[[_T], str] = lambda f: f.severity.value) -> list[_T]:
+def _severity_of(finding: Any) -> str:
+    return finding.severity.value
+
+
+def sort_by_severity(items: Iterable[_T], key: Callable[[_T], str] = _severity_of) -> list[_T]:
     """Return *items* ordered most-severe first (by ``key`` → severity string)."""
     return sorted(items, key=lambda x: severity_rank(key(x)))
 
 
-def severity_counts(items: Iterable, key: Callable = lambda f: f.severity.value) -> dict[str, int]:
+def severity_counts(items: Iterable, key: Callable[[Any], str] = _severity_of) -> dict[str, int]:
     """Zero-initialised per-severity tally (keys follow SEVERITY_ORDER)."""
     counts = {name: 0 for name in SEVERITY_ORDER}
     for item in items:

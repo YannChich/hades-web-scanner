@@ -33,7 +33,7 @@ FAIL_ON_CHOICES: list[str] = list(reversed(SEVERITY_ORDER))
 
 def _sev_value(f: Finding) -> str:
     sev = getattr(f, "severity", None)
-    return sev.value if hasattr(sev, "value") else str(sev)
+    return str(getattr(sev, "value", sev))
 
 
 def gate_findings(findings: Iterable[Finding], threshold: str | None) -> list[Finding]:

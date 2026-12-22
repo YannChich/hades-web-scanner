@@ -342,7 +342,7 @@ def run(engine: ScanEngine) -> list[Finding]:
             endpoint, disc_resp = url, resp
             break
 
-    if endpoint is None:
+    if endpoint is None or disc_resp is None:
         return [Finding(MODULE, "XML-RPC: No Endpoint Detected",
                         f"Probed {len(_candidates(engine))} conventional XML-RPC path(s); none responded "
                         "as an XML-RPC server.",
