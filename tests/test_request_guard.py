@@ -302,12 +302,12 @@ class TestBrowserFilter:
 
         def launch(**kwargs):
             launched.append(kwargs["args"])
-            return SimpleNamespace(new_context=lambda **kw: context)
+            return SimpleNamespace(new_context=lambda **kw: context, close=lambda: None)
 
         fake = SimpleNamespace(chromium=SimpleNamespace(launch=launch))
         for kwargs in ({}, {"auth_token": "TOK"}, {"scope": rules}):
             with _engine(**kwargs) as eng:
-                browser.launch_context(fake, eng)
+                browser.launch_context(fake, eng)[0].close()
         assert [browser._NO_POPUPS_ARG in args for args in launched] == [False, True, True]
 
     def test_real_chromium_popups_cannot_leave_the_scope(self):

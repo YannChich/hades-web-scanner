@@ -62,9 +62,11 @@ class _Pattern:
     network: ipaddress.IPv4Network | ipaddress.IPv6Network | None = None    # set for a CIDR range
 
     def matches(self, addr: _Address) -> bool:
-        return (self._host_matches(addr.host)
-                and self.port in (None, addr.port)
-                and self._path_matches(addr.path))
+        return self.matches_host(addr) and self._path_matches(addr.path)
+
+    def matches_host(self, addr: _Address) -> bool:
+        """True when the host and port match, whatever the path."""
+        return self._host_matches(addr.host) and self.port in (None, addr.port)
 
     def _host_matches(self, host: str) -> bool:
         if self.network is not None:
@@ -175,6 +177,21 @@ class ScopeRules:
         """
         host = f"[{host}]" if ":" in host else host
         return self.in_scope(f"tcp://{host}:{port}/")
+
+    def host_in_scope(self, netloc: str) -> bool:
+        """True when some URL on *netloc* (``host:port``) may be in scope.
+
+        For an encrypted connection, where the path is unknown: a rule limited to a path neither
+        forbids nor hides the rest of its host.
+        """
+        addr = _parse_address(netloc)
+        if addr is None:
+            return False
+        if any(not p.path and p.matches_host(addr) for p in self.deny):
+            return False
+        return (not self.allow
+                or (self.target is not None and (addr.host, addr.port) == (self.target.host, self.target.port))
+                or any(p.matches_host(addr) for p in self.allow))
 
     def check(self, url: str) -> None:
         """Raise :class:`OutOfScopeError` (and count it) when *url* is out of scope."""

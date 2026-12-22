@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from loguru import logger
 
+from scanner.scope_proxy import ScopeProxy, can_chain
+
 if TYPE_CHECKING:
     from scanner.engine import ScanEngine
     from scanner.scope import ScopeRules
@@ -110,16 +112,41 @@ def launch_context(p: Any, engine: ScanEngine) -> tuple[Any, Any]:
 
     args = [*_LAUNCH_ARGS, _NO_POPUPS_ARG] if filtered else list(_LAUNCH_ARGS)
     launch_kwargs: dict[str, Any] = {"headless": True, "args": args}
-    if getattr(engine, "proxy", None):
-        launch_kwargs["proxy"] = {"server": engine.proxy}
-    browser = p.chromium.launch(**launch_kwargs)
+    upstream = getattr(engine, "proxy", None)
+    if upstream:
+        launch_kwargs["proxy"] = {"server": upstream}
+    scope_proxy = None
+    if scope is not None and can_chain(upstream):
+        scope_proxy = ScopeProxy(scope, upstream)
+        launch_kwargs["proxy"] = {"server": scope_proxy.url}
+    elif scope is not None:
+        logger.warning("browser: only an http:// --proxy can be combined with the scope proxy; WebSockets "
+                       "and shared workers opened by the site are not checked against the scope")
+    try:
+        browser = p.chromium.launch(**launch_kwargs)
+    except Exception:
+        if scope_proxy is not None:
+            scope_proxy.stop()
+        raise
+    if scope_proxy is not None:
+        close_browser = browser.close
+
+        def _close(*args: Any, **kwargs: Any) -> None:
+            try:
+                close_browser(*args, **kwargs)
+            finally:
+                scope_proxy.stop()
+
+        browser.close = _close
 
     ua = ""
     try:
         ua = engine._client.headers.get("User-Agent", "")
     except Exception:  # noqa: BLE001 — UA is best-effort
         ua = ""
-    context = browser.new_context(ignore_https_errors=True, user_agent=ua or None)
+    # Service workers answer and send requests on their own, outside the page filter.
+    context = browser.new_context(ignore_https_errors=True, user_agent=ua or None,
+                                  service_workers="block" if filtered else "allow")
 
     cookie_header = getattr(engine, "cookies", "") or ""
     if cookie_header:
