@@ -904,6 +904,84 @@ class TestFaviconHash:
         findings = run(eng)
         assert findings[0].title == "Favicon Not Found"
 
+    def test_absolute_link_rel_icon_is_followed(self, engine_factory, base_url):
+        """A <link rel=icon> pointing at an absolute URL (e.g. a CDN) is fetched directly."""
+        from scanner.web.favicon_hash import run
+
+        html = '<html><head><link rel="icon" href="https://cdn.x.test/brand.ico"></head></html>'
+        eng = engine_factory({
+            base_url: httpx.Response(200, text=html),
+            "https://cdn.x.test/brand.ico": httpx.Response(
+                200, content=b"\x00\x00\x01\x00brandicon", headers={"content-type": "image/x-icon"}),
+        })
+        f = run(eng)[0]
+        assert f.title.startswith("Favicon Hash:")
+        assert f.raw["path"] == "https://cdn.x.test/brand.ico"
+
+    def test_relative_link_rel_icon_is_normalised(self, engine_factory, base_url):
+        """A relative favicon href is normalised to a rooted path before the fetch."""
+        from scanner.web.favicon_hash import run
+
+        html = '<html><head><link rel="shortcut icon" href="assets/fav.png"></head></html>'
+        eng = engine_factory({
+            base_url: httpx.Response(200, text=html),
+            f"{base_url}/assets/fav.png": httpx.Response(
+                200, content=b"\x89PNG\r\n\x1a\nfav", headers={"content-type": "image/png"}),
+        })
+        f = run(eng)[0]
+        assert f.raw["path"] == "/assets/fav.png"
+        assert isinstance(f.raw["favicon_hash"], int)
+
+    def test_fetch_error_reports_not_retrieved(self, base_url):
+        """A transport error while fetching the favicon degrades to an INFO, never an exception."""
+        from scanner.web.favicon_hash import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path in ("", "/"):
+                    return httpx.Response(200, text="<html></html>")
+                raise httpx.ConnectError("favicon host down")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        f = run(eng)[0]
+        assert f.title == "Favicon Not Retrieved"
+
+    def test_homepage_unreachable_falls_back_to_default_path(self, base_url):
+        """If the homepage can't be parsed for a <link rel=icon>, the probe falls back to
+        /favicon.ico instead of failing."""
+        from scanner.web.favicon_hash import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path in ("", "/"):
+                    raise httpx.ConnectError("homepage down")
+                return httpx.Response(200, content=b"\x00\x00\x01\x00ico",
+                                      headers={"content-type": "image/x-icon"})
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+        f = run(eng)[0]
+        assert f.raw["path"] == "/favicon.ico"
+        assert isinstance(f.raw["favicon_hash"], int)
+
+    def test_known_favicon_is_labelled_and_recommended(self, engine_factory, base_url, monkeypatch):
+        """A favicon whose hash is in the known map is labelled and earns a replace-it recommendation."""
+        from scanner.web import favicon_hash
+
+        content = b"\x00\x00\x01\x00frameworkdefaulticon"
+        known_hash = favicon_hash._shodan_hash(content)
+        monkeypatch.setattr(favicon_hash, "_KNOWN", {known_hash: "AcmeFramework default"})
+        eng = engine_factory({
+            base_url: httpx.Response(200, text="<html></html>"),
+            f"{base_url}/favicon.ico": httpx.Response(
+                200, content=content, headers={"content-type": "image/x-icon"}),
+        })
+        f = favicon_hash.run(eng)[0]
+        assert f.raw["known"] == "AcmeFramework default"
+        assert "AcmeFramework default" in f.description
+        assert "custom icon" in f.recommendation
+
 
 class TestDirScan:
     def _engine(self, base_url, transport, monkeypatch, paths):
