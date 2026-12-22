@@ -58,13 +58,23 @@ _TIME_MAX_PARAMS = 8        # cap the (slow) time-based stage
 _ERROR_RE = [(re.compile(p, re.IGNORECASE), label) for p, label in [
     (r"you have an error in your sql syntax",        "MySQL"),
     (r"mysql_fetch_|mysql_num_rows|warning: mysql",  "MySQL"),
+    # Modern PHP (>=8.1) throws mysqli exceptions by default; the class name is a reliable marker.
+    (r"mysqli_sql_exception|supplied argument is not a valid mysql", "MySQL"),
     (r"ORA-[0-9]{4,5}|quoted string not properly",   "Oracle"),
     (r"SQLite3?::|sqlite_",                          "SQLite"),
+    # Raw SQLite engine errors (no PHP wrapper): distinctive enough not to fire on prose.
+    (r"unrecognized token:|near \"[^\"]*\": syntax error", "SQLite"),
     (r"pg_query\(\)|pg_exec\(\)|postgresql.*error",  "PostgreSQL"),
     (r"unterminated quoted string at or near",       "PostgreSQL"),
+    # The canonical PostgreSQL parse error for an injected quote/metacharacter.
+    (r"syntax error at or near",                     "PostgreSQL"),
     (r"unclosed quotation mark after the character",  "MSSQL"),
     (r"microsoft.*odbc.*sql server|\[Microsoft\]\[ODBC", "MSSQL"),
+    # Canonical SQL Server parse / type-coercion errors raised by injected input.
+    (r"incorrect syntax near|conversion failed when converting", "MSSQL"),
     (r"SQLSTATE\[",                                  "PDO/Generic"),
+    # JDBC surfaces injection as a java.sql.SQL*Exception stack trace.
+    (r"java\.sql\.sql\w*exception",                  "Java/JDBC"),
     (r"DB2 SQL error|dynamic sql error",             "DB2/Firebird"),
 ]]
 

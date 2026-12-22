@@ -1099,6 +1099,40 @@ class TestSqliDetect:
         assert critical, "Expected Critical finding for SQL error in response"
         assert any("sql" in f.title.lower() for f in critical)
 
+    @pytest.mark.parametrize("error_text,expected_db", [
+        # PostgreSQL / MSSQL / SQLite / modern-PHP / JDBC signatures that the error-based stage
+        # previously missed, so a genuinely vulnerable page on those back-ends reported nothing
+        # (2026-12 lab false negative).
+        ('ERROR: syntax error at or near ":"', "PostgreSQL"),
+        ("Incorrect syntax near ')'.", "MSSQL"),
+        ("Conversion failed when converting the varchar value 'x' to data type int.", "MSSQL"),
+        ('unrecognized token: "1\'"', "SQLite"),
+        ("Fatal error: Uncaught mysqli_sql_exception: bad query", "MySQL"),
+        ("java.sql.SQLSyntaxErrorException: You have a bad query", "Java/JDBC"),
+    ])
+    def test_error_based_detects_each_backend(self, base_url, error_text, expected_db):
+        """Each supported DBMS error signature, introduced only by a breaking payload, is a Critical
+        error-based finding tagged with the right back-end."""
+        from scanner.crawler import CrawlResult
+        from scanner.vulns.sqli_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                q = str(request.url)
+                if "%27" in q or "%22" in q or "'" in q or '"' in q:
+                    return httpx.Response(200, text=f"<html><body>{error_text}</body></html>")
+                return httpx.Response(200, text="<html><body>ok, record found</body></html>")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/s?id=1"]))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        findings = run(eng)
+        error_based = [f for f in findings if f.raw.get("technique") == "error-based"]
+        assert error_based, f"expected an error-based finding for {expected_db}"
+        assert error_based[0].severity == Severity.CRITICAL
+        assert error_based[0].raw["database"] == expected_db
+
     def test_preexisting_sql_error_text_is_not_false_positive(self, base_url):
         """A page that always prints SQL-error-like text (clean baseline included) is not SQLi."""
         from scanner.crawler import CrawlResult
