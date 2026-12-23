@@ -24,6 +24,7 @@ import re
 import httpx
 from loguru import logger
 
+from scanner.csp import parse_policies
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "clickjacking"
@@ -50,7 +51,7 @@ def _xfo_ineffective_reason(xfo_raw: str) -> str | None:
     if not val:
         return None
     low = val.lower()
-    if low in _XFO_EFFECTIVE:
+    if _xfo_blocks(val):
         return None
     if low.startswith("allow-from"):
         return ("'ALLOW-FROM' is obsolete — Chrome never supported it and Firefox removed it, so modern "
@@ -58,29 +59,33 @@ def _xfo_ineffective_reason(xfo_raw: str) -> str | None:
     return "this value is not a valid X-Frame-Options directive, so browsers ignore it"
 
 
+def _xfo_blocks(xfo_raw: str) -> bool:
+    """True when browsers refuse to frame the page because of this X-Frame-Options value.
+
+    The header is often sent twice (by the application and by the web server). Repeated values count
+    once; when they contradict each other, browsers refuse framing altogether.
+    """
+    values = {v.strip().lower() for v in xfo_raw.split(",")}
+    return bool(values & set(_XFO_EFFECTIVE))
+
+
 def _frame_ancestors(csp: str) -> list[str] | None:
-    for part in csp.split(";"):
-        toks = part.split()
-        if toks and toks[0].lower() == "frame-ancestors":
-            return [t.lower() for t in toks[1:]]
-    return None
+    """The frame-ancestors list that decides, or None when no policy has the directive.
+
+    With several policies a page is protected as soon as one of them is restrictive.
+    """
+    lists = [p["frame-ancestors"] for p in parse_policies(csp) if "frame-ancestors" in p]
+    return next((fa for fa in lists if _fa_protects(fa)), lists[0] if lists else None)
 
 
 def _fa_protects(fa: list[str]) -> bool:
     """True when a frame-ancestors source list would actually restrict framing.
 
-    'none' blocks all framing; a concrete allowlist ('self' / explicit hosts) protects — but a
-    scheme-wide ('https:'), wildcard ('*', '*.x') or empty source lets arbitrary origins frame the
-    page, which is NOT protection.
+    'none' or an empty list blocks all framing; a concrete allowlist ('self' / explicit hosts)
+    protects — but a scheme-wide ('https:') or wildcard ('*', '*.x') source lets arbitrary origins
+    frame the page, which is NOT protection.
     """
-    if "'none'" in fa:
-        return True
-
-    def _permissive(tok: str) -> bool:
-        return (not tok) or tok == "*" or tok.endswith(":") or "*" in tok
-
-    concrete = [t for t in fa if t]
-    return bool(concrete) and not any(_permissive(t) for t in concrete)
+    return not any(tok.endswith(":") or "*" in tok for tok in fa)
 
 
 def _meta_csp_frame_ancestors(body: str) -> list[str] | None:
@@ -103,15 +108,13 @@ def _meta_csp_frame_ancestors(body: str) -> list[str] | None:
 
 
 def _is_protected(headers: httpx.Headers) -> tuple[bool, str]:
-    """Return (protected, reason)."""
-    xfo = headers.get("x-frame-options", "").strip().lower()
-    if xfo in ("deny", "sameorigin"):
-        return True, f"X-Frame-Options: {xfo.upper()}"
-
+    """Return (protected, reason). A frame-ancestors directive replaces X-Frame-Options entirely:
+    ``X-Frame-Options: DENY`` next to ``frame-ancestors *`` leaves the page framable."""
     fa = _frame_ancestors(headers.get("content-security-policy", ""))
-    if fa is not None and _fa_protects(fa):
-        return True, f"CSP frame-ancestors {' '.join(fa)}"
-    return False, ""
+    if fa is not None:
+        return _fa_protects(fa), f"CSP frame-ancestors {' '.join(fa) or '(empty list)'}"
+    xfo = headers.get("x-frame-options", "").strip()
+    return _xfo_blocks(xfo), f"X-Frame-Options: {xfo.upper()}"
 
 
 def run(engine: ScanEngine) -> list[Finding]:
@@ -141,13 +144,15 @@ def run(engine: ScanEngine) -> list[Finding]:
     # A meta-tag CSP frame-ancestors is ineffective (ignored in a meta policy), so flag it only when
     # it is the *apparent* framing defence: no effective header XFO/CSP backs it up and it would have
     # been protective had it been sent as a response header.
-    meta_fa = _meta_csp_frame_ancestors(resp.text) or []
-    meta_fa_ineffective = fa is None and _fa_protects(meta_fa)
+    meta_list = _meta_csp_frame_ancestors(resp.text)
+    meta_fa = meta_list or []
+    meta_fa_ineffective = fa is None and meta_list is not None and _fa_protects(meta_fa)
+    overridden = _xfo_blocks(xfo_raw)       # it would block framing, had the CSP not replaced it
 
     if ineffective:
         xfo_evidence = f"X-Frame-Options: {xfo_raw} — IGNORED ({ineffective})"
-    elif xfo_raw:
-        xfo_evidence = f"X-Frame-Options: {xfo_raw}"
+    elif overridden:
+        xfo_evidence = f"X-Frame-Options: {xfo_raw} — IGNORED (the CSP has a frame-ancestors directive)"
     else:
         xfo_evidence = "X-Frame-Options header absent"
     evidence = [
@@ -177,6 +182,10 @@ def run(engine: ScanEngine) -> list[Finding]:
         framing_cause = (f"An X-Frame-Options header is present ('{xfo_raw}') but {ineffective}, and no "
                          "restrictive CSP frame-ancestors directive backs it up, so the page can be "
                          "embedded in an attacker-controlled <iframe> despite the apparent protection.")
+    elif overridden:
+        framing_cause = (f"X-Frame-Options is set to '{xfo_raw}', but the CSP directive 'frame-ancestors "
+                         f"{' '.join(fa or [])}' replaces it in browsers and allows other sites, so the page "
+                         "can be embedded in an attacker-controlled <iframe> despite the apparent protection.")
     elif meta_fa_ineffective:
         framing_cause = (
             "The only framing control is a CSP 'frame-ancestors' directive delivered in an HTML "
@@ -192,6 +201,9 @@ def run(engine: ScanEngine) -> list[Finding]:
         recommendation = ("Move the 'frame-ancestors' directive out of the <meta> tag and into a "
                           "'Content-Security-Policy' response header (and/or add 'X-Frame-Options: "
                           "DENY'/SAMEORIGIN) — 'frame-ancestors' has no effect in a meta-delivered CSP.")
+    elif overridden:
+        recommendation = ("Restrict the CSP directive to 'frame-ancestors 'none'' (or 'self' and the exact "
+                          "sites allowed to embed the page), or remove it to let X-Frame-Options apply.")
     else:
         recommendation = ("Add 'X-Frame-Options: DENY' (or SAMEORIGIN) and a "
                           "'Content-Security-Policy: frame-ancestors 'none'' directive. Do not rely on "
@@ -205,7 +217,7 @@ def run(engine: ScanEngine) -> list[Finding]:
         severity=severity,
         recommendation=recommendation,
         raw={"protected": False, "has_password": has_password, "has_form": has_form,
-             "xfo_ineffective": ineffective is not None,
+             "xfo_ineffective": ineffective is not None, "xfo_overridden": overridden,
              "meta_frame_ancestors_ineffective": meta_fa_ineffective,
              "meta_frame_ancestors": " ".join(meta_fa) if meta_fa_ineffective else None,
              "xfo_value": xfo_raw or None, "confidence": "high", "evidence": evidence},

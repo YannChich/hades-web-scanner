@@ -7,6 +7,11 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Fixed
+- **CSP analysis** follows browsers: several policies all apply, a repeated directive is ignored, and hosts,
+  schemes and `'unsafe-inline'` don't count next to `'strict-dynamic'`. Google's recommended strict policy no longer
+  raises warnings, nor do allowlisted hosts limited to a harmless path (`https://www.google.com/recaptcha/`).
+- **`clickjacking`** reports a page whose CSP `frame-ancestors *` cancels `X-Frame-Options: DENY`, and accepts an
+  `X-Frame-Options` header sent twice.
 - **`js_libs`** identifies self-hosted libraries whose file name carries no version (`jquery.min.js`), from the
   version banner of 13 libraries. It used to look for banners in inline scripts only.
 - **`secrets_scan`** really reads source maps: it looked for them among the crawled pages, which never include

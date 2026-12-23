@@ -4,10 +4,12 @@ The expected results marked "browser" were observed in Chromium with the same he
 """
 from __future__ import annotations
 
+import httpx
 import pytest
-import _support  # noqa: F401
+from _support import ScanEngine, Severity
 
 from scanner.csp import parse_policies
+from scanner.web import clickjacking
 from scanner.web.headers_check import _csp_bypassable_sources, _csp_weaknesses
 
 INLINE = "script-src allows 'unsafe-inline'"
@@ -89,3 +91,35 @@ class TestOtherDirectives:
         label = "style-src allows 'unsafe-inline'"
         assert label in _labels("style-src 'unsafe-inline'")
         assert label not in _labels("style-src 'unsafe-inline' 'nonce-n'")
+
+
+class TestFraming:
+    def _run(self, *headers: tuple[str, str]):
+        eng = ScanEngine("https://t", rate_delay=0)
+        eng._client = httpx.Client(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, text="<form></form>", headers=list(headers))))
+        finding, = clickjacking.run(eng)
+        return finding
+
+    @pytest.mark.parametrize("headers, protected", [                            # all observed in Chromium
+        ([("X-Frame-Options", "SAMEORIGIN"), ("X-Frame-Options", "SAMEORIGIN")], True),
+        ([("X-Frame-Options", "DENY"), ("X-Frame-Options", "SAMEORIGIN")], True),
+        ([("X-Frame-Options", "SAMEORIGIN, foo")], True),
+        ([("X-Frame-Options", "foo, bar")], False),
+        ([("X-Frame-Options", "DENY"), ("Content-Security-Policy", "frame-ancestors *")], False),
+        ([("X-Frame-Options", "ALLOWALL"), ("Content-Security-Policy", "frame-ancestors 'none'")], True),
+        ([("Content-Security-Policy", "frame-ancestors")], True),
+        ([("Content-Security-Policy", "frame-ancestors *"),
+          ("Content-Security-Policy", "frame-ancestors 'none'")], True),
+        ([("Content-Security-Policy", "default-src 'self', frame-ancestors 'none'")], True),
+        ([("Content-Security-Policy", "frame-ancestors 'none'; frame-ancestors *")], True),
+    ])
+    def test_same_verdict_as_the_browser(self, headers, protected):
+        assert self._run(*headers).raw["protected"] is protected
+
+    def test_cancelled_x_frame_options_is_explained(self):
+        finding = self._run(("X-Frame-Options", "DENY"), ("Content-Security-Policy", "frame-ancestors https:"))
+        assert finding.severity is Severity.MEDIUM and finding.raw["xfo_overridden"]
+        assert "'frame-ancestors https:' replaces it" in finding.description
+        assert "IGNORED" in finding.raw["evidence"][0]
+        assert "frame-ancestors" in finding.recommendation
