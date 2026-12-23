@@ -15,9 +15,10 @@ XSS/CWE-79 or prototype pollution/CWE-1321, named in the finding).
 
 The module is **passive and detection-only**: it parses the HTML Hades already fetched, extracts the
 library + version from ``<script src>`` and ``<link rel=stylesheet>`` URLs (filenames, CDN path
-segments including the ``@version`` form, WordPress ``?ver=``), and never sends an exploit. To stay low-false-positive it reports **only** a version it confidently
-extracted that falls inside a documented vulnerable range — a library whose version can't be read is
-left unreported.
+segments including the ``@version`` form, WordPress ``?ver=``) and from the version banner at the top of
+the site's own script files, and never sends an exploit. To stay low-false-positive it reports **only**
+a version it confidently extracted that falls inside a documented vulnerable range — a library whose
+version can't be read is left unreported.
 """
 from __future__ import annotations
 
@@ -189,13 +190,28 @@ _COMPILED: list[tuple[_Lib, list[re.Pattern[str]]]] = [
 ]
 
 # Distinctive version banners printed at the top of the (minified) library files. When a library is
-# inlined into the page (or its source was crawled), the ``src`` URL carries no version but the banner
-# still does. Only libraries with an unambiguous banner string are listed here, to stay low-FP.
+# inlined into the page, bundled, or self-hosted as a plain ``jquery.min.js``, the ``src`` URL carries
+# no version but the banner still does. Only unambiguous banners are listed, and each must *open* its
+# comment line: a plug-in saying "Requires jQuery v1.7.2" does not ship jQuery 1.7.2.
+_BANNER_START = r"(?:^[ \t]*\*?|/[/*][*!]*)[ \t]*(?:@license[ \t]+)?"
 _BANNERS: list[tuple[str, re.Pattern[str]]] = [
-    ("jQuery UI", re.compile(r"jQuery UI[ \-]+v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
-    ("jQuery", re.compile(r"jQuery(?: JavaScript Library)? v(\d+\.\d+\.\d+)", re.IGNORECASE)),
-    ("AngularJS", re.compile(r"AngularJS v(\d+\.\d+\.\d+)", re.IGNORECASE)),
-    ("Bootstrap", re.compile(r"Bootstrap v(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    (name, re.compile(_BANNER_START + banner + r"(\d+\.\d+\.\d+)(?![\d.]*\+)", re.IGNORECASE | re.MULTILINE))
+    for name, banner in (
+        ("jQuery UI", r"jQuery UI[ \-]+v?"),
+        ("jQuery", r"jQuery(?: JavaScript Library)? v"),
+        ("jQuery Validation", r"jQuery Validation Plugin[ \-]+v?"),
+        ("AngularJS", r"AngularJS v"),
+        ("Vue", r"Vue\.js v"),
+        ("Bootstrap", r"Bootstrap v"),
+        ("Underscore", r"Underscore\.js "),
+        ("Handlebars", r"handlebars v"),
+        ("DOMPurify", r"DOMPurify "),
+        ("Select2", r"Select2 "),
+        ("TinyMCE", r"TinyMCE version "),
+        ("TinyMCE", r"Copyright \(c\) Tiny Technologies, Inc\.(?:(?!\*/)[\s\S]){0,400}?\* Version: "),   # 5.x
+        ("Moment.js", r"moment\.js\s+//! version : "),
+        ("Axios", r"axios v"),
+    )
 ]
 
 
@@ -242,13 +258,8 @@ def _extract(src: str) -> tuple[str, str] | None:
 
 
 def _extract_banners(text: str) -> list[tuple[str, str]]:
-    """Return (library, version) pairs read from version banners inlined in *text*."""
-    out: list[tuple[str, str]] = []
-    for name, pat in _BANNERS:
-        m = pat.search(text)
-        if m:
-            out.append((name, m.group(1)))
-    return out
+    """Return the distinct (library, version) pairs announced by version banners in *text*."""
+    return list(dict.fromkeys((name, m.group(1)) for name, pat in _BANNERS for m in pat.finditer(text)))
 
 
 def _scripts(soup: BeautifulSoup) -> list[str]:
@@ -301,10 +312,16 @@ def run(engine: ScanEngine) -> list[Finding]:
             detected_versions.add(hit)
             seen.setdefault(hit, (set(), urljoin(url, src)))[0].add(url)
 
-        # Also read version banners inlined in the page / crawled library source.
+        # Also read version banners of libraries inlined in the page.
         for hit in _extract_banners(html):
             detected_versions.add(hit)
             seen.setdefault(hit, (set(), f"inline banner on {url}"))[0].add(url)
+
+    # …and those of the site's own script files, whose name often says nothing about the version.
+    for script_url, script in engine.get_scripts().items():
+        for hit in _extract_banners(script.text):
+            detected_versions.add(hit)
+            seen.setdefault(hit, (set(), f"{script_url} (version banner)"))[0].add(script.page)
 
     findings: list[Finding] = []
     for (name, version), (seen_on, example_src) in sorted(seen.items(), key=lambda item: item[0]):
@@ -328,7 +345,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                 f"The page loads {name} {version}, which is affected by {vuln.cve}: {vuln.summary}. "
                 f"The issue is fixed in {name} {vuln.below} or later. Outdated, vulnerable client-side "
                 "components are OWASP A06:2021; the shipped version was read passively from the "
-                "<script> URL (detection-only, no exploit sent). Whether the flaw is reachable depends "
+                "file's URL or version banner (detection-only, no exploit sent). Whether the flaw is reachable depends "
                 "on how the application uses the library, so confirm against the specific CVE."),
             severity=vuln.severity,
             recommendation=(
@@ -350,7 +367,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                   "None falls in a known-vulnerable range tracked by Hades.")
     elif inspected:
         detail = (f"Inspected {inspected} crawled page(s); no tracked JavaScript library with a readable "
-                  "version was found in the <script> tags.")
+                  "version was found.")
     else:
         detail = "No pages were captured in the crawl, so there was nothing to inspect for JS libraries."
     return [Finding(MODULE, "JavaScript Libraries: No Known-Vulnerable Version Detected", detail,

@@ -3264,6 +3264,56 @@ class TestJsLibs:
         fs = self._run({"https://t/": html})
         assert not self._vuln(fs)
 
+    # First lines of the published files (npm), where the file name alone gives no version.
+    @pytest.mark.parametrize("banner, expected", [
+        ("/*!\n * jQuery JavaScript Library v3.4.1\n * https://jquery.com/", ("jQuery", "3.4.1")),
+        ("/*! jQuery UI - v1.12.1 - 2016-09-14", ("jQuery UI", "1.12.1")),
+        ("/*! jQuery Validation Plugin - v1.19.1 - 6/15/2019", ("jQuery Validation", "1.19.1")),
+        ("/*\n AngularJS v1.7.9\n (c) 2010-2018 Google, Inc.", ("AngularJS", "1.7.9")),
+        ("/*!\n * Vue.js v2.6.14\n * (c) 2014-2021 Evan You", ("Vue", "2.6.14")),
+        ("/*!\n  * Bootstrap v4.3.0 (https://getbootstrap.com/)", ("Bootstrap", "4.3.0")),
+        ("//     Underscore.js 1.9.1\n//     http://underscorejs.org", ("Underscore", "1.9.1")),
+        ("/**!\n\n @license\n handlebars v4.7.6", ("Handlebars", "4.7.6")),
+        ("/*! Select2 4.0.5 | https://github.com/select2/select2", ("Select2", "4.0.5")),
+        ("/* axios v0.21.0 | (c) 2020 by Matt Zabriskie */", ("Axios", "0.21.0")),
+        ("//! moment.js\n//! version : 2.29.1\n//! authors : Tim Wood", ("Moment.js", "2.29.1")),
+        ("/**\n * TinyMCE version 6.0.0 (2022-03-03)\n */", ("TinyMCE", "6.0.0")),
+        ("/**\n * Copyright (c) Tiny Technologies, Inc. All rights reserved.\n * Licensed under the LGPL.\n"
+         " *\n * Version: 5.10.0 (2021-10-11)\n */", ("TinyMCE", "5.10.0")),
+    ])
+    def test_published_banners_are_read(self, banner, expected):
+        from scanner.web.js_libs import _LIBS, _extract_banners
+
+        assert _extract_banners(banner) == [expected]
+        assert expected[0] in {lib.name for lib in _LIBS}
+
+    @pytest.mark.parametrize("text", [
+        "/**\n * @license\n * Lodash lodash.com/license | Underscore.js 1.8.3 underscorejs.org/LICENSE\n */",
+        "/*! my-slider 2.0.0 - requires jQuery v1.7.2 */",
+        "/*\n * jQuery v1.7.2+ needed\n */",
+        'console.log("jQuery v1.7.2 found")',
+    ])
+    def test_mention_of_another_library_is_not_a_banner(self, text):
+        from scanner.web.js_libs import _extract_banners
+
+        assert _extract_banners(text) == []
+
+    def test_self_hosted_library_without_version_in_its_name(self):
+        from scanner.crawler import CrawlResult
+        from scanner.web import js_libs
+
+        def handler(request):
+            return httpx.Response(200, text="/*! jQuery v3.4.1 | (c) JS Foundation */\n!function(){}()",
+                                  headers={"content-type": "text/javascript"})
+
+        eng = ScanEngine("https://t", rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(
+            pages={"https://t/": '<script src="/js/jquery.min.js"></script>'}))
+        eng._client = httpx.Client(transport=httpx.MockTransport(handler))
+        hit = self._vuln(js_libs.run(eng))
+        assert [f.raw["version"] for f in hit] == ["3.4.1"]
+        assert "script: https://t/js/jquery.min.js (version banner)" in hit[0].raw["evidence"]
+
     def test_bootstrap_version_read_from_css_link(self):
         # Bootstrap often ships its version only in the stylesheet URL, not a <script>.
         html = '<link rel="stylesheet" href="/vendor/bootstrap-4.3.0.min.css">'
