@@ -68,6 +68,40 @@ class TestGating:
             assert hd.check(eng, None) == []
 
 
+class TestCheckWithoutAServer:
+    """The verdict → finding mapping, with the socket layer (``_send``) replaced by scripted answers."""
+
+    def _run(self, monkeypatch, answers):
+        from functools import partial
+
+        from scanner.engine import Finding
+
+        calls = iter(answers)
+        monkeypatch.setattr(hd, "_send", lambda target, with_te: next(calls))
+        with ScanEngine("https://t.com", rate_delay=0, exploit=True) as eng:
+            return hd.check(eng, partial(Finding, "http2_check"))
+
+    def test_tolerated_is_a_low_unverified_indicator(self, monkeypatch):
+        # order per round: (baseline, probe); both rounds identical 200 → tolerated
+        (finding,) = self._run(monkeypatch, [200, 200, 200, 200])
+        assert finding.severity is Severity.LOW and "Tolerates" in finding.title
+        assert finding.cwe == "CWE-444" and finding.verified is False
+        assert finding.raw["h2_te_posture"] == "tolerated" and finding.raw["confidence"] == "low"
+        assert finding.raw["baseline"] == ["200", "200"] and finding.raw["probe"] == ["200", "200"]
+
+    def test_rejected_is_info(self, monkeypatch):
+        (finding,) = self._run(monkeypatch, [200, hd._REFUSED, 200, 400])
+        assert finding.severity is Severity.INFO and "Rejects" in finding.title
+        assert finding.raw["h2_te_posture"] == "rejected" and finding.raw["confidence"] == "medium"
+
+    def test_inconclusive_emits_nothing(self, monkeypatch):
+        # baseline disagrees between rounds → no stable valid answer to compare against
+        assert self._run(monkeypatch, [200, 200, 500, 200]) == []
+
+    def test_a_single_none_answer_is_inconclusive(self, monkeypatch):
+        assert self._run(monkeypatch, [None, None, None, None]) == []
+
+
 @pytest.fixture(scope="module")
 def server_cert(tmp_path_factory):
     from cryptography import x509
