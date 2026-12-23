@@ -44,6 +44,9 @@ class TestScriptUrls:
         html = '<base href="/static/"><script src="app.js"></script>'
         assert script_urls(html, "https://t/deep/page") == ["https://t/static/app.js"]
 
+    def test_malformed_page_url_yields_nothing(self):
+        assert script_urls('<script src="/a.js"></script>', "http://[/bad") == []
+
     def test_malformed_reference_is_skipped(self):
         html = '<script src="http://[bad/x.js"></script><script src="/ok.js"></script>'
         assert script_urls(html, "https://t/") == ["https://t/ok.js"]
