@@ -7,6 +7,10 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Fixed
+- **`js_libs`** identifies self-hosted libraries whose file name carries no version (`jquery.min.js`), from the
+  version banner of 13 libraries. It used to look for banners in inline scripts only.
+- **`secrets_scan`** really reads source maps: it looked for them among the crawled pages, which never include
+  scripts. `js_recon`, `js_libs` and `secrets_scan` now share one download of the site's scripts.
 - **Scope in the headless browser.** Popups, WebSockets, shared workers and service workers opened by the site
   could reach out-of-scope hosts. A scoped browser pass now goes through a local proxy that refuses them. Only an
   `http://` `--proxy` can be combined with it; with another kind, Hades warns that these are not checked.
@@ -26,6 +30,9 @@ JSON report backward-compatible.
 - **`dns_check`** examines the registrable domain, and no longer reports a failed lookup as a missing record.
 
 ### Added
+- **`sourcemap_exposure`** — reports source maps served in production: LOW when they embed the site's own code,
+  INFO when they only name files or cover public libraries. Outside the passive profile and safe mode, it also
+  tries `<script>.map` for scripts that announce none. CWE-540.
 - **`dns_check` — SPF lookup limit**: flags a record needing more than 10 DNS lookups, includes counted.
 - **`http2_check` — H2.TE front-end posture** (`--exploit`): checks whether an HTTP/2 front-end refuses a
   `transfer-encoding` header, using a self-consistent request that cannot desynchronise a connection. The

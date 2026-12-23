@@ -1,4 +1,4 @@
-"""Source maps: discovery and parsing (scanner/source_maps.py)."""
+"""Source maps: discovery and parsing (scanner/source_maps.py) and the sourcemap_exposure module."""
 from __future__ import annotations
 
 import base64
@@ -7,13 +7,14 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
-from _support import ScanEngine
+from _support import ScanEngine, Severity
 
 import config
 from scanner import source_maps
 from scanner.crawler import CrawlResult
 from scanner.scripts import Script
-from scanner.source_maps import SourceFile, parse, reference
+from scanner.source_maps import SourceFile, SourceMap, parse, reference
+from scanner.web import sourcemap_exposure
 
 
 def _map(sources, contents=None, **extra) -> dict:
@@ -151,3 +152,74 @@ class TestCollect:
         for i in range(4):
             files |= {f"/{i}.js": "a()", f"/{i}.js.map": json.dumps(_map(["a.ts"]))}
         assert len(_engine(files).get_source_maps()) == 2
+
+
+class TestSourcemapExposure:
+    def _run(self, *maps: SourceMap):
+        eng = MagicMock()
+        eng.get_source_maps.return_value = list(maps)
+        eng.get_scripts.return_value = {}
+        return sourcemap_exposure.run(eng)
+
+    def _source_map(self, files, script="https://t/js/app.js"):
+        return SourceMap(script + ".map", _script(url=script),
+                         tuple(SourceFile(path, content) for path, content in files.items()))
+
+    def test_embedded_code_is_low_and_verified(self):
+        finding, = self._run(self._source_map({
+            "webpack://shop/./src/cart.ts": "// TODO remove admin bypass",
+            "webpack://shop/./node_modules/react/index.js": "module.exports={}",
+            "webpack://shop/webpack/bootstrap": "var x",
+        }))
+        assert finding.severity is Severity.LOW and finding.verified and finding.cwe == "CWE-540"
+        assert finding.raw["files"] == ["./src/cart.ts"]
+        assert finding.poc == 'curl -sk "https://t/js/app.js.map"'
+        assert "TODO" not in str(finding.raw)
+
+    def test_paths_only_is_info(self):
+        finding, = self._run(self._source_map({"src/cart.ts": None}))
+        assert finding.severity is Severity.INFO
+        assert finding.raw["files"] == ["src/cart.ts"] and "1 of the site's own" in finding.description
+
+    @pytest.mark.parametrize("name", [
+        "bootstrap.min.js", "bootstrap.bundle.min.js", "jquery-3.7.1.slim.min.js", "vue.global.prod.js",
+        "react-dom.production.min.js", "moment-with-locales.min.js", "bootstrap@5.3.3.min.js",
+    ])
+    def test_public_library_is_info(self, name):
+        finding, = self._run(self._source_map({"../../js/src/alert.js": "code"}, f"https://t/vendor/{name}"))
+        assert finding.severity is Severity.INFO and finding.raw["files"] == []
+
+    @pytest.mark.parametrize("name", ["vue-app.js", "jquery-checkout.js", "bootstrap-custom.js", "main.min.js"])
+    def test_own_script_with_a_library_like_name_is_low(self, name):
+        finding, = self._run(self._source_map({"src/a.js": "code"}, f"https://t/js/{name}"))
+        assert finding.severity is Severity.LOW
+
+    @pytest.mark.parametrize("path", [
+        "file:///home/ci/shop/src/a.ts", "webpack:////Users/jane/shop/a.ts", "C:\\work\\shop\\a.ts",
+    ])
+    def test_build_machine_path_is_reported(self, path):
+        finding, = self._run(self._source_map({path: "code", "src/b.ts": "code"}))
+        assert len(finding.raw["build_paths"]) == 1
+        assert any(line.startswith("build machine path: ") for line in finding.raw["evidence"])
+
+    def test_inline_map_has_no_url_to_replay(self):
+        finding, = self._run(SourceMap("", _script(), (SourceFile("src/a.ts", "code"),)))
+        assert finding.poc == "" and "(inline source map)" in finding.raw["evidence"][0]
+
+    def test_both_kinds_are_reported_separately(self):
+        findings = self._run(self._source_map({"src/a.ts": "code"}),
+                             self._source_map({"a.js": "code"}, "https://t/bootstrap.min.js"))
+        assert [f.severity for f in findings] == [Severity.LOW, Severity.INFO]
+
+    def test_long_lists_are_shortened_in_the_evidence(self):
+        finding, = self._run(*(self._source_map({f"src/{i}.ts": "x"}, f"https://t/{i}.js") for i in range(12)))
+        assert "… and 4 more map(s)" in finding.raw["evidence"]
+        assert finding.raw["file_count"] == 12 and len(finding.raw["maps"]) == 12
+
+    def test_nothing_exposed_is_info(self):
+        finding, = self._run()
+        assert finding.severity is Severity.INFO and "None Exposed" in finding.title
+
+    def test_registered(self):
+        assert "scanner.web.sourcemap_exposure" in config.PROFILE_MODULES["passive"]
+        assert config.FINDING_TAXONOMY["sourcemap_exposure"]["cwe"] == "CWE-540"

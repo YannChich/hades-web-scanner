@@ -110,6 +110,7 @@ _WEB_PASSIVE: list[str] = [
     "scanner.web.error_disclosure",
     "scanner.web.sri_check",
     "scanner.web.js_libs",
+    "scanner.web.sourcemap_exposure",
     "scanner.web.secrets_scan",
     "scanner.web.dir_listing",
     "scanner.web.blacklist_check",
@@ -332,6 +333,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "error_disclosure":  {"cwe": "CWE-209", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1592"]},
     "sri_check":         {"cwe": "CWE-353", "owasp": "A08:2021 Software and Data Integrity Failures","mitre": ["T1195.002"]},
     "js_libs":           {"cwe": "CWE-1104","owasp": "A06:2021 Vulnerable and Outdated Components",  "mitre": ["T1592.002"]},
+    "sourcemap_exposure": {"cwe": "CWE-540", "owasp": "A05:2021 Security Misconfiguration",         "mitre": ["T1592.002"]},
     # ── External-tool integrations ──
     "nmap_scan":         {"cwe": "CWE-668", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1046"]},
 }
@@ -498,6 +500,7 @@ MODULE_REDTEAM_MAP: dict[str, list[str]] = {
     "error_disclosure":  ["nuclei"],
     "sri_check":         ["nuclei"],
     "js_libs":           ["retire.js", "nuclei"],
+    "sourcemap_exposure": ["nuclei"],
     "secrets_scan":      ["truffleHog", "GitHarvester"],
     "debug_endpoints":   ["nuclei"],
     "openapi_discovery": ["nuclei"],
