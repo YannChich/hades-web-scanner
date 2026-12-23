@@ -34,7 +34,7 @@ class _Handler(socketserver.BaseRequestHandler):
         server = self.server
         server.origins.append(headers["origin"])
         if server.only_origin and headers["origin"] != server.only_origin:
-            self.request.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            self.request.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
             return
         digest = hashlib.sha1((headers["sec-websocket-key"] + websocket_detect._WS_GUID).encode()).digest()
         accept = base64.b64encode(digest)
