@@ -18,6 +18,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
+from scanner.csp import Policy, parse_policies, sources
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "headers_check"
@@ -55,28 +56,30 @@ def _missing(label: str, header: str, severity: Severity, rec: str) -> Finding:
 # Content-Security-Policy — deep analysis
 # ---------------------------------------------------------------------------
 
-def _parse_csp(value: str) -> dict[str, list[str]]:
-    directives: dict[str, list[str]] = {}
-    for part in value.split(";"):
-        toks = part.split()
-        if toks:
-            directives[toks[0].lower()] = [t.lower() for t in toks[1:]]
-    return directives
-
-
-# Hosts that are widely known to serve JSONP endpoints or a copy of AngularJS — allowlisting any of
-# them in script-src lets an attacker run arbitrary script *within* an otherwise strict-looking policy
-# (the classic Google "CSP Evaluator" bypass). The policy can forbid 'unsafe-inline' and still be
-# trivially defeated. Matched by host suffix so a subdomain (ajax.googleapis.com) and a wildcard
-# (*.googleapis.com) both trigger. Kept to a focused, well-established set to stay low false-positive.
-_CSP_BYPASSABLE_HOSTS: tuple[str, ...] = (
-    "ajax.googleapis.com", "www.google.com", "www.googleapis.com", "apis.google.com",
-    "accounts.google.com", "gstatic.com", "googletagmanager.com",      # JSONP / Angular on Google CDNs
-    "cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com",           # host every AngularJS version
-    "ajax.aspnetcdn.com", "ajax.microsoft.com",                        # Microsoft AJAX CDN (JSONP)
-    "maxcdn.bootstrapcdn.com", "stackpath.bootstrapcdn.com",
-    "yandex.st", "api.vk.com",                                         # known JSONP endpoints
-)
+# Hosts that serve a copy of AngularJS or a JSONP endpoint: allowlisting one in script-src lets an
+# attacker run arbitrary script *within* an otherwise strict-looking policy. Each comes with the paths of
+# such files, because a source limited to another path is safe: Google's own reCAPTCHA instructions ask
+# for ``https://www.google.com/recaptcha/``. With no known path, only the whole host is flagged.
+# Kept to a focused, well-established set, in line with Google's CSP Evaluator.
+_CSP_BYPASSES: dict[str, tuple[str, ...]] = {
+    "ajax.googleapis.com": ("/ajax/libs/angularjs/1.8.2/angular.min.js",),
+    "cdnjs.cloudflare.com": ("/ajax/libs/angular.js/1.8.2/angular.min.js",),
+    "cdn.jsdelivr.net": ("/npm/angular@1.8.2/angular.min.js",),
+    "unpkg.com": ("/angular@1.8.2/angular.min.js",),
+    "gstatic.com": ("/fsn/angular_js-bundle1.js",),
+    "www.gstatic.com": ("/fsn/angular_js-bundle1.js",),
+    "yandex.st": ("/angularjs/1.2.16/angular-cookies.min.js",),
+    "yastatic.net": ("/angularjs/1.2.23/angular.min.js",),
+    "ajax.aspnetcdn.com": (), "ajax.microsoft.com": (),
+    "www.google.com": ("/complete/search", "/tools/feedback/escalation-options"),
+    "www.googleapis.com": ("/customsearch/v1",),
+    "maps.googleapis.com": ("/maps/api/js/geophotoservice.getmetadata",),
+    "accounts.google.com": ("/o/oauth2/revoke",),
+    "apis.google.com": (),
+    "googletagmanager.com": ("/gtm/js",),
+    "www.googletagmanager.com": ("/gtm/js",),
+    "api.vk.com": ("/method/wall.get",),
+}
 
 
 def _csp_host_of(source: str) -> str | None:
@@ -102,99 +105,143 @@ def _csp_host_of(source: str) -> str | None:
     return s or None
 
 
+def _csp_path_of(source: str) -> str:
+    """The path a CSP host source is limited to, or '' when it covers the whole host."""
+    path = source.partition("://")[2] or source.removeprefix("//")
+    path = path.partition("/")[2]
+    return f"/{path}" if path else ""
+
+
 def _csp_bypassable_sources(script_src: list[str]) -> list[str]:
-    """Return the allowlisted host sources that are known-bypassable (JSONP / AngularJS hosts)."""
-    hits: list[str] = []
-    for src in script_src:
-        host = _csp_host_of(src)
-        if not host:
-            continue
-        # Match the exact host, a subdomain of a bypassable host, or a wildcard (*.googleapis.com →
-        # host 'googleapis.com') that *covers* a bypassable subdomain such as ajax.googleapis.com.
-        if any(host == b or host.endswith("." + b) or b.endswith("." + host)
-               for b in _CSP_BYPASSABLE_HOSTS):
-            hits.append(src)
-    return hits
+    """Return the allowlisted sources that cover a known AngularJS copy or JSONP endpoint."""
+    def reaches(source: str, host: str, gadgets: tuple[str, ...]) -> bool:
+        allowed = _csp_host_of(source)
+        if not allowed:
+            return False
+        wildcard = "*." in source
+        if not (host.endswith("." + allowed) if wildcard else host == allowed):
+            return False
+        path = _csp_path_of(source)
+        # A path ending with a slash covers what is below it; any other names one file.
+        return not path or any(g.startswith(path) if path.endswith("/") else g == path for g in gadgets) \
+            or (bool(gadgets) and "angular" in path)
+
+    return [src for src in script_src
+            if any(reaches(src, host, gadgets) for host, gadgets in _CSP_BYPASSES.items())]
 
 
-def _csp_weaknesses(value: str) -> list[tuple[Severity, str, str]]:
+_Weakness = tuple[Severity, str, str]
+
+
+def _script_weaknesses(policy: Policy) -> list[_Weakness] | None:
+    """What a policy lets through as script, or None when it doesn't control scripts at all."""
+    elements = sources(policy, "script-src-elem", "script-src", "default-src")
+    handlers = sources(policy, "script-src-attr", "script-src", "default-src")
+    evals = sources(policy, "script-src", "default-src")
+    if elements is None:
+        return None
+    out: list[_Weakness] = []
+
+    def add(label: str, rec: str) -> None:
+        out.append((Severity.MEDIUM, label, rec))
+
+    def allows_inline(source_list: list[str]) -> bool:
+        # A nonce, a hash or 'strict-dynamic' makes browsers ignore 'unsafe-inline', which strict
+        # policies keep on purpose for the oldest ones.
+        return "'unsafe-inline'" in source_list and not _is_strict(source_list)
+
+    if allows_inline(elements) or allows_inline(handlers or []):
+        add("script-src allows 'unsafe-inline'",
+            "Remove 'unsafe-inline' from script-src; use nonces or hashes for inline scripts.")
+    if "'unsafe-eval'" in (evals or []):
+        add("script-src allows 'unsafe-eval'",
+            "Remove 'unsafe-eval'; avoid eval()/new Function() and dynamic code.")
+    if "'strict-dynamic'" in elements:
+        return out                       # browsers ignore every host and scheme of the list
+    if {"*", "http://*", "https://*"} & set(elements):
+        add("script-src is wildcard (*)",
+            "Replace '*' with an explicit allowlist of trusted script origins.")
+    if "https:" in elements or "http:" in elements:
+        add("script-src allows a scheme-wide source (https:/http:)",
+            "A scheme source like 'https:' lets ANY host over that scheme serve scripts — replace it "
+            "with an explicit host allowlist.")
+    if "data:" in elements:
+        add("script-src allows data: URIs",
+            "Remove data: from script-src — it enables trivial XSS payloads.")
+    bypassable = _csp_bypassable_sources(elements)
+    if bypassable:
+        shown = ", ".join(bypassable[:4]) + ("…" if len(bypassable) > 4 else "")
+        add("script-src allowlists a JSONP/AngularJS-capable host",
+            f"The script-src allowlist includes bypassable source(s) ({shown}): these origins host "
+            "JSONP endpoints or a copy of AngularJS, so an attacker can execute arbitrary script "
+            "even though 'unsafe-inline' is absent. Drop them and switch to a nonce/hash with "
+            "'strict-dynamic', which ignores the host allowlist in modern browsers.")
+    return out
+
+
+def _is_strict(source_list: list[str]) -> bool:
+    """True when scripts are controlled by a nonce, a hash or 'strict-dynamic'."""
+    return any(s == "'strict-dynamic'" or s.startswith(("'nonce-", "'sha")) for s in source_list)
+
+
+def _other_weaknesses(policy: Policy) -> list[_Weakness]:
+    """The protections one policy doesn't provide, scripts and styles aside."""
+    out: list[_Weakness] = []
+    if "default-src" not in policy:
+        out.append((Severity.MEDIUM, "no default-src fallback",
+                    "Add a restrictive default-src (e.g. default-src 'self') as a fallback for unset "
+                    "directives."))
+    if "form-action" not in policy:
+        out.append((Severity.LOW, "no form-action directive",
+                    "Add form-action 'self' so forms cannot be made to submit to an attacker-controlled "
+                    "endpoint."))
+    if sources(policy, "object-src", "default-src") not in ([], ["'none'"]):
+        out.append((Severity.LOW, "object-src is not 'none'",
+                    "Set object-src 'none' to block plugins (Flash/Java) used in some XSS vectors."))
+    if "base-uri" not in policy:
+        out.append((Severity.LOW, "no base-uri directive",
+                    "Add base-uri 'none' (or 'self') to prevent <base> tag injection."))
+    if "frame-ancestors" not in policy:
+        out.append((Severity.LOW, "no frame-ancestors directive",
+                    "Add frame-ancestors 'none' or 'self' to defend against clickjacking via CSP."))
+    return out
+
+
+def _common_weaknesses(per_policy: list[list[_Weakness]]) -> list[_Weakness]:
+    """The weaknesses every policy shares: one that a single policy closes is closed."""
+    if not per_policy:
+        return []
+    first, *others = per_policy
+    return [w for w in first if all(w[1] in {label for _, label, _ in other} for other in others)]
+
+
+def _csp_weaknesses(value: str) -> list[_Weakness]:
     """Return every weakness in a CSP value as ``(severity, label, recommendation)`` tuples.
 
     Pure analysis with no Finding construction, so the same logic can back both the enforcing-policy
     audit (``_check_csp``) and the Report-Only/enforcing split comparison (``_check_csp_report_only_split``).
     """
-    d = _parse_csp(value)
-    out: list[tuple[Severity, str, str]] = []
+    policies = parse_policies(value)
+    out = _common_weaknesses([w for w in map(_script_weaknesses, policies) if w is not None])
+    styles = [s for s in (sources(p, "style-src", "default-src") for p in policies) if s is not None]
+    if styles and all("'unsafe-inline'" in s and not _is_strict(s) for s in styles):
+        out.append((Severity.LOW, "style-src allows 'unsafe-inline'",
+                    "Avoid 'unsafe-inline' in style-src; prefer nonces/hashes for inline styles."))
+    out += _common_weaknesses([_other_weaknesses(p) for p in policies])
 
-    def add(sev, label, rec):
-        out.append((sev, label, rec))
-
-    script_src = d.get("script-src", d.get("default-src", []))
-    has_nonce_or_hash = any(s.startswith(("'nonce-", "'sha")) for s in script_src)
-
-    if "default-src" not in d:
-        add(Severity.MEDIUM, "no default-src fallback",
-            "Add a restrictive default-src (e.g. default-src 'self') as a fallback for unset directives.")
-    if "'unsafe-inline'" in script_src and not has_nonce_or_hash:
-        add(Severity.MEDIUM, "script-src allows 'unsafe-inline'",
-            "Remove 'unsafe-inline' from script-src; use nonces or hashes for inline scripts.")
-    if "'unsafe-eval'" in script_src:
-        add(Severity.MEDIUM, "script-src allows 'unsafe-eval'",
-            "Remove 'unsafe-eval'; avoid eval()/new Function() and dynamic code.")
-    if "*" in script_src:
-        add(Severity.MEDIUM, "script-src is wildcard (*)",
-            "Replace '*' with an explicit allowlist of trusted script origins.")
-    if "https:" in script_src or "http:" in script_src:
-        add(Severity.MEDIUM, "script-src allows a scheme-wide source (https:/http:)",
-            "A scheme source like 'https:' lets ANY host over that scheme serve scripts — replace it "
-            "with an explicit host allowlist.")
-    if "data:" in script_src:
-        add(Severity.MEDIUM, "script-src allows data: URIs",
-            "Remove data: from script-src — it enables trivial XSS payloads.")
-    # Allowlist-bypass: a policy can forbid 'unsafe-inline' and still be trivially defeated if it
-    # allowlists a host that serves JSONP or AngularJS. 'strict-dynamic' tells modern browsers to
-    # ignore the host allowlist entirely, so the bypass no longer applies — don't flag it then.
-    if "'strict-dynamic'" not in script_src:
-        bypassable = _csp_bypassable_sources(script_src)
-        if bypassable:
-            shown = ", ".join(bypassable[:4]) + ("…" if len(bypassable) > 4 else "")
-            add(Severity.MEDIUM, "script-src allowlists a JSONP/AngularJS-capable host",
-                f"The script-src allowlist includes bypassable source(s) ({shown}): these origins host "
-                "JSONP endpoints or a copy of AngularJS, so an attacker can execute arbitrary script "
-                "even though 'unsafe-inline' is absent. Drop them and switch to a nonce/hash with "
-                "'strict-dynamic', which ignores the host allowlist in modern browsers.")
-    style_src = d.get("style-src", d.get("default-src", []))
-    if "'unsafe-inline'" in style_src:
-        add(Severity.LOW, "style-src allows 'unsafe-inline'",
-            "Avoid 'unsafe-inline' in style-src; prefer nonces/hashes for inline styles.")
-    if "form-action" not in d:
-        add(Severity.LOW, "no form-action directive",
-            "Add form-action 'self' so forms cannot be made to submit to an attacker-controlled endpoint.")
-    if "object-src" not in d or "'none'" not in d.get("object-src", []):
-        add(Severity.LOW, "object-src is not 'none'",
-            "Set object-src 'none' to block plugins (Flash/Java) used in some XSS vectors.")
-    if "base-uri" not in d:
-        add(Severity.LOW, "no base-uri directive",
-            "Add base-uri 'none' (or 'self') to prevent <base> tag injection.")
-    if "frame-ancestors" not in d:
-        add(Severity.LOW, "no frame-ancestors directive",
-            "Add frame-ancestors 'none' or 'self' to defend against clickjacking via CSP.")
     # Trusted Types — the modern DOM-XSS sink defence (`require-trusted-types-for 'script'`). Only
     # surfaced when the policy ALREADY invests in strong script control (a nonce/hash or
     # 'strict-dynamic' script-src and no MEDIUM-severity weakness so far), so a site that has clearly
     # hardened its CSP is nudged toward the one DOM-XSS hardening it still lacks. Deliberately low-FP:
     # never fires on a weak or absent CSP, where the bigger script-src gaps dominate the report.
-    strong_script_src = bool(script_src) and (
-        has_nonce_or_hash or "'strict-dynamic'" in script_src
-    )
-    no_medium_weakness = not any(sev == Severity.MEDIUM for sev, _, _ in out)
-    require_tt = d.get("require-trusted-types-for", [])
-    if strong_script_src and no_medium_weakness and "'script'" not in require_tt:
-        add(Severity.LOW, "no Trusted Types enforcement",
+    strict = any(_is_strict(sources(p, "script-src-elem", "script-src", "default-src") or []) for p in policies)
+    enforced = any("'script'" in p.get("require-trusted-types-for", []) for p in policies)
+    if strict and not enforced and not any(sev is Severity.MEDIUM for sev, _, _ in out):
+        out.append((Severity.LOW, "no Trusted Types enforcement",
             "The CSP has strong script control (nonce/hash or 'strict-dynamic') but does not enforce "
             "Trusted Types. Add require-trusted-types-for 'script' (and a trusted-types policy "
             "allowlist) so the browser blocks unsafe assignments to DOM-XSS sinks (innerHTML, "
-            "document.write, script.src, eval) — defence-in-depth against DOM-based XSS (CWE-79).")
+            "document.write, script.src, eval) — defence-in-depth against DOM-based XSS (CWE-79)."))
     return out
 
 
@@ -298,8 +345,8 @@ def _check_hsts(value: str, is_https: bool) -> list[Finding]:
 # Simple headers
 # ---------------------------------------------------------------------------
 
-def _check_xfo(value: str, csp: dict[str, list[str]]) -> list[Finding]:
-    csp_covers = "frame-ancestors" in csp
+def _check_xfo(value: str, policies: list[Policy]) -> list[Finding]:
+    csp_covers = any("frame-ancestors" in policy for policy in policies)
     if not value:
         if csp_covers:
             return [_f("X-Frame-Options: Missing (covered by CSP frame-ancestors)",
@@ -522,7 +569,6 @@ def run(engine: ScanEngine) -> list[Finding]:
     headers = resp.headers
     is_https = urlparse(engine.url).scheme == "https"
     csp_value = headers.get("content-security-policy", "")
-    csp_parsed = _parse_csp(csp_value) if csp_value else {}
 
     findings: list[Finding] = []
 
@@ -555,7 +601,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     findings += _check_hsts(headers.get("strict-transport-security", ""), is_https)
 
     # X-Frame-Options (CSP-aware)
-    findings += _check_xfo(headers.get("x-frame-options", ""), csp_parsed)
+    findings += _check_xfo(headers.get("x-frame-options", ""), parse_policies(csp_value))
 
     # X-Content-Type-Options
     findings += _check_simple(

@@ -1,0 +1,91 @@
+"""CSP and framing rules (scanner/csp.py, headers_check, clickjacking).
+
+The expected results marked "browser" were observed in Chromium with the same headers.
+"""
+from __future__ import annotations
+
+import pytest
+import _support  # noqa: F401
+
+from scanner.csp import parse_policies
+from scanner.web.headers_check import _csp_bypassable_sources, _csp_weaknesses
+
+INLINE = "script-src allows 'unsafe-inline'"
+EVAL = "script-src allows 'unsafe-eval'"
+WILDCARD = "script-src is wildcard (*)"
+SCHEME = "script-src allows a scheme-wide source (https:/http:)"
+BYPASS = "script-src allowlists a JSONP/AngularJS-capable host"
+
+
+def _labels(value: str) -> set[str]:
+    return {label for _, label, _ in _csp_weaknesses(value)}
+
+
+class TestParsePolicies:
+    def test_commas_separate_policies_and_first_directive_wins(self):
+        assert parse_policies("Script-Src 'self'; script-src *; ,, frame-ancestors") == [
+            {"script-src": ["'self'"]}, {"frame-ancestors": []}]
+
+    def test_empty(self):
+        assert parse_policies("") == []
+
+
+class TestScriptControl:
+    def test_recommended_strict_policy_is_clean(self):  # browser: only the nonced script runs
+        value = ("script-src 'nonce-r4nd0m' 'strict-dynamic' https: http: * 'unsafe-inline'; "
+                 "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
+                 "require-trusted-types-for 'script'")
+        assert _labels(value) == set()
+
+    @pytest.mark.parametrize("value, expected", [
+        ("script-src 'none'; script-src *", set()),                                          # browser
+        ("script-src 'none'; script-src-elem 'unsafe-inline' *", {INLINE, WILDCARD}),        # browser
+        ("script-src 'unsafe-inline' 'self'; script-src-attr 'none'", {INLINE}),             # browser
+        ("script-src 'self'; script-src-attr 'unsafe-inline'", {INLINE}),
+        ("script-src * 'unsafe-inline', script-src 'nonce-n'", set()),                       # browser
+        ("script-src 'unsafe-inline', frame-ancestors 'none'", {INLINE}),
+        ("script-src 'unsafe-inline', script-src https:", set()),
+        ("default-src 'unsafe-inline' https:", {INLINE, SCHEME}),
+        ("script-src 'nonce-n' 'strict-dynamic' 'unsafe-eval'", {EVAL}),
+        ("script-src https://*", {WILDCARD}),
+    ])
+    def test_what_the_browser_lets_through(self, value, expected):
+        assert _labels(value) & {INLINE, EVAL, WILDCARD, SCHEME, BYPASS} == expected
+
+
+class TestBypassableHosts:
+    @pytest.mark.parametrize("source", [
+        "https://www.google.com/recaptcha/", "https://www.gstatic.com/recaptcha/", "https://unpkg.com/vue@3.4.0/",
+        "https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js",
+        "googleapis.com", "fonts.gstatic.com", "https://apis.google.com/js/platform.js", "'self'",
+    ])
+    def test_source_that_reaches_no_gadget(self, source):
+        assert _csp_bypassable_sources([source]) == []
+
+    @pytest.mark.parametrize("source", [
+        "cdnjs.cloudflare.com", "https://cdnjs.cloudflare.com/ajax/libs/", "https://cdn.jsdelivr.net/npm/",
+        "*.googleapis.com", "https://ajax.googleapis.com/ajax/libs/angularjs/1.6.0/angular.min.js",
+        "//unpkg.com", "https://www.google.com:443/", "https://apis.google.com",
+    ])
+    def test_source_that_reaches_one(self, source):
+        assert _csp_bypassable_sources([source]) == [source]
+
+
+class TestOtherDirectives:
+    def test_object_src_falls_back_to_default_src(self):
+        assert "object-src is not 'none'" not in _labels("default-src 'none'")
+        assert "object-src is not 'none'" in _labels("default-src 'self'")
+        assert "object-src is not 'none'" in _labels("default-src 'none'; object-src 'self'")
+
+    def test_directive_set_by_any_policy_counts(self):
+        assert "no base-uri directive" not in _labels("default-src 'self', base-uri 'none'")
+
+    def test_trusted_types_may_come_from_another_policy(self):
+        strict = "default-src 'none'; script-src 'nonce-n'"
+        assert "no Trusted Types enforcement" in _labels(strict)
+        assert "no Trusted Types enforcement" not in _labels(f"{strict}, require-trusted-types-for 'script'")
+
+    def test_unsafe_inline_style_is_ignored_next_to_a_nonce(self):
+        label = "style-src allows 'unsafe-inline'"
+        assert label in _labels("style-src 'unsafe-inline'")
+        assert label not in _labels("style-src 'unsafe-inline' 'nonce-n'")
