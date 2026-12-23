@@ -6,8 +6,12 @@ Two discovery sources are merged:
   • Passive — Certificate Transparency logs via crt.sh (reveals sub-domains that were never
               guessable, with no requests to the target).
 
-Every discovered sub-domain that resolves is then probed for a dangling-DNS / sub-domain
-takeover. To avoid false positives, a takeover is only reported when BOTH hold:
+A sub-domain that does NOT resolve is still interesting when it has a CNAME: the alias points at a name
+that no longer exists. If whoever asks first can create that name again (a deleted Azure site, an
+expired domain), the sub-domain can be taken over, so these are checked through DNS alone.
+
+Every sub-domain that resolves is probed for the other form of takeover, where the hosting service
+answers but the resource is unclaimed. To avoid false positives, it is only reported when BOTH hold:
   1. the sub-domain's DNS actually points at the suspected service (its CNAME chain matches a
      service domain such as ``*.s3.amazonaws.com`` / ``*.herokudns.com``, or its IP is in a
      service range), AND
@@ -21,6 +25,7 @@ Sensitive sub-domains (dev, staging, admin, vpn, git…) are flagged Low.
 from __future__ import annotations
 
 import random
+import re
 import socket
 import string
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -37,6 +42,11 @@ from scanner.engine import Finding, ScanEngine, Severity
 MODULE = "subdomain_scan"
 _MAX_REPORTED = 30
 _MAX_TAKEOVER_CHECKS = 40
+_MAX_PASSIVE_NAMES = 500        # names from CT logs that are resolved
+_DNS_LIFETIME = 5.0
+_TAKEOVER = "T1584.001"         # ATT&CK: Compromise Infrastructure: Domains
+
+_HOSTNAME_RE = re.compile(r"(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{2,63}")
 
 _SENSITIVE_LABELS: dict[str, str] = {
     "dev": "development", "develop": "development", "development": "development",
@@ -96,6 +106,20 @@ _SERVICES: tuple[_Service, ...] = (
     _Service("Uberflip", ("the url you've accessed does not provide a hub.",), ("read.uberflip.com",)),
 )
 
+# Services where a deleted resource's name stops resolving and may be created again by another customer.
+_RECLAIMABLE: dict[str, str] = {
+    "azurewebsites.net": "Azure App Service",
+    "cloudapp.net": "Azure Cloud Services",
+    "cloudapp.azure.com": "Azure public IP address",
+    "trafficmanager.net": "Azure Traffic Manager",
+    "azureedge.net": "Azure CDN",
+    "azure-api.net": "Azure API Management",
+    "azurecontainer.io": "Azure Container Instances",
+    "blob.core.windows.net": "Azure Blob Storage",
+    "web.core.windows.net": "Azure static website",
+    "elasticbeanstalk.com": "AWS Elastic Beanstalk",
+}
+
 
 # ---------------------------------------------------------------------------
 # Resolution / sources (mockable in tests)
@@ -134,7 +158,8 @@ def _crtsh(domain: str, proxy: str | None = None) -> set[str]:
             for entry in resp.json():
                 for name in str(entry.get("name_value", "")).splitlines():
                     name = name.strip().lower().lstrip("*.")
-                    if name == domain or name.endswith("." + domain):
+                    # Certificates also carry e-mail addresses and free text.
+                    if (name == domain or name.endswith("." + domain)) and _HOSTNAME_RE.fullmatch(name):
                         subs.add(name)
     except Exception as exc:  # noqa: BLE001 — passive source is best-effort
         logger.debug(f"subdomain_scan: crt.sh lookup failed: {exc}")
@@ -145,8 +170,24 @@ def _fetch_body(engine: ScanEngine, host: str) -> str | None:
     for scheme in ("https", "http"):
         try:
             return engine.request("GET", f"{scheme}://{host}").text
-        except httpx.HTTPError:
+        except (httpx.HTTPError, httpx.InvalidURL, httpx.CookieConflict):
             continue
+    return None
+
+
+def _missing_name(host: str) -> str | None:
+    """The name that doesn't exist when looking *host* up: *host* itself, or the end of its CNAME
+    chain. None when the lookup succeeds or fails for any other reason."""
+    try:
+        import dns.resolver
+    except ImportError:
+        return None
+    try:
+        dns.resolver.resolve(host, "A", raise_on_no_answer=False, lifetime=_DNS_LIFETIME)
+    except dns.resolver.NXDOMAIN as exc:
+        return str(exc.canonical_name).rstrip(".").lower()
+    except Exception as exc:  # noqa: BLE001 — timeout / servfail / malformed name: nothing can be said
+        logger.debug(f"subdomain_scan: lookup of {host} failed: {exc}")
     return None
 
 
@@ -205,6 +246,40 @@ def _detect_takeover(body: str, cname_targets: set[str], ips: set[str]) -> tuple
     return None
 
 
+def _dangling_alias(name: str, domain: str) -> Finding | None:
+    """Report *name*, which doesn't resolve, when it is an alias of an external name that is gone."""
+    target = _missing_name(name)
+    if target is None or target == name or target == domain or target.endswith("." + domain):
+        return None                 # no alias, or one inside the site's own zone: nobody can claim it
+
+    evidence = [f"{name} → {target} (CNAME)", f"{target} → NXDOMAIN (does not exist)"]
+    raw = {"subdomain": name, "dns_target": target, "confidence": "medium", "evidence": evidence}
+    fix = f"Remove the DNS record of {name}, or create again the resource it points at."
+    service = next((label for suffix, label in _RECLAIMABLE.items() if target.endswith("." + suffix)), None)
+    if service:
+        return Finding(
+            MODULE, f"Possible Subdomain Takeover: {name} ({service})",
+            f"{name} is an alias of {target}, a {service} name that no longer exists. If the provider lets "
+            "another customer create it, that customer controls what your sub-domain serves. Hades did not "
+            "try to: check in the provider's console whether the name is available.",
+            Severity.HIGH, fix, {**raw, "service": service}, mitre=[_TAKEOVER])
+
+    owner = registrable_domain(target)
+    if owner and _missing_name(owner) == owner:
+        evidence.append(f"{owner} → NXDOMAIN (domain not registered, or not delegated)")
+        return Finding(
+            MODULE, f"Possible Subdomain Takeover: {name} (domain {owner})",
+            f"{name} is an alias of {target}, but the domain {owner} does not exist in DNS. If it is free, "
+            "anyone who registers it controls what your sub-domain serves. Check its status with a registrar.",
+            Severity.HIGH, fix, {**raw, "service": owner}, mitre=[_TAKEOVER])
+
+    return Finding(
+        MODULE, f"Dangling DNS Record: {name}",
+        f"{name} is an alias of {target}, which no longer exists. It can be taken over if the operator of "
+        f"{owner or target} lets customers choose that name.",
+        Severity.LOW, fix, raw, mitre=[_TAKEOVER])
+
+
 def _rand_label() -> str:
     return "".join(random.choices(string.ascii_lowercase, k=16))
 
@@ -239,27 +314,23 @@ def run(engine: ScanEngine) -> list[Finding]:
     def _is_wildcard(ips: set[str]) -> bool:
         return bool(wildcard_ips) and ips <= wildcard_ips
 
-    # --- Active brute force ---
-    found: dict[str, set[str]] = {}
-    if labels:
-        with ThreadPoolExecutor(max_workers=max(engine.threads, 20)) as pool:
-            futures = {pool.submit(_resolve, f"{label}.{domain}"): label for label in labels}
-            for fut in as_completed(futures):
-                ips = fut.result()
-                if ips and not _is_wildcard(ips):
-                    found[f"{futures[fut]}.{domain}"] = ips
+    # --- Candidates: wordlist (active) + CT logs (passive) ---
+    passive = _crtsh(domain, engine.proxy) - {domain}
+    if len(passive) > _MAX_PASSIVE_NAMES:
+        logger.info(f"subdomain_scan: {len(passive)} names in CT logs, resolving {_MAX_PASSIVE_NAMES}")
+    candidates = dict.fromkeys([f"{label}.{domain}" for label in labels] + sorted(passive)[:_MAX_PASSIVE_NAMES])
 
-    # --- Passive (CT logs) ---
-    passive = _crtsh(domain, engine.proxy)
-    for name in passive:
-        if name == domain or name in found:
-            continue
-        ips = _resolve(name)
-        if ips and not _is_wildcard(ips):
-            found.setdefault(name, ips)
+    found: dict[str, set[str]] = {}
+    with ThreadPoolExecutor(max_workers=max(engine.threads, 20)) as pool:
+        for name, ips in zip(candidates, pool.map(_resolve, candidates), strict=True):
+            if ips and not _is_wildcard(ips):
+                found[name] = ips
+            candidates[name] = ips
+        unresolved = [name for name, ips in candidates.items() if ips is None]
+        dangling = [f for f in pool.map(lambda name: _dangling_alias(name, domain), unresolved) if f]
 
     if not found:
-        return [Finding(MODULE, f"Subdomain Scan: None Found ({domain})",
+        return dangling or [Finding(MODULE, f"Subdomain Scan: None Found ({domain})",
                         "No sub-domains resolved (active wordlist + crt.sh passive).",
                         Severity.INFO, "", {"domain": domain, "confidence": "high"})]
 
@@ -270,7 +341,7 @@ def run(engine: ScanEngine) -> list[Finding]:
          + ", ".join(names[:_MAX_REPORTED]) + (" …" if len(names) > _MAX_REPORTED else "")),
         Severity.INFO, "",
         {"domain": domain, "subdomains": names[:200],
-         "passive_count": len(passive), "confidence": "high"})]
+         "passive_count": len(passive), "confidence": "high"}), *dangling]
 
     # --- Sensitive labels ---
     for name in names:
@@ -313,6 +384,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                  "confidence": svc.confidence,
                  "evidence": [
                      f"{name} → {corr} (DNS points at {svc.name} infrastructure)",
-                     f"served {svc.name} unclaimed-resource page (fingerprint: \"{sig}\")"]}))
+                     f"served {svc.name} unclaimed-resource page (fingerprint: \"{sig}\")"]},
+                mitre=[_TAKEOVER]))
 
     return findings

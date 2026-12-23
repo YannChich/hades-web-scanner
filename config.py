@@ -297,6 +297,7 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "dir_listing":       {"cwe": "CWE-548", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1083"]},
     "http_methods":      {"cwe": "CWE-650", "owasp": "A05:2021 Security Misconfiguration",          "mitre": []},
     "dir_scan":          {"cwe": "CWE-538", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1083"]},
+    "subdomain_scan":    {"owasp": "A05:2021 Security Misconfiguration",                            "mitre": ["T1590.002"]},
     "admin_panel":       {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "graphql_detect":    {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},
     "http2_check":       {"cwe": "CWE-16",  "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1190"]},

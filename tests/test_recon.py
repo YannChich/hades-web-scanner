@@ -1862,6 +1862,7 @@ class TestSubdomainScan:
         monkeypatch.setattr(subdomain_scan, "_crtsh", crtsh or (lambda d, proxy=None: set()))
         monkeypatch.setattr(subdomain_scan, "_fetch_body", fetch or (lambda eng, host: None))
         monkeypatch.setattr(subdomain_scan, "_cname_targets", cname or (lambda host: set()))
+        monkeypatch.setattr(subdomain_scan, "_missing_name", lambda host: host)
         return subdomain_scan
 
     def test_sensitive_subdomain_flagged(self, monkeypatch):

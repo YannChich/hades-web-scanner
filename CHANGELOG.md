@@ -35,6 +35,9 @@ JSON report backward-compatible.
 - **`dns_check`** examines the registrable domain, and no longer reports a failed lookup as a missing record.
 
 ### Added
+- **`subdomain_scan` — aliases of names that no longer exist.** A sub-domain whose CNAME target is gone doesn't
+  resolve and used to be dropped, although it is the usual takeover case. HIGH when the target belongs to a cloud
+  service that lets the name be created again (Azure, Elastic Beanstalk) or to a missing domain, LOW otherwise.
 - **`sourcemap_exposure`** — reports source maps served in production: LOW when they embed the site's own code,
   INFO when they only name files or cover public libraries. Outside the passive profile and safe mode, it also
   tries `<script>.map` for scripts that announce none. CWE-540.
