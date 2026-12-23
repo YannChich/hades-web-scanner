@@ -31,6 +31,8 @@ from loguru import logger
 from scanner import evidence as ev
 from scanner.db.db_security import _loot_dir, _save_evidence  # reuse the loot/evidence convention
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.scripts import client_sources as _client_sources
+from scanner.scripts import source_blob
 from scanner.severity import CONSOLE_STYLE as _SEV_STYLE
 from scanner.severity import severity_rank, sort_by_severity
 from scanner.vulns._common import is_safe_mode
@@ -327,8 +329,7 @@ def _llm_call(engine: ScanEngine, url: str, prompt: str, timeout: float = 20.0) 
 
 def _check_sdk_signatures(engine: ScanEngine) -> list[Finding]:
     """Fingerprint AI SDKs / providers / frameworks referenced in crawled pages and inline JS."""
-    crawl = engine.get_crawl()
-    blob = "\n".join(crawl.pages.values()).lower()
+    blob = source_blob(engine).lower()
     found: dict[str, None] = {}
     for needle, label in _AI_SDK_SIGNS.items():
         if needle in blob:
@@ -348,10 +349,9 @@ def _check_sdk_signatures(engine: ScanEngine) -> list[Finding]:
 
 def _check_exposed_keys(engine: ScanEngine) -> list[Finding]:
     """Hunt AI-provider API keys leaked in page source / inline JS."""
-    crawl = engine.get_crawl()
     findings: list[Finding] = []
     seen: set[str] = set()
-    for url, html in crawl.pages.items():
+    for url, html in _client_sources(engine):
         for provider, pat in _KEY_PATTERNS:
             for m in pat.finditer(html):
                 key = m.group(0)

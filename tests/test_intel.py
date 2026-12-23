@@ -207,6 +207,58 @@ class TestPlaybookQuality:
             )
 
 
+def _engine_with_bundle(secret_js: str, page='<script src="/bundle.js"></script>'):
+    """A site whose home page only links a bundle; the secret lives in the bundle, not the HTML —
+    the case the modules used to miss (the crawler keeps HTML only)."""
+    from unittest.mock import MagicMock
+
+    import httpx
+
+    from scanner.crawler import CrawlResult
+    from scanner.engine import ScanEngine
+
+    def handle(request):
+        if request.url.path == "/bundle.js":
+            return httpx.Response(200, text=secret_js, headers={"content-type": "text/javascript"})
+        return httpx.Response(404, text="nope")
+
+    eng = ScanEngine("https://t", rate_delay=0)
+    eng.get_crawl = MagicMock(return_value=CrawlResult(pages={"https://t/": page}))
+    eng._client = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+    return eng
+
+
+class TestSecretsInBundles:
+    def test_llm_key_only_in_a_bundle(self):
+        from scanner.ai import llm_recon
+
+        eng = _engine_with_bundle("const K='sk-ant-ABCDEFGHIJKLMNOPQRSTUVWX';")
+        fs = llm_recon._check_exposed_keys(eng)
+        assert fs and fs[0].raw["provider"] == "Anthropic"
+        assert fs[0].raw["url"] == "https://t/bundle.js"
+
+    def test_sdk_signature_only_in_a_bundle(self):
+        from scanner.ai import llm_recon
+
+        eng = _engine_with_bundle("fetch('https://api.openai.com/v1/chat');")
+        assert "OpenAI" in llm_recon._check_sdk_signatures(eng)[0].raw["providers"]
+
+    def test_connection_string_only_in_a_bundle(self):
+        from scanner.db import db_security
+
+        eng = _engine_with_bundle("const u='mongodb://admin:s3cretPW@10.0.0.5:27017/prod';")
+        fs = db_security._check_connstrings(eng)
+        assert fs and fs[0].severity is Severity.CRITICAL and fs[0].raw["url"] == "https://t/bundle.js"
+        assert "s3cretPW" not in fs[0].raw["snippet"]
+
+    def test_referenced_bucket_only_in_a_bundle(self, monkeypatch):
+        from scanner.recon import cloud_buckets
+
+        eng = _engine_with_bundle('var cdn="https://my-corp-assets.s3.amazonaws.com/x.png";')
+        names = cloud_buckets._candidate_names(eng)
+        assert names.get("my-corp-assets") == "referenced"
+
+
 class TestLLMRecon:
     def test_exposed_anthropic_key(self):
         from scanner.ai import llm_recon

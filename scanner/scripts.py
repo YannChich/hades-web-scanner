@@ -100,3 +100,19 @@ def collect_scripts(engine: ScanEngine) -> dict[str, Script]:
             map_header=resp.headers.get("sourcemap") or resp.headers.get("x-sourcemap") or "")
     logger.debug(f"scripts: read {len(scripts)} of {len(pages_by_url)} first-party script(s)")
     return scripts
+
+
+def source_blob(engine: ScanEngine) -> str:
+    """Every client-side source of the target in one string: each crawled page plus each of its own
+    script files. Passive source scanners (leaked secrets, connection strings, bucket names) join the
+    pages this way, so a secret that lives only in a bundled ``.js`` is no longer missed."""
+    pages = engine.get_crawl().pages
+    scripts = engine.get_scripts()
+    return "\n".join([*pages.values(), *(s.text for s in scripts.values())])
+
+
+def client_sources(engine: ScanEngine) -> list[tuple[str, str]]:
+    """(url, text) for every crawled page and every first-party script, so a per-source scanner can
+    name the exact page or bundle a finding came from."""
+    pages = list(engine.get_crawl().pages.items())
+    return pages + [(s.url, s.text) for s in engine.get_scripts().values()]

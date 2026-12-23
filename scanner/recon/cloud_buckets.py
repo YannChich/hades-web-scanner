@@ -20,6 +20,7 @@ import httpx
 from loguru import logger
 
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.scripts import source_blob
 
 MODULE = "cloud_buckets"
 
@@ -62,7 +63,7 @@ def _candidate_names(engine: ScanEngine) -> dict[str, str]:
         names[host.replace(".", "")] = "guessed"
     # Buckets referenced directly in the source are the target's for sure — they override guesses.
     try:
-        blob = "\n".join(engine.get_crawl().pages.values())
+        blob = source_blob(engine)
         for rx in (_S3_HOST_RE, _S3_PATH_RE, _GCS_HOST_RE, _GCS_PATH_RE, _AZURE_RE):
             for m in rx.findall(blob):
                 names[m.lower()] = "referenced"

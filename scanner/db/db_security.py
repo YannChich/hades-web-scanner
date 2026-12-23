@@ -29,6 +29,8 @@ from config import PROJECT_ROOT
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
 from scanner.recon.port_scan import ANY_PORT, _is_accept_all, _probe_port, _resolve  # reuse connect/banner/accept-all
+from scanner.scripts import client_sources as _client_sources
+from scanner.scripts import source_blob
 from scanner.severity import CONSOLE_STYLE as _SEV_COLOR
 from scanner.severity import severity_rank
 from scanner.vulns._common import Injector, get, is_safe_mode, iter_injectors
@@ -727,13 +729,9 @@ def _check_secret_files(engine: ScanEngine, catch_all: bool) -> list[Finding]:
 
 def _check_connstrings(engine: ScanEngine) -> list[Finding]:
     """Scan crawled page/inline-JS source for leaked DB connection strings & credentials."""
-    try:
-        crawl = engine.get_crawl()
-    except Exception:  # noqa: BLE001
-        return []
     findings: list[Finding] = []
     seen: set[str] = set()
-    for url, html in crawl.pages.items():
+    for url, html in _client_sources(engine):
         for match in _CONNSTR_RE.findall(html):
             snippet = match[:140]
             if snippet.lower() in seen:
@@ -1185,7 +1183,7 @@ def _check_framework_leaks(engine: ScanEngine) -> list[Finding]:
 def _check_cloud_db(engine: ScanEngine) -> list[Finding]:
     """Detect world-readable cloud databases referenced in the site's source."""
     try:
-        blob = "\n".join(engine.get_crawl().pages.values())
+        blob = source_blob(engine)
     except Exception:  # noqa: BLE001
         return []
     findings: list[Finding] = []
@@ -1436,7 +1434,7 @@ _HARVEST_RE = re.compile(
 def _harvest_credentials(engine: ScanEngine) -> list[tuple]:
     """Pull (scheme, user, pass, host, port) tuples from connection strings in page source."""
     try:
-        blob = "\n".join(engine.get_crawl().pages.values())
+        blob = source_blob(engine)
     except Exception:  # noqa: BLE001
         return []
     out, seen = [], set()
@@ -1498,7 +1496,7 @@ _SUPABASE_TABLES = ("users", "profiles", "todos", "posts", "messages", "customer
 def _exploit_supabase(engine: ScanEngine, loot: Path | None) -> list[Finding]:
     """Replay the harvested Supabase anon key against the REST API — readable rows prove RLS is OFF."""
     try:
-        blob = "\n".join(engine.get_crawl().pages.values())
+        blob = source_blob(engine)
     except Exception:  # noqa: BLE001
         return []
     projects = set(_SUPABASE_RE.findall(blob))
