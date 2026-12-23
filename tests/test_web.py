@@ -4271,18 +4271,29 @@ class TestWebSocketDetect:
         assert cswsh[0].cwe == "CWE-346"
 
     def test_origin_validated_info(self, base_url):
-        """A rejected cross-origin handshake (403) → INFO 'origin appears validated'."""
+        """Foreign Origin refused, own Origin accepted → INFO 'origin validated'."""
         from scanner.web import websocket_detect
 
         class _T(httpx.BaseTransport):
             def handle_request(self, req):
+                if req.headers["origin"] == "https://example.com":
+                    return httpx.Response(101, headers={"upgrade": "websocket"})
                 return httpx.Response(403, text="forbidden origin")
 
         html = '<script>new WebSocket("wss://example.com/live")</script>'
         eng = self._eng(base_url, {"https://example.com/": html}, transport=_T(), rate_delay=0)
         findings = websocket_detect.run(eng)
         assert not any("CSWSH" in f.title for f in findings)
-        assert any("Origin Appears Validated" in f.title for f in findings)
+        assert any("Origin Validated" in f.title for f in findings)
+
+    @pytest.mark.parametrize("status", [400, 401, 403])
+    def test_refusal_whatever_the_origin_proves_nothing(self, base_url, status):
+        from scanner.web import websocket_detect
+
+        html = '<script>new WebSocket("wss://example.com/live")</script>'
+        eng = self._eng(base_url, {"https://example.com/": html},
+                        transport=httpx.MockTransport(lambda _: httpx.Response(status)))
+        assert [f.title for f in websocket_detect.run(eng)] == ["WebSocket Endpoint(s) Discovered (1)"]
 
     def test_wrong_accept_not_flagged(self, base_url):
         """A 101 with a present-but-wrong Sec-WebSocket-Accept is not our handshake → no CSWSH."""
@@ -4363,29 +4374,6 @@ class TestWebSocketDetect:
 
         with pytest.raises(ValueError):
             w._build_ping_frame(b"x" * 126)                  # control frames cap at 125 bytes
-
-    def test_parse_pong_accepts_matching_echo(self):
-        from scanner.web import websocket_detect as w
-
-        nonce = b"12345678"
-        pong = bytes([0x80 | w._WS_PONG_OPCODE, len(nonce)]) + nonce   # unmasked server pong
-        assert w._parse_pong(pong, nonce) is True
-
-    def test_parse_pong_rejects_wrong_opcode_and_mismatch(self):
-        from scanner.web import websocket_detect as w
-
-        nonce = b"12345678"
-        close = bytes([0x88, len(nonce)]) + nonce            # 0x8 = close, not pong
-        assert w._parse_pong(close, nonce) is False
-        wrong = bytes([0x80 | w._WS_PONG_OPCODE, 4]) + b"nope"
-        assert w._parse_pong(wrong, nonce) is False
-        assert w._parse_pong(b"\x8a", nonce) is False        # too short to hold a header
-
-    def test_parse_pong_refuses_overlong_control_frame(self):
-        from scanner.web import websocket_detect as w
-
-        # A 7-bit length > 125 is never a real control frame — refuse rather than over-read.
-        assert w._parse_pong(bytes([0x80 | w._WS_PONG_OPCODE, 126]) + b"x" * 130, b"x") is False
 
     def test_third_party_socket_is_listed_but_never_probed(self, base_url, monkeypatch):
         """A chat widget's WebSocket belongs to its vendor — out of the authorisation."""

@@ -12,6 +12,9 @@ JSON report backward-compatible.
   raises warnings, nor do allowlisted hosts limited to a harmless path (`https://www.google.com/recaptcha/`).
 - **`clickjacking`** reports a page whose CSP `frame-ancestors *` cancels `X-Frame-Options: DENY`, and accepts an
   `X-Frame-Options` header sent twice.
+- **`websocket_detect`** looks for endpoints in the site's scripts too, including addresses built from
+  `location.host`; calls the Origin validated only when the site's own Origin is accepted; and with `--exploit`
+  finds the pong of a server that speaks first.
 - **`js_libs`** identifies self-hosted libraries whose file name carries no version (`jquery.min.js`), from the
   version banner of 13 libraries. It used to look for banners in inline scripts only.
 - **`secrets_scan`** really reads source maps: it looked for them among the crawled pages, which never include

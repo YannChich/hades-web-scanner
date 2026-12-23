@@ -12,15 +12,16 @@ token); an app that accepts a handshake from an arbitrary foreign origin is expo
 
 This module has two stages, both detection-first:
 
-1. **Discovery (always, passive).** Parse the HTML/JS Hades already crawled for ``ws://`` / ``wss://``
-   references (and ``new WebSocket("…")`` constructors) and report the endpoints as attack surface
-   (INFO) — useful recon on its own, and the input for stage 2.
+1. **Discovery (always, passive).** Search the crawled pages and the site's own scripts for ``ws://`` /
+   ``wss://`` references, ``new WebSocket("…")`` constructors and addresses built from
+   ``location.host``, and report the endpoints as attack surface (INFO) — useful recon on its own, and
+   the input for stage 2.
 
 2. **CSWSH indicator (active, gated).** Outside safe/passive mode, send the *handshake only* with a
    deliberately foreign ``Origin`` and no application data. If the server completes the upgrade
    (``101 Switching Protocols`` with a valid ``Sec-WebSocket-Accept``) it is **not** validating the
-   Origin → a CSWSH indicator (MEDIUM, CWE-346). A rejected handshake (non-101 / error) is reported as
-   INFO "origin appears validated". By default Hades never sends a WebSocket frame — it stops at the
+   Origin → a CSWSH indicator (MEDIUM, CWE-346). A foreign handshake that is refused while the same
+   one from the site's own Origin is accepted is reported as INFO "origin validated". By default Hades never sends a WebSocket frame — it stops at the
    handshake.
 
 3. **Active confirmation (``--exploit`` only).** After a cross-origin handshake is accepted, Hades
@@ -40,6 +41,8 @@ import re
 import secrets
 import socket
 import ssl
+import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
@@ -66,6 +69,8 @@ _ACTIVE_CONNECT_TIMEOUT = 6.0
 _ACTIVE_READ_TIMEOUT = 6.0
 _WS_PING_OPCODE = 0x9
 _WS_PONG_OPCODE = 0xA
+_WS_CLOSE_OPCODE = 0x8
+_ACTIVE_MAX_BYTES = 256_000     # give up on a socket that streams this much without a pong
 
 # ``ws://host/path`` or ``wss://host/path`` wherever it appears in markup or script text. Trailing
 # quote/space/paren/angle-bracket terminate the URL so we don't swallow surrounding code.
@@ -75,6 +80,12 @@ _WS_URL_RE = re.compile(r"""\bwss?://[^\s"'`<>()\\]+""", re.IGNORECASE)
 # (e.g. ``new WebSocket("/live")``), which the bare-URL regex above cannot see.
 _WS_CTOR_RE = re.compile(
     r"""new\s+WebSocket\s*\(\s*['"]([^'"]+)['"]""", re.IGNORECASE)
+
+# An address built from the page's own host, the usual form in application code:
+#   `wss://${location.host}/live`     "ws://" + window.location.host + "/live"
+#   (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + "/live"
+_WS_OWN_HOST_RE = re.compile(
+    r"""\bwss?:[^\n;]{0,80}?\blocation\.host\b\s*(?:\}|\+\s*["'`])(/[^\s"'`<>()\\$]*)""", re.IGNORECASE)
 
 
 def _foreign_origin() -> str:
@@ -97,32 +108,32 @@ def _expected_accept(key: str) -> str:
     return base64.b64encode(digest).decode()
 
 
-def _collect_endpoints(pages: dict[str, str]) -> dict[str, str]:
-    """Return {absolute ws(s) url -> example page it was found on}, order-preserving."""
+def _on_page_host(page_url: str, path: str) -> str:
+    """The ws(s) URL of *path* on the page's own host, or '' for a page that isn't http(s)."""
+    parsed = urlparse(urljoin(page_url, path))
+    scheme = {"https": "wss", "http": "ws"}.get(parsed.scheme)
+    return parsed._replace(scheme=scheme, fragment="").geturl() if scheme and parsed.netloc else ""
+
+
+def _collect_endpoints(texts: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """Return {absolute ws(s) url -> page that uses it} from (page URL, HTML or JavaScript) pairs."""
     found: dict[str, str] = {}
-    for page_url, html in pages.items():
-        if not html:
+    for page_url, text in texts:
+        if not text:
             continue
-        # 1) bare ws:// / wss:// URLs anywhere in the page text
-        for m in _WS_URL_RE.findall(html):
-            url = m.rstrip(".,;")
-            found.setdefault(url, page_url)
-        # 2) new WebSocket("…") constructors — resolve relative paths against the page, mapping the
-        #    page's http(s) scheme to the matching ws(s) scheme.
-        for raw in _WS_CTOR_RE.findall(html):
-            raw = raw.strip()
-            if raw.lower().startswith(("ws://", "wss://")):
-                found.setdefault(raw.rstrip(".,;"), page_url)
-                continue
-            if raw.lower().startswith(("http://", "https://")):
-                continue  # a non-ws absolute URL passed to new WebSocket — ignore, not a ws endpoint
-            if not raw or raw.startswith(("javascript:", "data:", "{", "+", "$")):
-                continue  # template expression / junk, not a literal path
-            abs_http = urljoin(page_url, raw)
-            parsed = urlparse(abs_http)
-            scheme = "wss" if parsed.scheme == "https" else "ws" if parsed.scheme == "http" else ""
-            if scheme and parsed.netloc:
-                found.setdefault(abs_http.replace(parsed.scheme + "://", scheme + "://", 1), page_url)
+        # 1) bare ws:// / wss:// URLs anywhere in the text, unless part of them is computed
+        for url in _WS_URL_RE.findall(text):
+            if not re.search(r"[{}$]", url):
+                found.setdefault(url.rstrip(".,;"), page_url)
+        # 2) addresses built from location.host
+        paths = _WS_OWN_HOST_RE.findall(text)
+        # 3) new WebSocket("…") with a path (a full ws URL was seen above, any other scheme is invalid)
+        paths += [raw.strip() for raw in _WS_CTOR_RE.findall(text)
+                  if raw.strip() and not re.match(r"[a-z][a-z0-9+.-]*:|[{+$]", raw.strip(), re.IGNORECASE)]
+        for path in paths:
+            url = _on_page_host(page_url, path)
+            if url:
+                found.setdefault(url, page_url)
     return found
 
 
@@ -234,23 +245,44 @@ def _build_ping_frame(payload: bytes) -> bytes:
     return bytes([fin_opcode, mask_len]) + mask_key + masked
 
 
-def _parse_pong(data: bytes, expected: bytes) -> bool:
-    """True when *data* begins with an (unmasked) server PONG echoing *expected* (RFC 6455 §5.5.3).
-
-    Server→client frames are never masked, so we read the 2-byte header, the 7-bit length and the raw
-    payload directly. RFC 6455 requires a pong to echo the ping's application data, so an opcode-0xA
-    frame whose payload matches our nonce proves a live, usable cross-origin channel. Anything else
-    (a different opcode, a short/garbled frame, a mismatched payload) is treated as *not* confirmed —
-    the conservative, false-positive-free choice.
-    """
+def _next_frame(data: bytes) -> tuple[int, bytes, bytes] | None:
+    """Split the first (unmasked) server frame off *data*: (opcode, payload, rest), or None when it is
+    incomplete."""
     if len(data) < 2:
-        return False
-    if (data[0] & 0x0F) != _WS_PONG_OPCODE:
-        return False
-    length = data[1] & 0x7F
-    if length > 125:                             # a control frame is never longer; refuse to over-read
-        return False
-    return data[2:2 + length] == expected
+        return None
+    length, start = data[1] & 0x7F, 2
+    if length > 125:                             # extended length: 2 bytes after 126, 8 after 127
+        start = 4 if length == 126 else 10
+        if len(data) < start:
+            return None
+        length = int.from_bytes(data[2:start], "big")
+    if len(data) < start + length:
+        return None
+    return data[0] & 0x0F, data[start:start + length], data[start + length:]
+
+
+def _await_pong(sock: socket.socket, data: bytes, nonce: bytes) -> bool:
+    """True when the server answers our ping with a pong echoing *nonce* (RFC 6455 §5.5.3).
+
+    Many servers send a greeting or their own ping as soon as the socket opens, so other frames are
+    skipped, within a time and size budget. *data* is what was received along with the handshake.
+    """
+    deadline = time.monotonic() + _ACTIVE_READ_TIMEOUT
+    received = len(data)
+    while True:
+        while (frame := _next_frame(data)) is not None:
+            opcode, payload, data = frame
+            if opcode == _WS_PONG_OPCODE and payload == nonce:
+                return True
+            if opcode == _WS_CLOSE_OPCODE:
+                return False
+        if received > _ACTIVE_MAX_BYTES or time.monotonic() > deadline:
+            return False
+        chunk = sock.recv(4096)
+        if not chunk:
+            return False
+        data += chunk
+        received += len(chunk)
 
 
 def _active_cswsh_confirm(target: _WsTarget, origin: str) -> bool:
@@ -280,7 +312,7 @@ def _active_cswsh_confirm(target: _WsTarget, origin: str) -> bool:
             if not chunk:
                 break
             buf += chunk
-        header_blob, _, _ = buf.partition(b"\r\n\r\n")
+        header_blob, _, early_frames = buf.partition(b"\r\n\r\n")
         header_text = header_blob.decode("latin-1", "replace")
         first_line = header_text.split("\r\n", 1)[0]
         if " 101 " not in f" {first_line} ":
@@ -297,8 +329,7 @@ def _active_cswsh_confirm(target: _WsTarget, origin: str) -> bool:
         # Live-channel proof: one benign ping, confirm the pong echo.
         nonce = secrets.token_bytes(8)
         sock.sendall(_build_ping_frame(nonce))
-        pong = sock.recv(1024)
-        return _parse_pong(pong, nonce)
+        return _await_pong(sock, early_frames, nonce)
     except (OSError, ssl.SSLError) as exc:
         logger.debug(f"websocket_detect: active CSWSH confirm to {target.host}:{target.port} failed: {exc}")
         return False
@@ -311,9 +342,9 @@ def _active_cswsh_confirm(target: _WsTarget, origin: str) -> bool:
 
 
 def run(engine: ScanEngine) -> list[Finding]:
-    crawl = engine.get_crawl()
-    pages = getattr(crawl, "pages", {}) or {}
-    endpoints = _collect_endpoints(pages)
+    texts = list(engine.get_crawl().pages.items())
+    texts += [(script.page, script.text) for script in engine.get_scripts().values()]
+    endpoints = _collect_endpoints(texts)
 
     if not endpoints:
         return [Finding(
@@ -352,7 +383,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     origin = _foreign_origin()
     accepted: list[str] = []
     validated: list[str] = []
-    for ws_url, _page in endpoint_list:
+    for ws_url, page_url in endpoint_list:
         if not same_site(urlparse(ws_url).hostname or "", target_host):
             logger.debug(f"websocket_detect: {ws_url} is third-party — listed, not probed")
             continue
@@ -362,7 +393,12 @@ def run(engine: ScanEngine) -> list[Finding]:
         resp, key = result
         if _is_ws_upgrade(resp, key):
             accepted.append(ws_url)
-        elif resp.status_code in (400, 401, 403):
+            continue
+        # A refusal only says something about the Origin if the site's own one is accepted: the
+        # endpoint may just as well want a session, a sub-protocol, or not exist any more.
+        page = urlparse(page_url)
+        control = _handshake(engine, ws_url, f"{page.scheme}://{page.netloc}")
+        if control is not None and _is_ws_upgrade(*control):
             validated.append(ws_url)
 
     if accepted:
@@ -428,14 +464,14 @@ def run(engine: ScanEngine) -> list[Finding]:
     if validated and not accepted:
         findings.append(Finding(
             MODULE,
-            "WebSocket Handshake Origin Appears Validated",
-            (f"{len(validated)} WebSocket endpoint(s) rejected a handshake carrying a foreign Origin "
-             "(no 101 upgrade). The server appears to validate the handshake Origin, which is the "
-             "correct defence against cross-site WebSocket hijacking. Informational."),
+            "WebSocket Handshake Origin Validated",
+            (f"{len(validated)} WebSocket endpoint(s) accepted a handshake from the site's own Origin and "
+             "refused the same one from a foreign Origin, which is the correct defence against "
+             "cross-site WebSocket hijacking. Informational."),
             Severity.INFO,
             "Keep validating the handshake Origin against an allowlist and pair it with a "
             "per-connection CSRF token.",
-            {"validated": validated[:_MAX_ENDPOINTS], "count": len(validated), "confidence": "medium"}))
+            {"validated": validated[:_MAX_ENDPOINTS], "count": len(validated), "confidence": "high"}))
 
     logger.info(f"websocket_detect: {len(endpoints)} endpoint(s), "
                 f"{len(accepted)} CSWSH-exposed, {len(validated)} origin-validated")
