@@ -3553,56 +3553,20 @@ class TestSecretsScan:
         assert "scanner.web.secrets_scan" in config.PROFILE_MODULES["passive"]
         assert config.FINDING_TAXONOMY["secrets_scan"]["cwe"] == "CWE-798"
 
-    # ── gated sourcemap pass ──
-    def _active_engine(self, pages, transport, profile="full", rate_delay=0):
-        from scanner.crawler import CrawlResult
-
-        eng = ScanEngine("https://t", profile=profile, rate_delay=rate_delay)
-        eng.get_crawl = MagicMock(return_value=CrawlResult(pages=pages))
-        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
-        return eng
-
-    def test_sourcemap_reveals_secret_in_active_mode(self):
+    # ── source maps ──
+    def test_secret_found_in_the_code_restored_by_a_source_map(self):
+        from scanner.scripts import Script
+        from scanner.source_maps import SourceFile, SourceMap
         from scanner.web import secrets_scan
 
         gh = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
-        sm = json.dumps({"version": 3, "sources": ["app.ts"], "sourcesContent": [f'const token = "{gh}";']})
-
-        class _T(httpx.BaseTransport):
-            def handle_request(self, request):
-                if str(request.url).endswith(".js.map"):
-                    return httpx.Response(200, text=sm)
-                return httpx.Response(404, text="nope")
-
-        eng = self._active_engine({"https://t/bundle.js": "var a=1;//minified"}, _T())
-        fs = secrets_scan.run(eng)
-        hit = [f for f in fs if f.raw.get("provider") == "GitHub Token"]
-        assert hit and any("sourcemap" in e for e in hit[0].raw["examples"])
-
-    def test_sourcemap_not_fetched_in_passive_profile(self):
-        from scanner.web import secrets_scan
-
-        gh = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
-        sm = json.dumps({"sourcesContent": [f'const token = "{gh}";']})
-
-        class _T(httpx.BaseTransport):
-            def handle_request(self, request):
-                return httpx.Response(200, text=sm)
-
-        eng = self._active_engine({"https://t/bundle.js": "var a=1;"}, _T(), profile="passive")
-        fs = secrets_scan.run(eng)
-        assert all(f.severity is Severity.INFO for f in fs)  # passive never fetched the map
-
-    def test_sourcemap_pass_tolerates_non_json(self):
-        from scanner.web import secrets_scan
-
-        class _T(httpx.BaseTransport):
-            def handle_request(self, request):
-                return httpx.Response(200, text="<html>not a sourcemap</html>")
-
-        eng = self._active_engine({"https://t/bundle.js": "var a=1;"}, _T())
-        fs = secrets_scan.run(eng)  # must not raise
-        assert fs and fs[0].severity is Severity.INFO
+        eng = _FakeCrawlEngine({"https://t/": "<html></html>"})
+        eng.get_source_maps = lambda: [SourceMap(
+            "https://t/app.js.map", Script("https://t/app.js", "", "https://t/"),
+            (SourceFile("src/a.ts", None), SourceFile("src/b.ts", f'const token = "{gh}";')))]
+        hit = [f for f in secrets_scan.run(eng) if f.raw.get("provider") == "GitHub Token"]
+        assert hit and hit[0].raw["examples"] == ["https://t/app.js.map"]
+        assert gh not in str(hit[0].raw)
 
 
 class TestHPP:

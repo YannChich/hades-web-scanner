@@ -8,11 +8,10 @@ stack or TLS identity. OWASP covers this under A05 misconfiguration / A02 crypto
 CWE-798 *Use of Hard-coded Credentials* and CWE-312 *Cleartext Storage of Sensitive Information*.
 
 This complements ``llm_recon`` (which hunts **AI-provider** keys specifically): here Hades looks for
-general cloud and SaaS credentials. The page scan is **passive and detection-only** — it parses HTML
-Hades already fetched and never submits or replays a found credential. In an active profile (not
-passive / safe mode) it additionally fetches sibling ``.js.map`` **sourcemaps** and scans their
-un-minified ``sourcesContent``, where a secret stripped of its string context by minification is often
-readable again. To stay low false-positive:
+general cloud and SaaS credentials. The scan is **passive and detection-only** — it reads the pages
+Hades already fetched and the original code embedded in the **source maps** of the site's scripts
+(``scanner/source_maps.py``), where a secret stripped of its string context by minification is often
+readable again. It never submits or replays a found credential. To stay low false-positive:
 
 * each provider pattern is specific (a distinctive prefix/shape), not a bare "40 hex chars";
 * a Shannon-entropy floor and a placeholder filter drop obvious fakes
@@ -27,13 +26,10 @@ non-AI Google secrets here (OAuth client secret ``GOCSPX-``, access token ``ya29
 """
 from __future__ import annotations
 
-import json
 import math
 import re
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlparse
 
-import httpx
 from loguru import logger
 
 from scanner import evidence as ev
@@ -42,8 +38,6 @@ from scanner.engine import Finding, ScanEngine, Severity
 MODULE = "secrets_scan"
 
 _MAX_EXAMPLES = 10
-_MAX_SOURCEMAPS = 8          # cap sourcemap fetches in the gated active pass
-_SOURCEMAP_HINT = re.compile(r"(?i)//[#@]\s*sourceMappingURL=([^\s'\"]+)")
 
 # Obvious non-secrets: documentation placeholders and well-known example values.
 _PLACEHOLDER_RE = re.compile(
@@ -196,59 +190,6 @@ def _scan_text(text: str, source: str,
             rule_by_key[key] = rule
 
 
-def _sourcemap_urls(pages: dict[str, str]) -> list[str]:
-    """Candidate .js.map URLs: an explicit sourceMappingURL hint, else <js-url>.map."""
-    out: list[str] = []
-    seen: set[str] = set()
-    for url, body in pages.items():
-        candidates: list[str] = []
-        if body:
-            for m in _SOURCEMAP_HINT.finditer(body):
-                ref = m.group(1).strip()
-                if ref and not ref.startswith("data:"):     # skip inlined data: sourcemaps (already in body)
-                    candidates.append(urljoin(url, ref))
-        if urlparse(url).path.endswith(".js"):
-            candidates.append(url + ".map")
-        for c in candidates:
-            if c not in seen:
-                seen.add(c)
-                out.append(c)
-        if len(out) >= _MAX_SOURCEMAPS:
-            break
-    return out[:_MAX_SOURCEMAPS]
-
-
-def _scan_sourcemaps(engine: ScanEngine, pages: dict[str, str],
-                     hits: dict[tuple[str, str], list[str]],
-                     rule_by_key: dict[tuple[str, str], _Rule]) -> int:
-    """Gated active pass: fetch .js.map files and scan their un-minified ``sourcesContent``.
-
-    Minified production bundles routinely strip the string context a secret needs to be recognised;
-    the sibling sourcemap often ships the original, readable source. Returns the number of maps read.
-    """
-    read = 0
-    for map_url in _sourcemap_urls(pages):
-        try:
-            resp = engine.request("GET", map_url)
-        except httpx.HTTPError as exc:
-            logger.debug(f"secrets_scan: sourcemap {map_url} → {exc}")
-            continue
-        if resp is None or resp.status_code != 200:
-            continue
-        try:
-            data = json.loads(resp.text)
-        except Exception:  # noqa: BLE001 — not a JSON sourcemap
-            continue
-        contents = data.get("sourcesContent") if isinstance(data, dict) else None
-        if not isinstance(contents, list):
-            continue
-        read += 1
-        blob = "\n".join(c for c in contents if isinstance(c, str))
-        if blob:
-            _scan_text(blob, f"{map_url} (sourcemap)", hits, rule_by_key)
-    return read
-
-
 def run(engine: ScanEngine) -> list[Finding]:
     crawl = engine.get_crawl()
     pages = getattr(crawl, "pages", {}) or {}
@@ -265,17 +206,11 @@ def run(engine: ScanEngine) -> list[Finding]:
         inspected += 1
         _scan_text(html, url, hits, rule_by_key)
 
-    # Gated active pass: only when the engine is a real active scan (not passive/safe mode) and can
-    # actually make requests. The passive page scan above is always run.
-    profile = getattr(engine, "profile", None)
-    can_request = callable(getattr(engine, "request", None))
-    if can_request and profile not in (None, "passive"):
-        try:
-            active = not engine.is_safe_mode()
-        except AttributeError:
-            active = False
-        if active:
-            _scan_sourcemaps(engine, pages, hits, rule_by_key)
+    # Minification strips the context a secret needs to be recognised; a source map restores it.
+    source_maps = engine.get_source_maps()
+    for source_map in source_maps:
+        original = "\n".join(f.content for f in source_map.files if f.content)
+        _scan_text(original, source_map.label, hits, rule_by_key)
 
     findings = [_finding(rule_by_key[key], key[1], urls)
                 for key, urls in hits.items()]
@@ -286,8 +221,8 @@ def run(engine: ScanEngine) -> list[Finding]:
         findings.sort(key=lambda f: order.get(f.severity, 9))
         return findings
 
-    detail = (f"Inspected {inspected} crawled page(s); no exposed cloud/SaaS credentials, tokens or "
-              "private keys were found in client-accessible content."
+    detail = (f"Inspected {inspected} crawled page(s) and {len(source_maps)} source map(s); no exposed "
+              "cloud/SaaS credentials, tokens or private keys were found in client-accessible content."
               if inspected else
               "No pages were captured in the crawl, so there was nothing to scan for secrets.")
     return [Finding(MODULE, "Secrets Exposure: None Detected", detail,

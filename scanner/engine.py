@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from scanner.crawler import CrawlResult
     from scanner.scope import ScopeRules
     from scanner.scripts import Script
+    from scanner.source_maps import SourceMap
 
 import httpx
 from loguru import logger
@@ -387,6 +388,8 @@ class ScanEngine:
         # The target's JavaScript files, shared the same way (see get_scripts).
         self._scripts: dict[str, Script] | None = None
         self._scripts_lock = threading.Lock()
+        self._source_maps: list[SourceMap] | None = None
+        self._source_maps_lock = threading.Lock()
 
         # Shared idempotent-GET cache — the homepage and a few well-known paths (robots/sitemap/
         # favicon) are fetched by ~12 modules each; cache them so each costs one request per scan.
@@ -592,6 +595,16 @@ class ScanEngine:
                 from scanner.scripts import collect_scripts  # local import avoids a cycle
                 self._scripts = collect_scripts(self)
         return self._scripts
+
+    def get_source_maps(self) -> "list[SourceMap]":
+        """Return the source maps of the target's scripts, reading them once on first call (thread-safe)."""
+        if self._source_maps is not None:
+            return self._source_maps
+        with self._source_maps_lock:
+            if self._source_maps is None:  # double-checked under lock
+                from scanner.source_maps import collect_source_maps  # local import avoids a cycle
+                self._source_maps = collect_source_maps(self)
+        return self._source_maps
 
     # ------------------------------------------------------------------
     # Module execution

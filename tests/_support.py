@@ -75,6 +75,9 @@ class _FakeCrawlEngine:
     def get_scripts(self):
         return {}
 
+    def get_source_maps(self):
+        return []
+
 
 _REFLECTED_PAGE = (
     '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">\n'
