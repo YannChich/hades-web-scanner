@@ -74,8 +74,14 @@ def _collect_sources(engine: ScanEngine) -> dict[str, str]:
     try:
         sources = dict(engine.get_crawl().pages)
         sources.update({url: script.text for url, script in engine.get_scripts().items()})
+        # A served source map carries the original, un-minified code: endpoint strings and route
+        # tables that minification mangled are readable again. Hades already downloaded these maps.
+        for source_map in engine.get_source_maps():
+            original = "\n".join(f.content for f in source_map.files if f.content)
+            if original:
+                sources[f"{source_map.label} (source map)"] = original
     except Exception as exc:  # noqa: BLE001
-        logger.debug(f"js_recon: crawl unavailable: {exc}")
+        logger.debug(f"js_recon: sources unavailable: {exc}")
         return {}
     return sources
 

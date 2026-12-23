@@ -2694,6 +2694,20 @@ class TestJsRecon:
         eps = next((f for f in findings if f.raw.get("endpoints")), None)
         assert eps and "/api/internal/users" in eps.raw["endpoints"]
 
+    def test_endpoints_recovered_from_a_source_map(self):
+        """A route that only appears in the un-minified code a source map carries is still mined."""
+        from scanner.recon import js_recon
+        from scanner.scripts import Script
+        from scanner.source_maps import SourceFile, SourceMap
+
+        eng = _FakeCrawlEngine({"http://js.test/": '<script src="/app.js"></script>'})
+        eng.get_scripts = lambda: {"http://js.test/app.js": Script("http://js.test/app.js", "a(1)", "http://js.test/")}
+        eng.get_source_maps = lambda: [SourceMap(
+            "http://js.test/app.js.map", Script("http://js.test/app.js", "", "http://js.test/"),
+            (SourceFile("src/api.ts", 'fetch("/api/internal/secret-route");'),))]
+        eps = next(f for f in js_recon.run(eng) if f.raw.get("endpoints"))
+        assert "/api/internal/secret-route" in eps.raw["endpoints"]
+
     def test_example_placeholder_is_ignored(self):
         from scanner.crawler import CrawlResult
         from scanner.recon import js_recon
