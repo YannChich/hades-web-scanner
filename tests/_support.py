@@ -72,6 +72,9 @@ class _FakeCrawlEngine:
     def get_crawl(self):
         return self._cr
 
+    def get_scripts(self):
+        return {}
+
 
 _REFLECTED_PAGE = (
     '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">\n'

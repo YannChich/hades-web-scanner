@@ -14,18 +14,12 @@ Detection only: it reads files the site already serves. Secrets are redacted in 
 from __future__ import annotations
 
 import re
-from urllib.parse import urljoin, urlparse
 
-import httpx
 from loguru import logger
 
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "js_recon"
-
-# Hard cap so a big site with many bundles can't stall the scan.
-_MAX_JS_FILES = 40
-_MAX_JS_BYTES = 3_000_000
 
 # (name, compiled pattern, severity). Patterns with a capture group expose the value in
 # group(1); otherwise the whole match is the secret. Prefixes are specific to keep FP low.
@@ -75,41 +69,14 @@ def _redact(value: str) -> str:
 # JavaScript collection
 # ---------------------------------------------------------------------------
 
-def _script_srcs(html: str, page_url: str, host: str) -> list[str]:
-    """Same-host <script src> URLs from one page, resolved to absolute."""
-    out: list[str] = []
-    for m in re.finditer(r"<script[^>]+src=['\"]([^'\"]+)['\"]", html, re.I):
-        absolute = urljoin(page_url, m.group(1))
-        if urlparse(absolute).hostname == host:
-            out.append(absolute.split("#")[0])
-    return out
-
-
 def _collect_sources(engine: ScanEngine) -> dict[str, str]:
-    """Return {source_label: text} for every page HTML, inline script, and same-host JS file."""
+    """Return {source_label: text} for every page (inline scripts included) and first-party JS file."""
     try:
-        crawl = engine.get_crawl()
+        sources = dict(engine.get_crawl().pages)
+        sources.update({url: script.text for url, script in engine.get_scripts().items()})
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"js_recon: crawl unavailable: {exc}")
         return {}
-
-    host = urlparse(engine.url).hostname or ""
-    sources: dict[str, str] = {}
-    js_urls: set[str] = set()
-
-    for page_url, html in crawl.pages.items():
-        sources[page_url] = html                       # scan the HTML itself (inline scripts)
-        for src in _script_srcs(html, page_url, host):
-            js_urls.add(src)
-
-    for js_url in list(js_urls)[:_MAX_JS_FILES]:
-        try:
-            resp = engine.request("GET", js_url, timeout=10.0)
-        except httpx.HTTPError as exc:
-            logger.debug(f"js_recon: GET {js_url} → {exc}")
-            continue
-        if resp.status_code == 200 and len(resp.content) <= _MAX_JS_BYTES:
-            sources[js_url] = resp.text
     return sources
 
 

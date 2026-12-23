@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from scanner.crawler import CrawlResult
     from scanner.scope import ScopeRules
+    from scanner.scripts import Script
 
 import httpx
 from loguru import logger
@@ -383,6 +384,9 @@ class ScanEngine:
         # reused by every module so parallel scans share a single crawl.
         self._crawl_result: CrawlResult | None = None
         self._crawl_lock   = threading.Lock()
+        # The target's JavaScript files, shared the same way (see get_scripts).
+        self._scripts: dict[str, Script] | None = None
+        self._scripts_lock = threading.Lock()
 
         # Shared idempotent-GET cache — the homepage and a few well-known paths (robots/sitemap/
         # favicon) are fetched by ~12 modules each; cache them so each costs one request per scan.
@@ -578,6 +582,16 @@ class ScanEngine:
                 from scanner.crawler import crawl  # local import avoids a cycle
                 self._crawl_result = crawl(self, max_depth=max_depth, max_pages=max_pages)
         return self._crawl_result
+
+    def get_scripts(self) -> "dict[str, Script]":
+        """Return the target's own JavaScript files, downloading them once on first call (thread-safe)."""
+        if self._scripts is not None:
+            return self._scripts
+        with self._scripts_lock:
+            if self._scripts is None:  # double-checked under lock
+                from scanner.scripts import collect_scripts  # local import avoids a cycle
+                self._scripts = collect_scripts(self)
+        return self._scripts
 
     # ------------------------------------------------------------------
     # Module execution
