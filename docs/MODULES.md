@@ -15,31 +15,34 @@ relevant RedTeam tools. Full plain-language explanations live in
 endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (exposed `.git`) &middot;
 `wayback` (archive URL mining)
 
-## Website & Misconfiguration (35)
+## Website & Misconfiguration (41)
 
 `headers_check` &middot; `robots_txt` &middot; `sitemap` &middot; `cms_detect` &middot; `admin_panel`
 &middot; `dir_scan` &middot; `subdomain_scan` (+ takeover) &middot; `broken_links` &middot;
 `http_methods` &middot; `backup_files` &middot; `sensitive_files` &middot; `cookie_analysis` &middot;
 `redirect_chain` &middot; `security_txt` (RFC 9116 disclosure posture) &middot; `wellknown`
 (change-password / MTA-STS / OpenID Connect posture) &middot; `email_exposure`
-&middot; `favicon_hash` &middot; `cors_check` &middot; `clickjacking` &middot; `dir_listing` &middot;
+&middot; `favicon_hash` &middot; `cors_check` &middot; `crossdomain_policy` (over-permissive Flash / Silverlight policy files) &middot; `clickjacking` &middot; `dir_listing` &middot;
 `blacklist_check` &middot; `screenshot` &middot; `graphql_detect` (introspection, query-batching amplification, missing query-depth limit, missing CSRF defence, field suggestions) &middot;
 `host_header` (injection / cache-poisoning indicators, with `--exploit`-gated web-cache-poisoning confirmation via a benign cache-buster marker) &middot;
 `csrf_detect` (missing anti-CSRF token on state-changing forms) &middot;
 `mixed_content` (cleartext http:// resources on HTTPS pages) &middot;
 `cache_audit` (sensitive responses served cacheable + web-cache deception) &middot;
 `hpp_detect` (HTTP Parameter Pollution &mdash; duplicate-param resolution) &middot;
+`proto_pollution` (server-side prototype-pollution indicator) &middot;
+`session_analysis` (session-identifier randomness and rotation) &middot;
 `debug_endpoints` (exposed Actuator / phpinfo / debug consoles) &middot;
 `openapi_discovery` (exposed OpenAPI/Swagger API spec) &middot;
 `error_disclosure` (framework stack traces / debug pages) &middot;
 `sri_check` (third-party scripts/styles missing Subresource Integrity) &middot;
 `js_libs` (known-vulnerable JS libraries by version, retire.js-style &mdash; jQuery/jQuery&nbsp;UI/jQuery&nbsp;Validation/AngularJS/Vue&nbsp;2/Bootstrap&nbsp;[JS&nbsp;&amp;&nbsp;CSS]/Lodash/Underscore/Moment/Handlebars/DOMPurify/Select2/TinyMCE/Axios/SWFObject) &middot;
+`sourcemap_exposure` (source maps served in production that give away the original front-end code &mdash; CWE-540) &middot;
 `secrets_scan` (exposed cloud/SaaS credentials &amp; private keys) &middot;
 `websocket_detect` (WebSocket endpoint discovery + cross-site WebSocket hijacking / CSWSH indicator, active confirmation gated behind `--exploit`) &middot;
 `xmlrpc_detect` (exposed XML-RPC endpoint across WordPress/Drupal/Ghost/generic stacks + high-risk pingback.ping / system.multicall methods and credential-method auth surface, with `--exploit`-gated pingback liveness confirmation, OOB SSRF proof, and system.multicall batched-array confirmation) &middot;
 `http2_check` (passive protocol-version posture &mdash; ALPN HTTP/2 vs HTTP/1.1-only + HTTP/3 availability read from the `Alt-Svc` header, plus a benign H2.TE front-end posture check behind `--exploit`; no QUIC handshake)
 
-## Vulnerability Detection (21)
+## Vulnerability Detection (22)
 
 `sqli_detect` &middot; `nosqli_detect` &middot; `xss_detect` &middot; `command_injection` &middot;
 `ssti_detect` &middot; `lfi_detect` &middot; `open_redirect` &middot;
