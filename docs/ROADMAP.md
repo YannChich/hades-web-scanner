@@ -618,22 +618,33 @@ natively for Hades' Python CLI architecture — no code is copied.
 > high-value, detection-first gaps a credible scanner is expected to cover (standard Burp/nuclei territory),
 > each low-FP and decomposable into commits. Detection-only by default; nothing active.
 
-- [ ] **Track-1 — JavaScript source-map & build-artifact exposure** (`scanner/web/` new module, or extend
-  `js_recon`). Modern front-ends ship a `//# sourceMappingURL=app.js.map` comment or leave a guessable
-  `<script>.js.map` reachable in production. A served source map reveals the original (un-minified) source,
-  inline comments, internal paths and sometimes hard-coded secrets/endpoints. Detection-only: for each
-  in-scope script, resolve its `sourceMappingURL` (and try the `<src>.map` sibling), fetch it, and confirm
-  it is a real source map (JSON with `"version"`, `"sources"`, `"mappings"`). Report the reachable maps as
-  INFO→LOW (LOW when `sourcesContent` embeds the full source). CWE-540 (information exposure through source
-  code). No parsing of secrets beyond flagging that `sourcesContent` is present — leave deep secret-mining to
-  `secrets_scan`.
-- [ ] **Track-3 — CSP allowlist-bypass gadget check** (extend `headers_check._csp_weaknesses`). A CSP whose
-  `script-src` allowlists a host known to serve JSONP endpoints or script gadgets (e.g. several
-  `*.googleapis.com` paths, known AngularJS/CDN gadget hosts) is bypassable even though it looks restrictive.
-  Maintain a small curated allowlist-of-dangerous-origins and emit a LOW/MEDIUM defence-in-depth note when a
-  CSP `script-src`/`default-src` permits one (and the policy is otherwise relying on the allowlist, i.e. no
-  nonce/hash + `'strict-dynamic'`). Passive, reads the already-fetched CSP, low-FP (only fires on a curated
-  known-bypassable origin). CWE-693 (protection mechanism failure). Pairs with the existing Trusted-Types note.
+- [x] **Track-1 — JavaScript source-map & build-artifact exposure.** *(Shipped 2026-12-23 as
+  `scanner/web/sourcemap_exposure.py` + a shared `scanner/source_maps.py`. Maps are found the way a browser
+  resolves them — the `SourceMap` header, the `//# sourceMappingURL=` comment, an inline `data:` URI, and,
+  outside passive/safe mode, a guessed `<script>.map` — and only counted when they parse as a version-3 map
+  (plain + indexed). LOW when a map embeds the site's **own** code (`sourcesContent`), INFO when it only names
+  files or belongs to a public library like Bootstrap whose map is copied everywhere; build-machine paths are
+  surfaced. CWE-540. Secret-mining stays in `secrets_scan`, which now reads the recovered source. 40 tests.)*
+- [x] **Track-3 — CSP allowlist-bypass gadget check.** *(Shipped 2026-12-23 inside a `scanner/csp.py`
+  rewrite that reads a policy the way browsers enforce it — several policies all apply, a repeated directive
+  keeps its first value, `script-src-elem`/`-attr` and the `default-src` fallback are honoured, and hosts/
+  schemes/`'unsafe-inline'` are ignored next to `'strict-dynamic'`. The bypass list now carries the gadget
+  *paths* per host (Google CSP-Evaluator style), so an allowlisted origin limited to a harmless path
+  (`https://www.google.com/recaptcha/`) is no longer flagged. CWE-693.)*
+
+> **Fresh backlog (added 2026-12-23, force-de-proposition).** Today's work closed the two open 2026-12-22
+> items and audited the whole client-side-source surface (one shared download of the site's scripts now feeds
+> `js_recon`, `js_libs`, `secrets_scan`, `sourcemap_exposure`, `llm_recon`, `db_security`, `cloud_buckets` and
+> `websocket_detect`). Next, detection-first gaps a credible scanner is still missing:
+
+- [ ] **Track-1 — `.map` → endpoint & route mining.** `sourcemap_exposure` recovers the original source; feed
+  that recovered code (not just the minified bundle) into `js_recon`'s endpoint/route regex so API paths hidden
+  by minification are surfaced. Pure win on data Hades already downloads; no new requests. Keep the existing
+  redaction and low-FP guards.
+- [ ] **Track-3 — SRI + CSP cross-check.** When a page carries a strict CSP with a host allowlist but loads a
+  third-party `<script>` from that host without `integrity`, note that the allowlist trust is unverified
+  (a compromised CDN build still runs). Passive, reads the two signals `sri_check` and `headers_check` already
+  gather; low-FP (only when both conditions hold). Defence-in-depth INFO/LOW, CWE-353.
 
 > **Fresh backlog (added 2026-12-22).** An audit of the engine found trust bugs (scope, session, proxy) that
 > mattered more than new detections; they are fixed. What that audit left open:
@@ -784,6 +795,17 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-23 — **Client-side-source audit + source maps — suite 1511 → 1686.** The crawler keeps HTML only, so
+  every module that scanned "the source" for a bundled secret was reading the wrong thing. A new
+  `scanner/scripts.py` downloads the site's own scripts once (header/base/modulepreload aware, catch-all shell
+  rejected) and `js_recon`, `js_libs` (banner reading), `secrets_scan`, `llm_recon`, `db_security`,
+  `cloud_buckets` and `websocket_detect` now read it. New `scanner/web/sourcemap_exposure.py` +
+  `scanner/source_maps.py` report source maps served in production (LOW when they embed the site's own code).
+  CSP analysis (`scanner/csp.py`) and clickjacking were rewritten to match what browsers actually enforce
+  (multi-policy, first-directive-wins, `strict-dynamic`, `frame-ancestors` overriding `X-Frame-Options`),
+  verified against Chromium. `subdomain_scan` now reports CNAMEs that dangle at a name that no longer exists.
+  A `tests/test_docs.py` keeps the module catalogue and the advertised count honest (was "57 modules" for 74).
 
 - 2026-12-22 — **Lab-found robustness & accuracy bugs fixed.** (1) A malformed probe URL raised
   `httpx.InvalidURL` (outside the `HTTPError` tree) and ended `crlf_detect`/`lfi_detect` mid-scan — now

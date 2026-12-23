@@ -4,6 +4,61 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-23 (session — ce que voit vraiment Hades dans le code d'un site)
+
+Aujourd'hui, j'ai corrigé un angle mort important et ajouté une nouvelle vérification. Tout est testé « à
+blanc » avec de faux serveurs locaux ; rien n'a été lancé contre un vrai site.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades lit enfin les vrais fichiers de code du site.** Un site moderne met son code dans des fichiers
+  séparés (les « bundles » `.js`), pas dans la page elle-même. Or plusieurs modules de Hades ne regardaient que
+  la page HTML : ils passaient donc à côté des secrets cachés dans ces fichiers, là où ils se trouvent le plus
+  souvent (clés d'API, mots de passe de base de données, noms de buckets cloud, adresses de serveurs WebSocket).
+  Désormais Hades télécharge une seule fois les fichiers de code du site et les fait lire par tous ces modules.
+- **Nouvelle détection : les « source maps » oubliées en ligne.** Quand on publie un site, l'outil de
+  construction génère un fichier compagnon (`app.js.map`) qui permet de reconstituer le code d'origine, avec les
+  commentaires et les chemins internes des développeurs. Il ne devrait pas rester en ligne. Hades le repère
+  maintenant comme un vrai navigateur le ferait, et prévient quand il contient le code du site (et pas seulement
+  celui d'une bibliothèque publique sans intérêt).
+- **Hades juge les protections CSP comme un vrai navigateur.** Le CSP est une liste de règles qui dit quels
+  scripts un site autorise. Hades l'analysait de façon trop simple et signalait comme « faible » la politique
+  stricte recommandée par Google. Je l'ai réécrit en vérifiant chaque cas dans Chromium (le navigateur) : plus
+  de fausses alertes, et au contraire il repère une liste blanche réellement contournable.
+- **Clickjacking : Hades ne se fait plus avoir par deux protections qui se contredisent.** Si un site dit
+  « interdit d'encadrer ma page » d'un côté mais « tout le monde peut » de l'autre, c'est le second qui gagne
+  dans les navigateurs — et donc la page est vulnérable. Hades le détecte maintenant correctement.
+- **Détection des sous-domaines « fantômes » prêts à être volés.** Un sous-domaine qui pointe vers un service
+  cloud supprimé (un site Azure effacé, un domaine expiré) peut être récupéré par un attaquant, qui contrôlerait
+  alors ce qui s'affiche sur l'adresse de la victime. Hades signale désormais ces cas.
+- **Un garde-fou sur la documentation.** La doc annonçait « 57 modules » alors qu'il y en a 74. Un test vérifie
+  maintenant que le catalogue et le compte restent exacts.
+
+**Les mots nouveaux**
+
+- **Bundle / fichier `.js`** : le code d'un site, regroupé dans des fichiers téléchargés par le navigateur,
+  séparés de la page web.
+- **Source map** : un fichier compagnon qui permet de « remonter » du code compressé d'un site vers le code
+  d'origine lisible. Pratique pour les développeurs, dangereux s'il reste accessible au public.
+- **CSP (Content-Security-Policy)** : une consigne de sécurité qu'un site envoie au navigateur pour limiter les
+  scripts qu'il accepte d'exécuter. Bien réglée, elle bloque beaucoup d'attaques.
+- **Clickjacking** : piéger un internaute en superposant, de façon invisible, la vraie page d'un site sous un
+  leurre, pour lui faire cliquer sans le savoir.
+- **Prise de contrôle de sous-domaine (subdomain takeover)** : récupérer une adresse (ex. `blog.exemple.com`)
+  qui pointe encore vers un service que l'entreprise n'utilise plus, pour y publier ce qu'on veut.
+
+**Pourquoi ça compte**
+
+Un scanner n'a de valeur que s'il regarde là où sont réellement les problèmes. Les secrets d'aujourd'hui ne sont
+presque jamais dans la page web visible : ils sont dans les fichiers de code. En les lisant enfin, Hades trouve
+ce que les autres outils manquent. Et en calquant son jugement sur le comportement réel des navigateurs (CSP,
+clickjacking), il arrête à la fois de crier au loup pour rien et de laisser passer de vraies failles.
+
+**La suite**
+
+Faire profiter la recherche d'adresses d'API cachées du code reconstitué par les source maps : Hades télécharge
+déjà ce code, autant y chercher aussi les points d'entrée oubliés.
+
 ## 2026-12-22 (session — corrections de l'essai local + fiabilité)
 
 Aujourd'hui, j'ai corrigé les trois défauts que l'essai en local avait révélés la veille, puis renforcé la
