@@ -5,6 +5,7 @@ import time
 
 import httpx
 import pytest
+from _support import _FakeCrawlEngine
 
 from scanner.crawler import CrawlResult
 from scanner.engine import ScanEngine
@@ -354,3 +355,59 @@ def test_collect_graphql_ops_is_available_on_the_engine():
     ops = eng.get_graphql_ops()
     assert [(o.operation, o.name) for o in ops] == [("query", "Me")]
     assert eng.get_graphql_ops() is eng.get_graphql_ops()      # cached
+
+
+def test_parse_graphql_skips_braces_inside_string_arguments():
+    """A `{` inside a string argument must not be read as a nested selection set."""
+    op, = parse_graphql('query { user(filter: "a { b }") { id } }')
+    assert op.fields == ("user",)
+
+
+def test_parse_graphql_handles_block_strings():
+    op, = parse_graphql('query { search(q: """multi { } line""") { id } }')
+    assert op.fields == ("search",)
+
+
+def test_parse_graphql_tolerates_an_unterminated_string():
+    """A document cut off mid-string must not raise or hang; it reads what it can."""
+    op, = parse_graphql('query { x(q: """never closes { ')
+    assert op.operation == "query" and op.fields == ("x",)
+
+
+def test_collect_graphql_ops_reads_source_maps_and_skips_libraries():
+    from scanner.scripts import Script
+    from scanner.source_maps import SourceFile, SourceMap
+
+    eng = _FakeCrawlEngine({"https://t/": '<script src="/app.js"></script>'})
+    eng.get_scripts = lambda: {
+        "https://t/app.js": Script("https://t/app.js", 'gql`query InBundle { a }`', "https://t/"),
+        # A library-looking URL is treated as a vendor build, not the site's own code.
+        "https://t/jquery-3.7.1.min.js": Script("https://t/jquery-3.7.1.min.js",
+                                                'gql`query InLib { b }`', "https://t/"),
+    }
+    eng.get_source_maps = lambda: [SourceMap(
+        "https://t/app.js.map", Script("https://t/app.js", "", "https://t/"),
+        (SourceFile("src/ops.ts", 'graphql`mutation FromMap($id: ID!){ del(id:$id){ ok } }`'),))]
+    ops = {o.name for o in eng.get_graphql_ops()}
+    assert "InBundle" in ops and "FromMap" in ops
+    assert "InLib" not in ops                      # a library build is not the site's own code
+
+
+def test_parse_graphql_root_level_fragments_are_skipped():
+    """A fragment spread or inline fragment at the top of a selection set is not read as a field."""
+    op, = parse_graphql("query { ...Header me { id } ... on Query { stats } }")
+    assert op.fields == ("me",)
+
+
+def test_parse_graphql_handles_escaped_quotes_in_strings():
+    op, = parse_graphql(r'query { x(q: "a\"b") { id } }')
+    assert op.fields == ("x",)
+
+
+def test_parse_graphql_skips_an_operation_directive():
+    op, = parse_graphql('query Live @defer(label: "x") { feed { id } }')
+    assert op.name == "Live" and op.fields == ("feed",)
+
+
+def test_extract_graphql_ignores_an_unterminated_body_string():
+    assert extract_graphql_ops('fetch("/graphql",{body:JSON.stringify({query:"query Oops { a ') == []

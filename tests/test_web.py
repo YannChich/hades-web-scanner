@@ -1131,6 +1131,33 @@ class TestGraphqlDetect:
         eng.get_graphql_ops = MagicMock(return_value=[])
         assert _client_operations(eng) == []
 
+    def test_client_operations_best_effort_on_error(self, base_url):
+        """A failure mining the static operations must not break the module."""
+        from scanner.web.graphql_detect import _client_operations
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404)
+
+        eng = self._eng(base_url, _T())
+        eng.get_graphql_ops = MagicMock(side_effect=RuntimeError("boom"))
+        assert _client_operations(eng) == []
+
+    def test_client_operations_evidence_is_truncated(self, base_url):
+        from scanner.js_endpoints import GraphQLOperation
+        from scanner.web.graphql_detect import _MAX_OPS_EVIDENCE, _client_operations
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404)
+
+        eng = self._eng(base_url, _T())
+        many = [GraphQLOperation("query", f"Op{i}", (f"f{i}",), (), "app.js")
+                for i in range(_MAX_OPS_EVIDENCE + 5)]
+        eng.get_graphql_ops = MagicMock(return_value=many)
+        finding, = _client_operations(eng)
+        assert finding.raw["evidence"][-1] == f"… and {5} more"
+
 
 class TestCookieAnalysis:
     @staticmethod

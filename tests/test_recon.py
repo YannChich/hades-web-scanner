@@ -2789,6 +2789,17 @@ class TestJsRecon:
         assert not _routes_match_api("/api", "/api/users")
         assert not _routes_match_api("/admin", "/api/admin/stats")
 
+    def test_route_api_cross_check_truncates_long_evidence(self):
+        from scanner.recon import js_recon
+
+        # 15 route/API pairs → evidence capped at _MAX_EVIDENCE (12) plus a "… and N more" note.
+        routes = ",".join(f'{{path:"/admin/thing{i}/:id"}}' for i in range(15))
+        calls = ";".join(f'fetch(`/api/thing{i}/${{id}}`)' for i in range(15))
+        eng = _FakeCrawlEngine({"https://t/": f"<script>routes=[{routes}];{calls}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("Client Routes Mapped"))
+        assert finding.raw["count"] == 15
+        assert len(finding.raw["evidence"]) == 13 and finding.raw["evidence"][-1] == "… and 3 more"
+
 
 class TestCloudBuckets:
     def test_open_s3_bucket_is_critical(self):
