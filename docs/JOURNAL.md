@@ -4,6 +4,50 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-24 (session 2 — Hades comprend ce que le site *envoie*, pas seulement ce qu'il *appelle*)
+
+Tout a été testé avec de faux serveurs locaux et de vrais paquets de code générés sur la machine (esbuild,
+Babel) ; rien n'a été lancé contre un vrai site.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades lit maintenant le contenu des formulaires envoyés par le code du site.** Avant, il savait qu'une page
+  envoyait par exemple une commande à `/orders`, mais pas *quoi* : quels champs (le prix, le rôle, l'identifiant du
+  client…). Désormais il retrouve la liste de ces champs, même quand ils sont assemblés de plusieurs façons
+  (objet écrit directement, `JSON.stringify`, formulaire de fichier, chaîne « a=…&b=… », ou un objet préparé juste
+  au-dessus de l'appel). Il n'envoie jamais ces requêtes : il ne fait que les lire.
+- **Nouvelle alerte : « champs sensibles envoyés par le navigateur ».** Si le code du site envoie lui-même un
+  champ qui décide d'un privilège (`isAdmin`, `role`), d'un montant (`price`, `total`) ou d'un propriétaire
+  (`userId`, `owner_id`), Hades le signale. C'est l'endroit exact où un testeur doit vérifier à la main que le
+  serveur ne fait pas confiance à ce que le navigateur lui dit — une faille classique et grave.
+- **Le bilan de couverture dit ce qui n'a pas été testé.** Il indique combien de requêtes « qui modifient des
+  données » ont été repérées dans le code mais jamais envoyées (par prudence). Le testeur sait ainsi ce qu'il lui
+  reste à examiner lui-même.
+- **Les résultats ne se mélangent plus entre les pages.** Un paramètre nommé `id` existe souvent sur plusieurs
+  pages (`/produit?id=`, `/facture?id=`) qui tournent avec du code différent. Avant, Hades le testait sur une seule
+  page et les résultats portaient le même nom, donc ils se confondaient. Maintenant il teste chaque entrée sur
+  chaque page concernée et nomme la trouvaille avec la page : « id dans /produit ». Les jetons anti-CSRF, eux, ne
+  sont testés qu'une fois (le code les relit partout, c'est normal).
+- **Durcissement des tests.** J'ai couvert les cas où le navigateur piloté par Hades plante en plein test : Hades
+  doit continuer son scan sans jamais s'arrêter. C'est de l'assurance contre les régressions.
+
+**Les mots nouveaux**
+
+- **Mass assignment (affectation en masse)** : quand un site accepte tels quels tous les champs que le navigateur
+  lui envoie. Un attaquant ajoute alors un champ comme `isAdmin=true` et obtient des droits qu'il ne devrait pas
+  avoir. La bonne pratique est que le serveur décide lui-même du rôle et du prix, sans croire le navigateur.
+- **Endpoint** : une adresse du site à laquelle un programme envoie une demande, par exemple `/api/orders`.
+
+**Pourquoi ça compte**
+
+Un scanner sérieux ne regarde pas seulement les adresses appelées, mais aussi les données envoyées : c'est là que
+se cachent les failles de droits (prix changé, compte d'un autre, passage administrateur). Hades pointe maintenant
+ces endroits précis, tout en restant prudent (il lit, il n'envoie pas).
+
+**La suite**
+
+Repérer les opérations GraphQL écrites dans le code du site et relier chaque écran caché à l'API qu'il interroge.
+
 ## 2026-12-24
 
 Tout a été testé avec de faux serveurs locaux ; rien n'a été lancé contre un vrai site.
