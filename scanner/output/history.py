@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
+from scanner.identity import stable_title
 from scanner.severity import severity_counts
 
 if TYPE_CHECKING:
@@ -52,7 +53,20 @@ def history_path(url: str, base: str = HISTORY_DIR) -> Path:
 
 
 def _norm_title(title: str) -> str:
-    return re.sub(r"\s+", " ", (title or "").strip().lower())
+    return re.sub(r"\s+", " ", stable_title((title or "").strip()).lower())
+
+
+def _fingerprint_of(module: str, title: str) -> str:
+    basis = f"{module}|{_norm_title(title)}"
+    return hashlib.sha1(basis.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
+
+
+def _entry_fingerprint(entry: dict) -> str:
+    """The fingerprint of a recorded finding. Computed again from its title, so that a snapshot written
+    by a version that fingerprinted differently still matches."""
+    if entry.get("module") and entry.get("title"):
+        return _fingerprint_of(entry["module"], entry["title"])
+    return entry.get("fp") or ""
 
 
 def fingerprint(finding: Finding) -> str:
@@ -62,8 +76,7 @@ def fingerprint(finding: Finding) -> str:
     separates e.g. SQLi in ``id`` from SQLi in ``q``. A 12-hex-char SHA-1 digest keeps the
     collision probability negligible while staying deterministic across runs.
     """
-    basis = f"{finding.module}|{_norm_title(finding.title)}"
-    return hashlib.sha1(basis.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
+    return _fingerprint_of(finding.module, finding.title)
 
 
 def _entry(finding: Finding, now_iso: str, first_seen: str | None = None) -> dict:
@@ -92,7 +105,7 @@ def _first_seen_map(previous: dict | None) -> dict:
     """
     out: dict[str, str] = {}
     for e in (previous or {}).get("findings", []):
-        fp = e.get("fp")
+        fp = _entry_fingerprint(e)
         if not fp:
             continue
         out[fp] = e.get("first_seen") or e.get("last_seen") or (previous or {}).get("scan_date") or ""
@@ -183,7 +196,7 @@ def diff(findings: list[Finding], previous: dict | None) -> dict:
     """
     prev_entries = {}
     for e in (previous or {}).get("findings", []):
-        fp = e.get("fp")
+        fp = _entry_fingerprint(e)
         if fp:
             prev_entries[fp] = e
 

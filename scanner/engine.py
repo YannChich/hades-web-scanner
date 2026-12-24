@@ -55,6 +55,7 @@ from config import (
     SEVERITY_CVSS,
     USER_AGENT,
 )
+from scanner.identity import stable_title
 from scanner.module_pool import ModulePool
 from scanner.output.console import (
     print_findings,
@@ -99,12 +100,12 @@ _WEB_CENTRIC_PROFILES = {"full", "quick", "passive", "cms"}
 def _make_finding_id(module: str, title: str) -> str:
     """Stable, human-readable finding ID, e.g. 'SQLI-3F9A'.
 
-    Deterministic: the same (module, title) always yields the same ID across runs,
-    so reports can be diffed and findings cross-referenced. The prefix comes from
+    Deterministic: the same (module, title) always yields the same ID across runs, whatever
+    the counts in the title, so reports can be diffed and findings cross-referenced. The prefix comes from
     the module name; the suffix is a short hash of module+title.
     """
     prefix = "".join(c for c in module.split("_")[0].upper() if c.isalnum())[:6] or "HADES"
-    digest = hashlib.sha1(f"{module}|{title}".encode(), usedforsecurity=False).hexdigest()[:4].upper()
+    digest = hashlib.sha1(f"{module}|{stable_title(title)}".encode(), usedforsecurity=False).hexdigest()[:4].upper()
     return f"{prefix}-{digest}"
 
 
