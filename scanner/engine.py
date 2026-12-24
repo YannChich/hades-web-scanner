@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from scanner.crawler import CrawlResult
+    from scanner.js_endpoints import Endpoint
     from scanner.scope import ScopeRules
     from scanner.scripts import Script
     from scanner.source_maps import SourceMap
@@ -390,6 +391,8 @@ class ScanEngine:
         self._scripts_lock = threading.Lock()
         self._source_maps: list[SourceMap] | None = None
         self._source_maps_lock = threading.Lock()
+        self._js_endpoints: list[Endpoint] | None = None
+        self._js_endpoints_lock = threading.Lock()
 
         # Shared idempotent-GET cache — the homepage and a few well-known paths (robots/sitemap/
         # favicon) are fetched by ~12 modules each; cache them so each costs one request per scan.
@@ -605,6 +608,16 @@ class ScanEngine:
                 from scanner.source_maps import collect_source_maps  # local import avoids a cycle
                 self._source_maps = collect_source_maps(self)
         return self._source_maps
+
+    def get_js_endpoints(self) -> "list[Endpoint]":
+        """Return the endpoints written in the target's JavaScript, read once on first call (thread-safe)."""
+        if self._js_endpoints is not None:
+            return self._js_endpoints
+        with self._js_endpoints_lock:
+            if self._js_endpoints is None:  # double-checked under lock
+                from scanner.js_endpoints import collect_js_endpoints  # local import avoids a cycle
+                self._js_endpoints = collect_js_endpoints(self)
+        return self._js_endpoints
 
     # ------------------------------------------------------------------
     # Module execution

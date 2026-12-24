@@ -96,6 +96,7 @@ class CrawlResult:
     parametrised_urls: list[str] = field(default_factory=list)     # internal, has query
     forms: list[Form] = field(default_factory=list)
     emails: set[str] = field(default_factory=set)
+    disallow: list[str] = field(default_factory=list)              # robots.txt rules the crawl honoured
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +177,7 @@ def _normalise(url: str) -> str:
     return urlunparse(urlparse(url)._replace(fragment=""))
 
 
-def _is_disallowed(path: str, disallow: list[str]) -> bool:
+def is_disallowed(path: str, disallow: list[str]) -> bool:
     """True if *path* falls under any robots.txt Disallow prefix."""
     for rule in disallow:
         if rule == "/":
@@ -231,6 +232,7 @@ def crawl(engine: ScanEngine, max_depth: int = 2, max_pages: int = 50) -> CrawlR
 
     disallow: list[str] = [] if engine.ignore_robots else _load_disallow(engine)
     if disallow:
+        result.disallow = disallow
         logger.debug(f"crawler: honouring {len(disallow)} robots.txt Disallow rule(s)")
 
     queue: deque[tuple[str, int]] = deque([(engine.url, 0)])
@@ -262,7 +264,7 @@ def crawl(engine: ScanEngine, max_depth: int = 2, max_pages: int = 50) -> CrawlR
                 result.external_links.add(landed)
                 continue
         if landed != url:
-            if landed in visited or (depth and _is_disallowed(landed_parts.path, disallow)):
+            if landed in visited or (depth and is_disallowed(landed_parts.path, disallow)):
                 continue
             visited.add(landed)
             url = landed
@@ -296,7 +298,7 @@ def crawl(engine: ScanEngine, max_depth: int = 2, max_pages: int = 50) -> CrawlR
 
             # Internal link — honour robots.txt: a disallowed path is excluded
             # from the result entirely, so downstream modules never probe it.
-            if _is_disallowed(parsed.path, disallow):
+            if is_disallowed(parsed.path, disallow):
                 continue
 
             result.internal_links.add(absolute)
