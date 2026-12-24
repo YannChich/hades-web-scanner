@@ -747,6 +747,7 @@ def _coverage_section_html(coverage: dict | None) -> str:
             '<div class="cov-surface">Attack surface discovered: '
             f'<b>{surface.get("pages", 0)}</b> page(s) crawled · '
             f'<b>{surface.get("parametrised_urls", 0)}</b> parametrised URL(s) · '
+            f'<b>{surface.get("script_urls", 0)}</b> more from JavaScript · '
             f'<b>{surface.get("forms", 0)}</b> form(s) · '
             f'<b>{surface.get("params", 0)}</b> parameter(s) — {probe_txt}.</div>'
         )

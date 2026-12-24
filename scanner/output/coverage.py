@@ -65,12 +65,14 @@ def build_coverage(
     findings: list[Finding],
     crawl: CrawlResult | None = None,
     profile: str = "",
+    script_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build the coverage ledger from a finished scan's raw inputs (pure function).
 
     ``stats`` are the per-module ``{name, status, count, seconds}`` dicts the engine records;
     ``module_paths`` is the exact module set attempted; ``findings`` is the final finding list (used
-    to detect clean short-circuits); ``crawl`` is the shared crawl result if one ran.
+    to detect clean short-circuits); ``crawl`` is the shared crawl result if one ran;
+    ``script_urls`` are the testable URLs that came from the site's JavaScript instead of its links.
     """
     attempted = [_leaf(p) for p in module_paths]
 
@@ -116,7 +118,8 @@ def build_coverage(
         "pages":              len(getattr(crawl, "pages", {}) or {}) if crawl else 0,
         "parametrised_urls":  len(getattr(crawl, "parametrised_urls", []) or []) if crawl else 0,
         "forms":              len(getattr(crawl, "forms", []) or []) if crawl else 0,
-        "params":             _distinct_params(crawl),
+        "script_urls":        len(script_urls or []),
+        "params":             _distinct_params(crawl, script_urls or []),
         "probed_by":          probed_by,
         "probe_modules_total": len(INPUT_PROBING_MODULES),
     }
@@ -139,14 +142,14 @@ def build_coverage(
     }
 
 
-def _distinct_params(crawl: CrawlResult | None) -> int:
-    """Count distinct query-parameter names across the crawl's parametrised URLs + GET forms."""
+def _distinct_params(crawl: CrawlResult | None, script_urls: list[str]) -> int:
+    """Count distinct input names across the parametrised URLs (crawled or read in the code) and forms."""
     if crawl is None:
         return 0
     from urllib.parse import parse_qs, urlparse  # local import keeps module import cheap
 
     names: set[str] = set()
-    for url in getattr(crawl, "parametrised_urls", []) or []:
+    for url in [*(getattr(crawl, "parametrised_urls", []) or []), *script_urls]:
         names.update(parse_qs(urlparse(url).query).keys())
     for form in getattr(crawl, "forms", []) or []:
         names.update((getattr(form, "fields", {}) or {}).keys())
@@ -155,10 +158,15 @@ def _distinct_params(crawl: CrawlResult | None) -> int:
 
 def from_engine(engine: ScanEngine) -> dict[str, Any]:
     """Read the coverage ledger off a finished :class:`ScanEngine` (thin adapter)."""
+    from scanner.js_endpoints import urls_to_test  # local import keeps module import cheap
+
+    # Only when a module already read the site's code: reporting must not send requests.
+    script_urls = urls_to_test(engine) if getattr(engine, "_js_endpoints", None) else []
     return build_coverage(
         stats=getattr(engine, "_run_stats", []) or [],
         module_paths=getattr(engine, "_module_paths", []) or [],
         findings=getattr(engine, "findings", []) or [],
         crawl=getattr(engine, "_crawl_result", None),
         profile=getattr(engine, "profile", "") or "",
+        script_urls=script_urls,
     )

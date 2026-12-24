@@ -479,6 +479,7 @@ def print_coverage(coverage: dict | None) -> None:
         console.print(
             f"  Surface: [bold]{s.get('pages', 0)}[/bold] page(s) · "
             f"[bold]{s.get('parametrised_urls', 0)}[/bold] parametrised URL(s) · "
+            f"[bold]{s.get('script_urls', 0)}[/bold] more from JavaScript · "
             f"[bold]{s.get('forms', 0)}[/bold] form(s) · "
             f"[bold]{s.get('params', 0)}[/bold] parameter(s) — {probe_txt}"
         )

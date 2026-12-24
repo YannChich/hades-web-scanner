@@ -166,3 +166,13 @@ def test_injection_modules_test_the_parameters_found_in_the_code():
     assert [i.param for i in iter_injectors(eng)] == ["category"]
     assert any(f.severity.value in ("high", "critical") and "category" in f.title + f.description
                for f in sqli_detect.run(eng))
+
+
+def test_coverage_counts_the_inputs_found_in_the_code():
+    from scanner.output.coverage import from_engine
+
+    eng = _engine('fetch("/find?q="+a+"&page="+b)')
+    assert from_engine(eng)["surface"]["script_urls"] == 0       # nothing read yet, nothing fetched
+    eng.get_js_endpoints()
+    surface = from_engine(eng)["surface"]
+    assert (surface["script_urls"], surface["params"]) == (1, 2)
