@@ -9,6 +9,8 @@ HTML itself) and mines it for two things a red team wants early:
   2. **Hidden endpoints / routes** — the requests and screens written in the code (see
      ``scanner/js_endpoints.py``) that no page links to.
   3. **Fields the server must not trust** — a role, a price or an owner id that the code sends in a request.
+  4. **Screens matched to their data** — a client-side route paired with the API call that loads it
+     (same resource and parameter), so a tester sees a hidden screen and the request behind it together.
 
 Detection only: it reads files the site already serves. Secrets are redacted in the report.
 """
@@ -198,6 +200,86 @@ def _scan_guarded_fields(engine: ScanEngine) -> list[Finding]:
     )]
 
 
+# Segments that are too generic to be a resource noun on their own (a bare match on one of these is noise).
+_GENERIC_SEGMENTS = frozenset({"api", "rest", "gql", "graphql", "v1", "v2", "v3", "index", "app",
+                               "public", "static", "assets", "admin", "internal", "private"})
+
+
+def _path_signature(path: str) -> tuple[str, ...]:
+    """Segments of *path* with every placeholder (``:id`` / ``{id}`` / ``*``) reduced to ``*``."""
+    tokens: list[str] = []
+    for seg in path.strip("/").split("/"):
+        if not seg:
+            continue
+        placeholder = seg.startswith(":") or (seg.startswith("{") and seg.endswith("}")) or seg == "*"
+        tokens.append("*" if placeholder else seg.lower())
+    return tuple(tokens)
+
+
+def _resource_suffix(sig: tuple[str, ...]) -> tuple[str, ...]:
+    """The signature from its last literal (non-``*``) segment onward — the resource noun and its params."""
+    last = max((i for i, tok in enumerate(sig) if tok != "*"), default=-1)
+    return sig[last:] if last >= 0 else ()
+
+
+def _routes_match_api(route_path: str, api_path: str) -> bool:
+    """True when a client-side route and an API call share a resource noun and the same param tail.
+
+    ``/admin/users/:id`` ↔ ``/api/users/{id}`` — different prefixes, same ``users`` resource and trailing
+    ``{id}`` — is the signal; a bare generic noun (``/api`` ↔ ``/api/x``) is not enough.
+    """
+    suffix = _resource_suffix(_path_signature(route_path))
+    if not suffix or (len(suffix) == 1 and suffix[0] in _GENERIC_SEGMENTS):
+        return False
+    return suffix == _resource_suffix(_path_signature(api_path))
+
+
+def _scan_route_api_links(engine: ScanEngine) -> list[Finding]:
+    """Pair each client-side route with the API call(s) that load its data (same resource + param tail).
+
+    A hidden screen whose backing request is also visible in the code tells a tester exactly what data to
+    probe for missing authorization — the screen and the request it drives, side by side. Passive: reads
+    only the endpoints already mined from JavaScript.
+    """
+    endpoints = engine.get_js_endpoints()
+    routes = [e for e in endpoints if e.route]
+    calls = [e for e in endpoints if not e.route and e.method]
+    if not routes or not calls:
+        return []
+    pairs: list[dict[str, object]] = []
+    lines: list[str] = []
+    for route in sorted(routes, key=lambda e: e.path):
+        matched = [c for c in calls if _routes_match_api(route.path, c.path)]
+        if not matched:
+            continue
+        requests = sorted({f"{c.method} {c.path}" for c in matched})
+        pairs.append({"route": route.path, "api": requests, "source": route.source})
+        lines.append(f"{route.path}  →  {', '.join(requests)}")
+    if not pairs:
+        return []
+    evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
+    if len(lines) > _MAX_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_EVIDENCE} more"))
+    return [Finding(
+        module=MODULE,
+        title=f"Client Routes Mapped to Their API Calls ({len(pairs)})",
+        description=(
+            "Hades matched client-side screens to the API requests that load their data, by resource and "
+            "parameter. Where a screen is restricted (an admin or back-office route) but its API call is "
+            "reachable, the data sits behind nothing but a hidden URL. With an account you may use — or "
+            "none — call each request directly and confirm the server enforces authorization: "
+            + "; ".join(lines[:25]) + (" …" if len(lines) > 25 else "")),
+        severity=Severity.INFO,
+        recommendation=(
+            "Enforce authentication and object-level authorization on the API behind every screen; hiding "
+            "the route or the endpoint in the client protects neither."),
+        cwe="CWE-639",
+        owasp="A01:2021 Broken Access Control",
+        mitre=["T1595"],
+        raw={"pairs": pairs[:_MAX_LISTED], "count": len(pairs), "confidence": "medium", "evidence": evidence},
+    )]
+
+
 def _scan_endpoints(engine: ScanEngine) -> list[Finding]:
     linked = _linked_paths(engine)
     hidden = [e for e in engine.get_js_endpoints() if (e.path.rstrip("/") or "/") not in linked]
@@ -232,6 +314,7 @@ def run(engine: ScanEngine) -> list[Finding]:
         return []
     findings = _scan_secrets(sources)
     findings.extend(_scan_endpoints(engine))
+    findings.extend(_scan_route_api_links(engine))
     findings.extend(_scan_guarded_fields(engine))
     _order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     findings.sort(key=lambda f: _order.get(f.severity.value, 9))

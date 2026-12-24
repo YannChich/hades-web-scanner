@@ -2758,6 +2758,37 @@ class TestJsRecon:
         eng._client = httpx.Client(transport=_All404(), follow_redirects=True, verify=False)
         assert not [f for f in js_recon.run(eng) if f.raw.get("type") == "AWS Access Key ID"]
 
+    def test_route_api_cross_check_pairs_screen_and_data(self):
+        from scanner.recon import js_recon
+
+        code = ('routes=[{path:"/admin/users/:id"},{path:"/settings"}];'
+                'axios.get(`/api/users/${id}`); fetch("/api/settings")')
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("Client Routes Mapped"))
+        assert finding.severity.value == "info" and finding.cwe == "CWE-639"
+        assert finding.owasp.startswith("A01") and finding.raw["count"] == 2
+        pairs = {p["route"]: p["api"] for p in finding.raw["pairs"]}
+        assert pairs["/admin/users/:id"] == ["GET /api/users/{id}"]
+        assert pairs["/settings"] == ["GET /api/settings"]
+
+    def test_route_api_cross_check_no_pair_when_resource_differs(self):
+        from scanner.recon import js_recon
+
+        code = 'routes=[{path:"/admin/users/:id"}]; fetch(`/api/posts/${id}`)'
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        assert not any(f.title.startswith("Client Routes Mapped") for f in js_recon.run(eng))
+
+    def test_routes_match_api_helper_and_generic_guard(self):
+        from scanner.recon.js_recon import _routes_match_api
+
+        assert _routes_match_api("/admin/users/:id", "/api/users/{id}")
+        assert _routes_match_api("/admin/users/:id/posts/:pid", "/api/users/{id}/posts/{pid}")
+        assert _routes_match_api("/dashboard", "/api/v1/dashboard")
+        assert not _routes_match_api("/users", "/api/posts")
+        # A bare generic segment (api/admin/v1…) is not a strong enough resource match on its own.
+        assert not _routes_match_api("/api", "/api/users")
+        assert not _routes_match_api("/admin", "/api/admin/stats")
+
 
 class TestCloudBuckets:
     def test_open_s3_bucket_is_critical(self):
