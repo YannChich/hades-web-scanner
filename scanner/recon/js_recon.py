@@ -8,6 +8,7 @@ HTML itself) and mines it for two things a red team wants early:
      (AWS, Google, Stripe, GitHub, Slack, SendGrid, Twilio, private keys, JWTs…).
   2. **Hidden endpoints / routes** — the requests and screens written in the code (see
      ``scanner/js_endpoints.py``) that no page links to.
+  3. **Fields the server must not trust** — a role, a price or an owner id that the code sends in a request.
 
 Detection only: it reads files the site already serves. Secrets are redacted in the report.
 """
@@ -56,6 +57,16 @@ _SECRETS: list[tuple[str, re.Pattern[str], Severity]] = [
 # Obvious non-secret placeholders to ignore (reduce false positives).
 _PLACEHOLDER_RE = re.compile(
     r"(?i)your[_-]?api|example|xxxx|placeholder|<.*>|change[_-]?me|0{8,}|1234567|sample")
+
+
+# Fields a server should decide by itself, matched on the whole name in snake_case.
+_GUARDED_FIELDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("privilege", re.compile(r"(?:user_)?roles?(?:_ids?|_names?)?|(?:is_)?(?:super_?)?admin|is_(?:staff|superuser|owner)|"
+                             r"permissions?|privileges?|access_level|user_type|(?:is_|email_)verified|is_approved")),
+    ("amount", re.compile(r"(?:unit_|total_|sub_|final_|sale_)?(?:price|amount|total|cost)(?:_cents)?|"
+                          r"discount(?:_amount|_percent|_rate)?|balance|credits?")),
+    ("owner", re.compile(r"(?:user|owner|account|customer|tenant|organi[sz]ation|org|created_by|author)_?id")),
+)
 
 
 def _redact(value: str) -> str:
@@ -145,6 +156,48 @@ def _endpoint_finding(endpoints: list[Endpoint], title: str, intro: str, recomme
     )
 
 
+def _guarded_field(name: str) -> str:
+    """What the field *name* decides when it is one the server should set itself, or ''."""
+    last = name.rpartition(".")[2]
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", last).lower().replace("-", "_").strip("_")
+    return next((what for what, pattern in _GUARDED_FIELDS if pattern.fullmatch(words)), "")
+
+
+def _scan_guarded_fields(engine: ScanEngine) -> list[Finding]:
+    """Requests whose body sets a role, an amount or an owner: where to try mass assignment by hand."""
+    lines: list[str] = []
+    requests: list[dict[str, object]] = []
+    for item in sorted(engine.get_js_endpoints(), key=lambda e: (e.path, e.method)):
+        fields = {name: what for name in item.body if (what := _guarded_field(name))}
+        if fields:
+            requests.append({"request": f"{item.method} {item.path}", "fields": list(fields), "source": item.source})
+            lines.append(f"{item.method} {item.path}: "
+                         + ", ".join(f"{name} ({what})" for name, what in fields.items()) + f" ← {item.source}")
+    if not requests:
+        return []
+    evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
+    if len(lines) > _MAX_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_EVIDENCE} more"))
+    return [Finding(
+        module=MODULE,
+        title=f"Sensitive Fields Sent by the Client ({len(requests)} request{'s' if len(requests) > 1 else ''})",
+        description=(
+            "The site's JavaScript sends fields that decide a privilege, an amount or an owner. This is only a "
+            "problem if the server trusts them, which Hades did not test. With an account you may use, change "
+            "their value and check that the server refuses it or ignores it: "
+            + ", ".join(f"{r['request']}" for r in requests[:25]) + (" …" if len(requests) > 25 else "")),
+        severity=Severity.INFO,
+        recommendation=(
+            "Compute prices, roles and ownership on the server from the session and the database, and accept only "
+            "an explicit list of fields for each request."),
+        cwe="CWE-915",
+        owasp="A08:2021 Software and Data Integrity Failures",
+        mitre=["T1190"],
+        raw={"requests": requests[:_MAX_LISTED], "count": len(requests), "confidence": "medium",
+             "evidence": evidence},
+    )]
+
+
 def _scan_endpoints(engine: ScanEngine) -> list[Finding]:
     linked = _linked_paths(engine)
     hidden = [e for e in engine.get_js_endpoints() if (e.path.rstrip("/") or "/") not in linked]
@@ -179,6 +232,7 @@ def run(engine: ScanEngine) -> list[Finding]:
         return []
     findings = _scan_secrets(sources)
     findings.extend(_scan_endpoints(engine))
+    findings.extend(_scan_guarded_fields(engine))
     _order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     findings.sort(key=lambda f: _order.get(f.severity.value, 9))
     logger.info(f"js_recon: scanned {len(sources)} source(s), {len(findings)} finding(s)")

@@ -2720,6 +2720,19 @@ class TestJsRecon:
         assert "https://t/shop" in calls.raw["evidence"][0]
         assert routes.title.startswith("Unlinked Application Routes") and routes.raw["count"] == 1
 
+    def test_fields_the_server_must_not_trust(self):
+        from scanner.recon import js_recon
+
+        code = """n.post("/orders",{items:[{sku:a,unitPrice:b}],userId:c,note:d});
+                  n.put("/me",{name:a,isAdmin:b,role:c});n.post("/login",{email:a,password:b,total_pages:c})"""
+        eng = _FakeCrawlEngine({"https://t/me": f"<script>{code}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("Sensitive Fields"))
+        assert finding.title == "Sensitive Fields Sent by the Client (2 requests)"
+        assert finding.severity.value == "info" and not finding.verified
+        assert finding.cwe == "CWE-915" and finding.owasp.startswith("A08")
+        assert [r["fields"] for r in finding.raw["requests"]] == [["isAdmin", "role"], ["items[].unitPrice", "userId"]]
+        assert "role (privilege)" in finding.raw["evidence"][0]
+
     def test_everything_linked_gives_no_endpoint_finding(self):
         from scanner.recon import js_recon
 
