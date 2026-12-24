@@ -612,6 +612,8 @@ natively for Hades' Python CLI architecture — no code is copied.
   `scanner/output/*` renderer below ~90%. Pure regression insurance, no scan-behaviour change. *(Proposed 2026-12-20.)*
   *(2026-12-22: lifted `favicon_hash` 81→96%, `waf_detect` 87→100% and `blacklist_check` 86→100%. Next thin modules worth a pass:
   `scanner/vulns/dom_xss.py` defensive branches, `scanner/web/subdomain_scan.py` 67%, `scanner/web/websocket_detect.py` 76%.)*
+  *(2026-12-24: `subdomain_scan` and `websocket_detect` have since reached ~92%; lifted `dom_xss` 77→88% by covering the
+  browser helpers' error/fallback paths. Next thin targets: `js_recon` 93%, remaining `dom_xss` verify()-loop branches.)*
 
 > **Fresh backlog (added 2026-12-22, force-de-proposition).** The lab-found robustness/accuracy bugs are
 > all shipped and the backlog's only older open item is the ongoing coverage pass. These are the next
@@ -646,13 +648,27 @@ natively for Hades' Python CLI architecture — no code is copied.
   (a compromised CDN build still runs). Passive, reads the two signals `sri_check` and `headers_check` already
   gather; low-FP (only when both conditions hold). Defence-in-depth INFO/LOW, CWE-353.
 
+> **Fresh backlog (added 2026-12-24 session 2, force-de-proposition).** Hades now reads the full request shape
+> (method, path, params, body fields) the site's own code uses. Natural next detection-first gaps:
+
+- [ ] **Track-1 — GraphQL operations from JavaScript.** Extend `js_endpoints` to recognise `gql`/`graphql` tagged
+  templates and `{ query: "...", variables: {...} }` POST bodies, and have `graphql_detect` report the operation
+  names and the variables the client sends (mutations are the mass-assignment surface). Reported only; never sent.
+- [ ] **Track-3 — route-param / API cross-check.** A client-side route `/admin/users/:id` whose matching API call
+  `GET /api/users/{id}` is also found is a strong "unauthenticated data behind a hidden screen" signal; group the two
+  in `js_recon` so a tester sees the screen and the data it loads together. Passive, reads data already collected.
+
 > **Fresh backlog (added 2026-12-24, force-de-proposition).**
 
 - [x] **Track-3 — per-page CSP.** The crawl keeps bodies only, so `sri_check` applies the home page's header to every
   page. Keep the security headers of crawled pages and report pages whose policy is weaker than the home page's.
   *(Shipped 2026-12-24: `CrawlResult.csp`, read by `sri_check` and by a new LOW finding of `headers_check`.)*
-- [ ] **Track-3 — JSON request bodies.** `js_endpoints` knows which POST requests the site's code makes but not the
-  fields they send. Read them, and list them in `js_recon` (reported only, never sent by default).
+- [x] **Track-3 — JSON request bodies.** *(Shipped 2026-12-24.)* `js_endpoints` now reads the body fields of every
+  request the site's code makes — object literals (incl. nested `a.b` / `items[].id`), `JSON.stringify`,
+  `URLSearchParams`, `FormData.append`, `"a="+e+"&b="` query strings, and a body written in a variable just above
+  the call — checked on real esbuild/Babel bundles. `js_recon` lists the requests whose body sets a role, an amount
+  or an owner (mass-assignment candidates, CWE-915), and coverage reports how many data-changing requests were read
+  but never sent.
 - [x] **Track-3 — CSP path case.** `parse_policies` lowercased source paths; browsers compare them with case, so
   `matching_source` could call a differently-cased path allowed. *(Shipped 2026-12-24.)*
 
@@ -805,6 +821,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-24 — **Request bodies, endpoint-aware input testing, dom_xss error paths — suite 1853 → 1904.**
+  `js_endpoints` now extracts the body fields each request sends (object literals incl. nested keys,
+  `JSON.stringify`/`URLSearchParams`/`FormData`, `"a="+e` query strings, and a body held in a variable above the
+  call), verified on real esbuild/Babel bundles. `js_recon` reports requests whose body sets a role/amount/owner
+  (mass-assignment candidates, CWE-915) and coverage says how many data-changing requests were read but not sent.
+  The shared injector set now tests each input name on every endpoint that takes it (path ids normalised, spread
+  bounded) and names findings by endpoint (`id in /product`), so the same name on two pages no longer collides.
+  `dom_xss` browser-helper error/fallback branches covered (77→88%).
 
 - 2026-12-24 — **Single-page applications, stable retests, browser-accurate headers — suite 1692 → 1849.**
   `scanner/js_endpoints.py` rebuilds the requests written in the site's code (checked on real esbuild and

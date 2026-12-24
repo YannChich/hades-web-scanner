@@ -6,6 +6,20 @@ JSON report backward-compatible.
 
 ## [Unreleased]
 
+### Added
+- **Request bodies read from JavaScript.** `js_endpoints` now extracts the fields each request's body sends —
+  object literals (including nested `address.city` and `items[].id`), `JSON.stringify(...)`,
+  `new URLSearchParams(...)`, `FormData.append(...)`, `"a="+e+"&b="`-style query strings, and a body written in a
+  variable just above the call. `js_recon` adds a **"Sensitive Fields Sent by the Client"** finding (INFO, CWE-915)
+  listing requests whose body sets a role, an amount or an owner — the places to test for mass assignment by hand.
+- **Coverage** now reports how many data-changing requests were read in the site's JavaScript and never sent.
+
+### Changed
+- **Injection modules test each input per endpoint.** Inputs were deduped by name alone, so a parameter such as
+  `id` was probed on one page and its finding title collided with the same name elsewhere. Inputs are now selected
+  per endpoint (path ids normalised so `/users/1` and `/users/2` count once, spread bounded), and finding titles
+  carry the endpoint (`SQL Injection: id in /product`). Anti-CSRF tokens and framework state are tested once.
+
 ### Fixed
 - **Retest and IDs** no longer change when only a count in a title does ("Archived URLs Discovered (112)" → "(113)"
   was reported as one fixed finding and one new one). IDs of findings whose title holds a count change once:
