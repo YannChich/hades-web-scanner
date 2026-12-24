@@ -651,9 +651,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 > **Fresh backlog (added 2026-12-24 session 2, force-de-proposition).** Hades now reads the full request shape
 > (method, path, params, body fields) the site's own code uses. Natural next detection-first gaps:
 
-- [ ] **Track-1 — GraphQL operations from JavaScript.** Extend `js_endpoints` to recognise `gql`/`graphql` tagged
-  templates and `{ query: "...", variables: {...} }` POST bodies, and have `graphql_detect` report the operation
-  names and the variables the client sends (mutations are the mass-assignment surface). Reported only; never sent.
+- [x] **Track-1 — GraphQL operations from JavaScript.** *(Shipped 2026-12-24.)* `js_endpoints` now parses
+  `gql`/`graphql` tagged templates and `{query, variables}` request bodies into `GraphQLOperation` records
+  (operation kind, name, root resolver fields, and variables — declared `$vars` unioned with the keys the client
+  sends, bound to the same object literal so siblings don't bleed). Cached on the engine via `get_graphql_ops()`.
+  `graphql_detect` reports them as one INFO finding, ordered mutations-first, calling mutations out as the
+  mass-assignment / object-level-authorization surface (CWE-915). Reported only; never sent. 23 tests.
 - [ ] **Track-3 — route-param / API cross-check.** A client-side route `/admin/users/:id` whose matching API call
   `GET /api/users/{id}` is also found is a strong "unauthenticated data behind a hidden screen" signal; group the two
   in `js_recon` so a tester sees the screen and the data it loads together. Passive, reads data already collected.
