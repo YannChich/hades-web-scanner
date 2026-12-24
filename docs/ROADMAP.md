@@ -637,14 +637,23 @@ natively for Hades' Python CLI architecture — no code is copied.
 > `js_recon`, `js_libs`, `secrets_scan`, `sourcemap_exposure`, `llm_recon`, `db_security`, `cloud_buckets` and
 > `websocket_detect`). Next, detection-first gaps a credible scanner is still missing:
 
-- [ ] **Track-1 — `.map` → endpoint & route mining.** `sourcemap_exposure` recovers the original source; feed
+- [x] **Track-1 — `.map` → endpoint & route mining.** *(Shipped 2026-12-24.)* `sourcemap_exposure` recovers the original source; feed
   that recovered code (not just the minified bundle) into `js_recon`'s endpoint/route regex so API paths hidden
   by minification are surfaced. Pure win on data Hades already downloads; no new requests. Keep the existing
   redaction and low-FP guards.
-- [ ] **Track-3 — SRI + CSP cross-check.** When a page carries a strict CSP with a host allowlist but loads a
+- [x] **Track-3 — SRI + CSP cross-check.** *(Shipped 2026-12-24.)* When a page carries a strict CSP with a host allowlist but loads a
   third-party `<script>` from that host without `integrity`, note that the allowlist trust is unverified
   (a compromised CDN build still runs). Passive, reads the two signals `sri_check` and `headers_check` already
   gather; low-FP (only when both conditions hold). Defence-in-depth INFO/LOW, CWE-353.
+
+> **Fresh backlog (added 2026-12-24, force-de-proposition).**
+
+- [ ] **Track-3 — per-page CSP.** The crawl keeps bodies only, so `sri_check` applies the home page's header to every
+  page. Keep the security headers of crawled pages and report pages whose policy is weaker than the home page's.
+- [ ] **Track-3 — JSON request bodies.** `js_endpoints` knows which POST requests the site's code makes but not the
+  fields they send. Read them, and list them in `js_recon` (reported only, never sent by default).
+- [ ] **Track-3 — CSP path case.** `parse_policies` lowercases source paths; browsers compare them with case, so
+  `matching_source` can call a differently-cased path allowed.
 
 > **Fresh backlog (added 2026-12-22).** An audit of the engine found trust bugs (scope, session, proxy) that
 > mattered more than new detections; they are fixed. What that audit left open:
@@ -795,6 +804,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-24 — **Single-page applications, stable retests, browser-accurate headers — suite 1692 → 1840.**
+  `scanner/js_endpoints.py` rebuilds the requests written in the site's code (checked on real esbuild and
+  Babel + terser bundles); `js_recon` reports the unlinked ones and the injection modules test their GET parameters
+  through one shared `param_urls`. Finding identity ignores counts (`scanner/identity.py`). `headers_check` reads
+  `<meta>` policies and the effective referrer policy, `sri_check` reports CSP-trusted scripts without integrity;
+  source matching and referrer rules were compared with Chromium. Hostile-text tests for the HTML report.
 
 - 2026-12-23 — **Client-side-source audit + source maps — suite 1511 → 1686.** The crawler keeps HTML only, so
   every module that scanned "the source" for a bundled secret was reading the wrong thing. A new

@@ -11,8 +11,8 @@ relevant RedTeam tools. Full plain-language explanations live in
 ## Reconnaissance (11)
 
 `basic_info` &middot; `whois_lookup` &middot; `dns_check` (SPF/DKIM/DMARC/CAA/DNSSEC + AXFR zone-transfer) &middot; `ssl_check` &middot;
-`port_scan` &middot; `waf_detect` &middot; `tech_stack` &middot; `js_recon` (leaked secrets + hidden
-endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (exposed `.git`) &middot;
+`port_scan` &middot; `waf_detect` &middot; `tech_stack` &middot; `js_recon` (leaked secrets + unlinked
+endpoints and routes) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (exposed `.git`) &middot;
 `wayback` (archive URL mining)
 
 ## Website & Misconfiguration (41)
@@ -34,7 +34,7 @@ endpoints) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dumper` (expose
 `debug_endpoints` (exposed Actuator / phpinfo / debug consoles) &middot;
 `openapi_discovery` (exposed OpenAPI/Swagger API spec) &middot;
 `error_disclosure` (framework stack traces / debug pages) &middot;
-`sri_check` (third-party scripts/styles missing Subresource Integrity) &middot;
+`sri_check` (third-party scripts/styles missing Subresource Integrity, even when a CSP allows them) &middot;
 `js_libs` (known-vulnerable JS libraries by version, retire.js-style &mdash; jQuery/jQuery&nbsp;UI/jQuery&nbsp;Validation/AngularJS/Vue&nbsp;2/Bootstrap&nbsp;[JS&nbsp;&amp;&nbsp;CSS]/Lodash/Underscore/Moment/Handlebars/DOMPurify/Select2/TinyMCE/Axios/SWFObject) &middot;
 `sourcemap_exposure` (source maps served in production that give away the original front-end code &mdash; CWE-540) &middot;
 `secrets_scan` (exposed cloud/SaaS credentials &amp; private keys) &middot;

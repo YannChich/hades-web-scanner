@@ -7,6 +7,12 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Fixed
+- **Retest and IDs** no longer change when only a count in a title does ("Archived URLs Discovered (112)" → "(113)"
+  was reported as one fixed finding and one new one). IDs of findings whose title holds a count change once:
+  update any `id:` or `fingerprint:` rule in `.hadesignore` that targets them.
+- **`headers_check`** reads the CSP and the referrer policy a page sets with `<meta>` tags, and keeps the last
+  value of a `Referrer-Policy` fallback list, as browsers do.
+- **`js_recon`** no longer calls "hidden" an endpoint that the site links to.
 - **CSP analysis** follows browsers: several policies all apply, a repeated directive is ignored, and hosts,
   schemes and `'unsafe-inline'` don't count next to `'strict-dynamic'`. Google's recommended strict policy no longer
   raises warnings, nor do allowlisted hosts limited to a harmless path (`https://www.google.com/recaptcha/`).
@@ -41,6 +47,11 @@ JSON report backward-compatible.
 - **`dns_check`** examines the registrable domain, and no longer reports a failed lookup as a missing record.
 
 ### Added
+- **Endpoints read from JavaScript** (`scanner/js_endpoints.py`): API calls are rebuilt from bundles and source maps
+  with their method, parameters and placeholders. `js_recon` lists the unlinked ones and the application's routes; the
+  plain GET requests with parameters are tested by the injection modules, which used to see only crawled links.
+- **`sri_check`** reports third-party scripts without `integrity` that a restrictive CSP lets in.
+- The HTML report shows the evidence of information findings; the coverage panel counts inputs found in JavaScript.
 - **`subdomain_scan` — aliases of names that no longer exist.** A sub-domain whose CNAME target is gone doesn't
   resolve and used to be dropped, although it is the usual takeover case. HIGH when the target belongs to a cloud
   service that lets the name be created again (Azure, Elastic Beanstalk) or to a missing domain, LOW otherwise.

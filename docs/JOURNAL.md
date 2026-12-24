@@ -4,6 +4,43 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-24
+
+Tout a été testé avec de faux serveurs locaux ; rien n'a été lancé contre un vrai site.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades comprend les requêtes écrites dans le code d'un site.** Beaucoup de sites modernes n'ont presque aucun
+  lien : tout passe par du JavaScript. Hades lit maintenant ce code et en ressort la liste des adresses appelées,
+  avec leurs paramètres. Un pentester voit donc des adresses qu'aucune page n'affiche.
+- **Ces paramètres sont maintenant testés.** Les modules qui cherchent des injections ne regardaient que les liens
+  visibles. Ils testent aussi les simples lectures trouvées dans le code, en laissant de côté celles dont le nom
+  évoque une action (supprimer, se déconnecter…).
+- **La comparaison entre deux scans ne se trompe plus.** Si un titre contenait un nombre (« 112 adresses trouvées »
+  puis « 113 »), Hades annonçait un problème corrigé et un nouveau. Il reconnaît maintenant que c'est le même.
+- **Moins de fausses alertes sur les protections.** Un site peut écrire certaines consignes de sécurité dans la page
+  au lieu de les envoyer à part. Hades les ignorait et les disait absentes ; il les lit désormais.
+- **Nouvelle alerte sur les scripts venus d'ailleurs.** Même avec une bonne liste de sites autorisés, un script
+  externe peut être modifié si son hébergeur est piraté. Hades signale les scripts autorisés mais non vérifiés.
+- **Rapport HTML plus utile.** Les preuves s'affichent aussi pour les simples informations. Des tests vérifient
+  qu'un site piégé ne peut pas glisser du code dans le rapport.
+
+**Les mots nouveaux**
+
+- **Endpoint** : une adresse du site à laquelle un programme envoie une demande, par exemple `/api/commandes`.
+- **SRI (integrity)** : une empreinte du fichier attendu ; si le fichier a changé, le navigateur refuse de le lancer.
+- **Referrer-Policy** : la consigne qui dit au navigateur s'il peut révéler à un autre site la page d'où l'on vient.
+- **Balise `<meta>`** : une ligne invisible de la page qui donne des consignes au navigateur.
+
+**Pourquoi ça compte**
+
+Sur un site moderne, Hades voyait surtout une page vide. Il voit maintenant une bonne partie de ce que le site sait
+faire, et ses comparaisons d'un scan à l'autre sont plus fiables.
+
+**La suite**
+
+Vérifier la protection CSP de chaque page, et pas seulement celle de la page d'accueil.
+
 ## 2026-12-23 (session — ce que voit vraiment Hades dans le code d'un site)
 
 Aujourd'hui, j'ai corrigé un angle mort important et ajouté une nouvelle vérification. Tout est testé « à
