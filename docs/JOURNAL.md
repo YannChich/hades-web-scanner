@@ -4,6 +4,55 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-24 (session 3 — Hades comprend le GraphQL et relie chaque écran à ses données)
+
+Tout a été testé avec de faux serveurs et de vrais morceaux de code (esbuild, Babel) sur la machine ;
+rien n'a été lancé contre un vrai site. Travail de détection uniquement : Hades lit le code, il n'envoie rien.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades lit maintenant les requêtes GraphQL écrites dans le code du site.** GraphQL est une façon moderne
+  de parler à un serveur : au lieu de plein d'adresses différentes, tout passe par une seule (`/graphql`) et c'est
+  le *contenu* de la demande qui compte. Hades repère désormais ces demandes (appelées « opérations »), retrouve
+  leur type, leur nom, et les « variables » que le navigateur envoie — sans jamais les exécuter.
+- **Il distingue les « mutations » et prévient que ce sont les plus risquées.** Une mutation est une opération qui
+  *modifie* quelque chose (créer un compte, changer un rôle, payer). Les variables qu'on lui envoie sont l'endroit
+  idéal pour tenter une triche : changer un rôle en « admin », un montant, un propriétaire. Hades les met en avant
+  pour que le testeur les vérifie à la main.
+- **Nouvelle alerte : « écrans reliés à leurs données ».** Une application web a des « écrans » (ex. `/admin/users/:id`)
+  et, derrière, des appels qui chargent les données (ex. `/api/users/{id}`). Hades sait maintenant apparier les deux
+  automatiquement. Quand un écran est caché ou réservé aux admins mais que l'appel derrière, lui, répond à tout le
+  monde, c'est le signe que les données ne sont protégées que par une adresse « secrète » — ce qui ne protège rien.
+- **La chasse aux « champs sensibles » couvre désormais aussi le GraphQL.** La vérification de la semaine dernière
+  (rôle/montant/propriétaire envoyés par le navigateur) s'applique maintenant aux variables des mutations GraphQL,
+  pas seulement aux formulaires classiques.
+- **J'ai écrit 35 tests supplémentaires** pour tout ce travail, y compris des cas tordus (code coupé en plein milieu,
+  commentaires, fragments, textes contenant des accolades), et j'ai amélioré la couverture de tests des trois modules
+  touchés. La suite passe de 1904 à 1938 tests, tous au vert.
+
+**Les mots nouveaux**
+
+- **GraphQL** : une manière pour un site de demander exactement les données qu'il veut, via une seule adresse.
+- **Opération / mutation** : une demande GraphQL ; une *mutation* est une demande qui modifie des données (et non
+  qui se contente de les lire).
+- **Variable** : une valeur que le navigateur glisse dans la demande (un identifiant, un rôle, un montant…).
+- **Mass assignment (« affectation en masse »)** : quand un serveur accepte bêtement tous les champs que le
+  navigateur lui envoie, un attaquant peut en ajouter un qu'il ne devrait pas pouvoir changer (ex. `role: admin`).
+- **Contrôle d'accès au niveau de l'objet** : vérifier que *cet* utilisateur a le droit de voir *cette* donnée
+  précise, pas seulement qu'il est connecté.
+
+**Pourquoi ça compte**
+
+GraphQL est partout dans les applications modernes, et c'est un angle d'attaque riche que beaucoup de scanners
+ignorent. En lisant les opérations et leurs variables, et en reliant chaque écran à l'appel qui le nourrit, Hades
+pointe précisément où un testeur doit vérifier les droits d'accès — le genre de faille (contrôle d'accès cassé) qui
+est n°1 du Top 10 OWASP.
+
+**La suite**
+
+Croiser le schéma GraphQL récupéré en direct avec les opérations trouvées dans le code, pour lister les mutations
+« privilégiées » que le site cache mais qu'un attaquant viserait en premier.
+
 ## 2026-12-24 (session 2 — Hades comprend ce que le site *envoie*, pas seulement ce qu'il *appelle*)
 
 Tout a été testé avec de faux serveurs locaux et de vrais paquets de code générés sur la machine (esbuild,
