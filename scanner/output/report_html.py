@@ -898,7 +898,7 @@ def _information_html(infos: list[Finding]) -> str:
             '<div class="info-head"><span class="info-chip">ℹ INFO</span>'
             f'<span class="info-module">{_e(f.module)}</span></div>'
             f'<div class="info-title">{_e(f.title)}</div>'
-            f'<div class="info-desc">{_e(desc)}</div></div>'
+            f'<div class="info-desc">{_e(desc)}{_evidence_html(f)}</div></div>'
         )
     return f'<div class="info-grid">{cards}</div>'
 
