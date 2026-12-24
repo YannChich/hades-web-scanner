@@ -657,9 +657,11 @@ natively for Hades' Python CLI architecture — no code is copied.
   sends, bound to the same object literal so siblings don't bleed). Cached on the engine via `get_graphql_ops()`.
   `graphql_detect` reports them as one INFO finding, ordered mutations-first, calling mutations out as the
   mass-assignment / object-level-authorization surface (CWE-915). Reported only; never sent. 23 tests.
-- [ ] **Track-3 — route-param / API cross-check.** A client-side route `/admin/users/:id` whose matching API call
-  `GET /api/users/{id}` is also found is a strong "unauthenticated data behind a hidden screen" signal; group the two
-  in `js_recon` so a tester sees the screen and the data it loads together. Passive, reads data already collected.
+- [x] **Track-3 — route-param / API cross-check.** *(Shipped 2026-12-24.)* `js_recon` now pairs a client-side
+  route (`/admin/users/:id`) with the API call behind it (`GET /api/users/{id}`) by shared resource noun and
+  parameter tail — prefixes (`/api`, `/admin`, `/v1`) ignored, bare generic segments guarded against — and reports
+  each screen beside its request as one INFO finding (CWE-639 / A01) so a tester probes authorization on both
+  together. Passive; reads only the endpoints already mined from JavaScript. +6 tests.
 
 > **Fresh backlog (added 2026-12-24, force-de-proposition).**
 
