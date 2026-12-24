@@ -906,7 +906,7 @@ def _sqli_finding(inj, payload, technique, engine_name) -> Finding:
                            f"--technique={flag} --threads=10 --dbs")
         extra["exploitation"] = _db_exploitation("sqli", url=inj.url, param=inj.param, flag=flag)
         desc += f"\n\nExploit with sqlmap (authorised targets only):\n  {extra['sqlmap']}"
-    return _f(f"SQL Injection ({technique}): {inj.param} ({engine_name})", desc,
+    return _f(f"SQL Injection ({technique}): {inj.title} ({engine_name})", desc,
               Severity.CRITICAL,
               "Use parameterised queries; never concatenate user input into SQL.",
               "sqli", **extra)
@@ -984,7 +984,7 @@ def _check_nosql(engine: ScanEngine, safe: bool,
                 break
         if sql_param or hit_payload is None:
             continue
-        findings.append(_f(f"Possible NoSQL Injection: {inj.param}",
+        findings.append(_f(f"Possible NoSQL Injection: {inj.title}",
                            f"Parameter '{inj.param}' changed behaviour for NoSQL operator "
                            f"{hit_payload!r} (status/size delta) with no SQL error. Verify manually.",
                            Severity.CRITICAL,
@@ -1416,7 +1416,7 @@ def _exploit_sqli(engine: ScanEngine, loot: Path | None) -> list[Finding]:
         evidence = _save_evidence(loot, f"sqli_{inj.param}.txt",
                                   f"parameter: {inj.param}\nurl: {inj.url}\nDB version: {fingerprint}\n")
         findings.append(_f(
-            f"SQLi Data Extracted (in-band): {inj.param}",
+            f"SQLi Data Extracted (in-band): {inj.title}",
             f"Extracted the live database banner through parameter '{inj.param}' without sqlmap: "
             f"{fingerprint!r}. Full dump available via --exploit (sqlmap).",
             Severity.CRITICAL, "Use parameterised queries.",

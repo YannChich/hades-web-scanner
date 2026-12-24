@@ -57,7 +57,7 @@ def _finding(inj: Injector, payload: str, technique: str, signal: str,
     commix = f'commix -u "{proof_url}"' if proof_url else None
     return Finding(
         module=MODULE,
-        title=f"OS Command Injection ({technique}): {inj.param}",
+        title=f"OS Command Injection ({technique}): {inj.title}",
         description=(f"Input to {inj.label} is passed to an OS shell and executed, confirmed by "
                      f"{technique} verification with the payload {payload!r}."
                      + (f" Output signal observed: {signal!r}." if signal else "")

@@ -664,7 +664,7 @@ class TestCommonInjectionPlumbing:
         lines = evidence(inj, "payload", None, indicator="timing delay 5s")
         assert any("matched" in ln and "timing delay 5s" in ln for ln in lines)
 
-    def test_iter_injectors_dedupes_params_and_fields(self, base_url):
+    def test_iter_injectors_dedupes_by_endpoint_and_name(self, base_url):
         from scanner.crawler import Form
         from scanner.vulns._common import iter_injectors
 
@@ -672,13 +672,33 @@ class TestCommonInjectionPlumbing:
         eng = self._engine(
             base_url,
             httpx.MockTransport(lambda r: httpx.Response(200)),
-            parametrised=[f"{base_url}/a?id=1&id=1", f"{base_url}/b?id=9"],
+            # /a lists 'id' twice (one input), /b and /a/12 run different code (so 'id' is tested on each),
+            # /a/34 shares /a/{id}'s shape so it is folded in.
+            parametrised=[f"{base_url}/a?id=1&id=1", f"{base_url}/b?id=9", f"{base_url}/a/12?id=1", f"{base_url}/a/34?id=1"],
             forms=[form],
         )
         injectors = iter_injectors(eng)
         names = [i.param for i in injectors]
-        # 'id' appears in several URLs + the form but is enumerated once; 'comment' once.
-        assert names.count("id") == 1 and names.count("comment") == 1
+        # 'id' is tested once per distinct endpoint (GET /a, GET /b, GET /a/{id}, POST /submit); 'comment' once.
+        assert names.count("id") == 4 and names.count("comment") == 1
+        titles = sorted(i.title for i in injectors if i.param == "id")
+        assert titles == ["id in /a", "id in /a/{id}", "id in /b", "id in /submit"]
+
+    def test_select_points_caps_one_name_across_endpoints(self):
+        from scanner.vulns._common import MAX_ENDPOINTS_PER_NAME, select_points
+
+        urls = [f"http://t/p{i}?lang=en" for i in range(MAX_ENDPOINTS_PER_NAME + 5)]
+        points, skipped = select_points(urls)
+        assert len(points) == MAX_ENDPOINTS_PER_NAME and skipped == 5
+
+    def test_select_points_tests_framework_tokens_once(self):
+        from scanner.vulns._common import select_points
+
+        urls = ["http://t/a?csrf_token=x", "http://t/b?csrf_token=y", "http://t/c?q=1", "http://t/d?q=2"]
+        names = [(p.name, p.endpoint) for p in select_points(urls)[0]]
+        # the CSRF token is plumbing read on every page → tested once; 'q' is per-endpoint.
+        assert names.count(("csrf_token", "/a")) == 1 and sum(n == "csrf_token" for n, _ in names) == 1
+        assert sum(n == "q" for n, _ in names) == 2
 
     def test_iter_injectors_includes_target_url_query(self):
         from scanner.vulns._common import iter_injectors

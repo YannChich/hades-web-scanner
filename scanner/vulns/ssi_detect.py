@@ -75,7 +75,7 @@ def _finding(inj: Injector, label: str, payload: str, proof_note: str,
              proof_lines: list[str], proof_url: str | None) -> Finding:
     return Finding(
         module=MODULE,
-        title=f"Server-Side Includes (SSI) Injection: {inj.param}",
+        title=f"Server-Side Includes (SSI) Injection: {inj.title}",
         description=(
             f"Parameter '{inj.param}' is vulnerable to Server-Side Includes injection ({label} vector): "
             f"a benign SSI directive smuggled through the value was evaluated by the server ({proof_note}). "

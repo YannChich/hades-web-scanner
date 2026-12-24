@@ -99,7 +99,7 @@ def _finding(inj: Injector, payload: str, signal: str,
     proof_url = inj.proof(payload) if inj.proof else None
     return Finding(
         module=MODULE,
-        title=f"Server-Side Request Forgery: {inj.param}",
+        title=f"Server-Side Request Forgery: {inj.title}",
         description=(f"Parameter '{inj.param}' causes the server to fetch an attacker-supplied URL and "
                      f"return the result: the payload {payload!r} brought back {signal} — content only "
                      "the server could reach. Impact: an attacker can read cloud instance metadata "
@@ -170,7 +170,7 @@ def _oob_blind_finding(inj: Injector, hit, url: str) -> Finding:
     """A fresh HIGH, OOB-verified finding for a blind SSRF (no in-band reflection)."""
     return Finding(
         module=MODULE,
-        title=f"Server-Side Request Forgery (out-of-band): {inj.param}",
+        title=f"Server-Side Request Forgery (out-of-band): {inj.title}",
         description=(f"Parameter '{inj.param}' caused the server to make an outbound request to a "
                      f"unique Hades callback URL: a real HTTP {hit.method} from {hit.source_ip} was "
                      "recorded, proving the server fetches attacker-supplied URLs even though nothing "

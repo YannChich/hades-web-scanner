@@ -31,7 +31,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
-from scanner.vulns._common import param_urls
+from scanner.vulns._common import InputPoint, param_urls, select_points
 
 MODULE = "nosqli_detect"
 
@@ -116,7 +116,7 @@ def _finding(url: str, param: str, technique: str, payload: str,
         else _inject_value(url, param, payload)
     return Finding(
         module=MODULE,
-        title=f"NoSQL Injection ({technique}): {param}",
+        title=f"NoSQL Injection ({technique}): {InputPoint(param, url).title}",
         description=(f"Parameter '{param}' in {url} is vulnerable to NoSQL injection via {technique}. "
                      f"Payload: {payload!r}. An attacker can bypass authentication, enumerate records, "
                      "or blind-extract data by injecting query operators (e.g. $ne, $gt, $regex)."),
@@ -209,13 +209,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                         "No URLs with query parameters were discovered to test.",
                         Severity.INFO, "", {"scanned_url": engine.url, "confidence": "high"})]
 
-    seen: set[str] = set()
-    work: list[tuple[str, str]] = []
-    for url in candidate_urls:
-        for param in parse_qs(urlparse(url).query, keep_blank_values=True):
-            if param not in seen:
-                seen.add(param)
-                work.append((url, param))
+    work = [(point.url, point.name) for point in select_points(candidate_urls)[0]]
 
     findings: list[Finding] = []
     with ThreadPoolExecutor(max_workers=engine.threads) as pool:

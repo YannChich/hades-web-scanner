@@ -81,7 +81,7 @@ def _finding(inj: Injector, label: str, payload: str, where: str,
              proof_lines: list[str], proof_url: str | None) -> Finding:
     return Finding(
         module=MODULE,
-        title=f"HTTP Response Splitting (CRLF Injection): {inj.param}",
+        title=f"HTTP Response Splitting (CRLF Injection): {inj.title}",
         description=(
             f"Parameter '{inj.param}' allows CRLF injection into the response headers ({label} vector): "
             f"a unique sentinel was smuggled through the value and {where}. Because the sentinel came "

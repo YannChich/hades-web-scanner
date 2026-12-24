@@ -69,7 +69,7 @@ def _finding(inj: Injector, payload: str, mechanism: str,
                  else " Rated MEDIUM — primarily a phishing/credibility risk.")
     return Finding(
         module=MODULE,
-        title=f"Open Redirect: {inj.param}",
+        title=f"Open Redirect: {inj.title}",
         description=(f"Parameter '{inj.param}' sends the user to an arbitrary external host, confirmed "
                      f"via the {mechanism}: a unique random sentinel host was injected ({payload!r}) and "
                      "the server redirected to it, so this cannot be a mere reflection. Impact: an "

@@ -8,6 +8,7 @@ URL parameters, how to build the exact proof URL (used for the clickable verific
 """
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as _ev
-from scanner.crawler import fresh_form_fields
+from scanner.crawler import Form, fresh_form_fields
 from scanner.engine import ScanEngine
 from scanner.js_endpoints import urls_to_test
 
@@ -37,6 +38,14 @@ REQUEST_ERRORS: tuple[type[Exception], ...] = (
     httpx.CookieConflict,
 )
 
+MAX_ENDPOINTS_PER_NAME = 4      # endpoints tested for one input name
+MAX_EXTRA_POINTS = 30           # endpoints tested in all beyond the first of each name
+
+_IDENTIFIER_RE = re.compile(r"\d+|[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{16,}", re.IGNORECASE)
+# Anti-CSRF tokens and framework state: the same code reads them on every page.
+_PLUMBING_RE = re.compile(r"csrf|xsrf|^_*(?:request_?verification)?_?token$|^__(?:VIEWSTATE|EVENT)|authenticity_token",
+                          re.IGNORECASE)
+
 
 @dataclass
 class Injector:
@@ -45,6 +54,10 @@ class Injector:
     inject: InjectFn           # send a payload, return the response (or None)
     proof: ProofFn | None      # build the proof URL for a payload (None for POST forms)
     url: str | None = None     # base URL carrying the param (for sqlmap -u); None for forms
+    title: str = ""            # how finding titles name the input, e.g. "id in /product"
+
+    def __post_init__(self) -> None:
+        self.title = self.title or self.param
 
 
 # ---------------------------------------------------------------------------
@@ -104,7 +117,7 @@ def evidence(injector: Injector, payload: str, resp: httpx.Response | None,
 
 
 # ---------------------------------------------------------------------------
-# Injector enumeration (URL params + form fields, deduped by name)
+# Inputs to test (URL params + form fields, one per name and endpoint)
 # ---------------------------------------------------------------------------
 
 def _url_inject(engine: ScanEngine, url: str, param: str, payload: str) -> httpx.Response | None:
@@ -138,35 +151,88 @@ def param_urls(engine: ScanEngine) -> list[str]:
     return list(dict.fromkeys(urls))
 
 
+@dataclass(frozen=True)
+class InputPoint:
+    """One place to inject: the query parameter *name* of *url*, or the field *name* of *form*."""
+    name: str
+    url: str
+    form: Form | None = None
+
+    @property
+    def endpoint(self) -> str:
+        return endpoint_shape(self.url)
+
+    @property
+    def title(self) -> str:
+        """How findings name it. The endpoint is part of it: ``id`` on two pages is two problems."""
+        return f"{self.name} in {self.endpoint}"
+
+
+def endpoint_shape(url: str) -> str:
+    """The path of *url* with identifiers replaced: ``/users/12/posts`` and ``/users/7/posts`` run the same code."""
+    path = urlparse(url).path or "/"
+    return "/".join("{id}" if _IDENTIFIER_RE.fullmatch(part) else part for part in path.split("/"))
+
+
+def select_points(urls: list[str], forms: list[Form] | None = None) -> tuple[list[InputPoint], int]:
+    """The inputs to test among *urls* and *forms*, and how many were left out to bound the scan.
+
+    A name is tested on every endpoint that takes it, since ``/product?id=`` and ``/invoice?id=`` run
+    different code. The first endpoint of each name comes first, so that a module which limits itself
+    still covers every name; the others are capped (a site-wide ``?lang=`` would otherwise take the
+    whole budget), and anti-CSRF tokens and framework state are tested once."""
+    first: list[InputPoint] = []
+    others: list[InputPoint] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    per_name: dict[str, int] = {}
+    skipped = 0
+
+    candidates = [InputPoint(name, url) for url in urls
+                  for name in parse_qs(urlparse(url).query, keep_blank_values=True)]
+    candidates += [InputPoint(name, form.action, form) for form in forms or [] for name in form.fields]
+    for point in candidates:
+        method = "POST" if point.form and point.form.method == "post" else "GET"
+        key = (method, urlparse(point.url).netloc, point.endpoint, point.name)
+        if key in seen:
+            continue
+        seen.add(key)
+        count = per_name[point.name] = per_name.get(point.name, 0) + 1
+        if count == 1:
+            first.append(point)
+        elif _PLUMBING_RE.search(point.name):
+            continue
+        elif count > MAX_ENDPOINTS_PER_NAME or len(others) >= MAX_EXTRA_POINTS:
+            skipped += 1
+        else:
+            others.append(point)
+    return first + others, skipped
+
+
+def param_points(engine: ScanEngine) -> list[InputPoint]:
+    """The query parameters to test (see :func:`select_points`)."""
+    return select_points(param_urls(engine))[0]
+
+
+def input_points(engine: ScanEngine) -> list[InputPoint]:
+    """The query parameters and form fields to test (see :func:`select_points`)."""
+    points, skipped = select_points(param_urls(engine), engine.get_crawl().forms)
+    if skipped:
+        logger.debug(f"inputs: {len(points)} selected, {skipped} more endpoint(s) taking an already tested name left out")
+    return points
+
+
+def make_injector(engine: ScanEngine, point: InputPoint) -> Injector:
+    """The injector sending payloads into *point*."""
+    if point.form is not None:
+        return Injector(
+            label=f"form field '{point.name}' ({point.form.method.upper()} {point.form.action})",
+            param=point.name, inject=_form_inject(engine, point.form, point.name), proof=None, title=point.title)
+    return Injector(
+        label=f"URL parameter '{point.name}' of {point.endpoint}", param=point.name,
+        inject=partial(_url_inject, engine, point.url, point.name),
+        proof=partial(inject_param, point.url, point.name), url=point.url, title=point.title)
+
+
 def iter_injectors(engine: ScanEngine) -> list[Injector]:
-    """Every unique URL parameter and form field discovered by the shared crawl."""
-    crawl = engine.get_crawl()
-    injectors: list[Injector] = []
-    seen: set[str] = set()
-
-    for url in param_urls(engine):
-        for param in parse_qs(urlparse(url).query, keep_blank_values=True):
-            if param in seen:
-                continue
-            seen.add(param)
-            injectors.append(Injector(
-                label=f"URL parameter '{param}'",
-                param=param,
-                inject=partial(_url_inject, engine, url, param),
-                proof=partial(inject_param, url, param),
-                url=url,
-            ))
-
-    for form in crawl.forms:
-        for field in form.fields:
-            if field in seen:
-                continue
-            seen.add(field)
-            injectors.append(Injector(
-                label=f"form field '{field}' ({form.method.upper()} {form.action})",
-                param=field,
-                inject=_form_inject(engine, form, field),
-                proof=None,
-            ))
-
-    return injectors
+    """An injector for every URL parameter and form field to test."""
+    return [make_injector(engine, point) for point in input_points(engine)]

@@ -65,7 +65,7 @@ def _finding(inj: Injector, payload: str, engine_name: str,
     tplmap = f'tplmap -u "{proof_url}"' if proof_url else None
     return Finding(
         module=MODULE,
-        title=f"Server-Side Template Injection: {inj.param} ({engine_name})",
+        title=f"Server-Side Template Injection: {inj.title} ({engine_name})",
         description=(f"Input to {inj.label} is evaluated by a server-side template engine: the payload "
                      f"{payload!r} was computed to {_PRODUCT} instead of being echoed back, proving the "
                      f"input is parsed as template code. The firing syntax points to {engine_name} "

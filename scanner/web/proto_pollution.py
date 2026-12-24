@@ -29,7 +29,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
-from scanner.vulns._common import is_safe_mode, param_urls
+from scanner.vulns._common import is_safe_mode, param_points
 
 MODULE = "proto_pollution"
 
@@ -119,20 +119,11 @@ def _probe(engine: ScanEngine, url: str, param: str) -> dict | None:
 
 
 def _discover(engine: ScanEngine) -> list[tuple[str, str]]:
-    """Unique (url, param) pairs to probe, deduped by parameter name, capped at ``_MAX_PARAMS``.
+    """Unique (url, param) pairs to probe, one per endpoint and name, capped at ``_MAX_PARAMS``.
 
     A parametrised URL is the natural host for the extra pollution key; the bare site root is also
     probed once so an API that merges the whole query is still covered when no param was crawled."""
-    out: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for url in param_urls(engine):
-        for param, _ in parse_qsl(urlparse(url).query, keep_blank_values=True):
-            if param in seen:
-                continue
-            seen.add(param)
-            out.append((url, param))
-            if len(out) >= _MAX_PARAMS:
-                return out
+    out = [(point.url, point.name) for point in param_points(engine)[:_MAX_PARAMS]]
     if not out:                                   # no parametrised URL discovered — probe the root once
         out.append((engine.url, "(root)"))
     return out

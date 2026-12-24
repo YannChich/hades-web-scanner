@@ -24,7 +24,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
-from scanner.vulns._common import param_urls
+from scanner.vulns._common import InputPoint, param_urls, select_points
 
 MODULE = "sqli_detect"
 
@@ -185,7 +185,7 @@ def _finding(url: str, param: str, technique: str, payload: str, db: str,
     steps = _exploitation_steps(url, param, flag)
     return Finding(
         module=MODULE,
-        title=f"SQL Injection ({technique}): {param}" + (f" ({db})" if db else ""),
+        title=f"SQL Injection ({technique}): {InputPoint(param, url).title}" + (f" ({db})" if db else ""),
         description=(f"The '{param}' parameter of {url} is injectable: user input reaches a SQL query "
                      f"unsanitised. Confirmed by {technique} detection"
                      + (f" against a {db} back-end" if db else "") + f" with the payload {payload!r} — "
@@ -304,14 +304,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                         "No URLs with query parameters were discovered to test.",
                         Severity.INFO, "", {"scanned_url": engine.url, "confidence": "high"})]
 
-    # One work item per unique parameter name (first URL that carries it).
-    seen: set[str] = set()
-    work: list[tuple[str, str]] = []
-    for url in candidate_urls:
-        for param in parse_qs(urlparse(url).query, keep_blank_values=True):
-            if param not in seen:
-                seen.add(param)
-                work.append((url, param))
+    work = [(point.url, point.name) for point in select_points(candidate_urls)[0]]
 
     findings: list[Finding] = []
     with ThreadPoolExecutor(max_workers=engine.threads) as pool:

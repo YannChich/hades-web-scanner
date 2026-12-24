@@ -95,7 +95,7 @@ def _finding(inj: Injector, payload: str, signal: str,
     proof_url = inj.proof(payload) if inj.proof else None
     return Finding(
         module=MODULE,
-        title=f"Local File Inclusion / Path Traversal: {inj.param}",
+        title=f"Local File Inclusion / Path Traversal: {inj.title}",
         description=(f"Input to {inj.label} is used to build a file path, letting an attacker read "
                      f"arbitrary files on the server. The payload {payload!r} returned the contents of a "
                      f"known system file, confirmed by content signature: {signal!r}. Impact: disclosure "
