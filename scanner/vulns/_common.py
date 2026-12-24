@@ -20,6 +20,7 @@ from loguru import logger
 from scanner import evidence as _ev
 from scanner.crawler import fresh_form_fields
 from scanner.engine import ScanEngine
+from scanner.js_endpoints import urls_to_test
 
 InjectFn = Callable[[str], "httpx.Response | None"]
 ProofFn = Callable[[str], str]
@@ -127,10 +128,13 @@ def _form_inject(engine: ScanEngine, form, field: str) -> InjectFn:
 
 
 def param_urls(engine: ScanEngine) -> list[str]:
-    """Every URL with a query string worth testing: the target itself when it has one, then the crawled
-    links. The single source all the parameter-probing modules read, so they cover the same inputs."""
+    """Every URL with a query string worth testing: the target itself when it has one, the crawled links,
+    then the requests found in the site's JavaScript. The single source all the parameter-probing modules
+    read, so they cover the same inputs."""
     urls = [engine.url] if urlparse(engine.url).query else []
     urls += getattr(engine.get_crawl(), "parametrised_urls", None) or []
+    if hasattr(engine, "get_js_endpoints"):         # absent from the minimal engines used in tests
+        urls += urls_to_test(engine)
     return list(dict.fromkeys(urls))
 
 

@@ -140,3 +140,29 @@ def test_sites_without_code_give_nothing():
     eng = ScanEngine("https://t.test", rate_delay=0)
     eng._crawl_result = CrawlResult(pages={"https://t.test/": ""})
     assert eng.get_js_endpoints() == [] and urls_to_test(eng) == []
+
+
+def test_injection_modules_test_the_parameters_found_in_the_code():
+    """A single-page application links to nothing: its API is only reachable through its bundle."""
+    from scanner.vulns import sqli_detect
+    from scanner.vulns._common import iter_injectors, param_urls
+
+    js = 'n.get("/api/items",{params:{category:e}})'
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/":
+            return httpx.Response(200, html='<div id="root"></div><script src="/app.js"></script>')
+        if request.url.path == "/app.js":
+            return httpx.Response(200, text=js, headers={"content-type": "text/javascript"})
+        if request.url.path == "/api/items":
+            if "'" in request.url.params.get("category", ""):
+                return httpx.Response(500, text="You have an error in your SQL syntax; check the manual")
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    eng = ScanEngine("https://t.test", rate_delay=0)
+    eng._client = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+    assert param_urls(eng) == ["https://t.test/api/items?category=1"]
+    assert [i.param for i in iter_injectors(eng)] == ["category"]
+    assert any(f.severity.value in ("high", "critical") and "category" in f.title + f.description
+               for f in sqli_detect.run(eng))
