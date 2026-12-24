@@ -18,7 +18,7 @@ import httpx
 from loguru import logger
 
 from scanner import evidence as ev
-from scanner.csp import Policy, parse_policies, sources
+from scanner.csp import Policy, meta_policies, parse_policies, sources
 from scanner.engine import Finding, ScanEngine, Severity
 
 MODULE = "headers_check"
@@ -215,13 +215,14 @@ def _common_weaknesses(per_policy: list[list[_Weakness]]) -> list[_Weakness]:
     return [w for w in first if all(w[1] in {label for _, label, _ in other} for other in others)]
 
 
-def _csp_weaknesses(value: str) -> list[_Weakness]:
-    """Return every weakness in a CSP value as ``(severity, label, recommendation)`` tuples.
+def _csp_weaknesses(value: str, meta: list[Policy] | None = None) -> list[_Weakness]:
+    """Return every weakness in a CSP value as ``(severity, label, recommendation)`` tuples. *meta* holds
+    the policies the page itself adds with <meta> tags.
 
     Pure analysis with no Finding construction, so the same logic can back both the enforcing-policy
     audit (``_check_csp``) and the Report-Only/enforcing split comparison (``_check_csp_report_only_split``).
     """
-    policies = parse_policies(value)
+    policies = parse_policies(value) + (meta or [])
     out = _common_weaknesses([w for w in map(_script_weaknesses, policies) if w is not None])
     styles = [s for s in (sources(p, "style-src", "default-src") for p in policies) if s is not None]
     if styles and all("'unsafe-inline'" in s and not _is_strict(s) for s in styles):
@@ -245,9 +246,16 @@ def _csp_weaknesses(value: str) -> list[_Weakness]:
     return out
 
 
-def _check_csp(value: str) -> list[Finding]:
-    findings = [_present("Content-Security-Policy", "content-security-policy", value)]
-    for sev, label, rec in _csp_weaknesses(value):
+def _check_csp(value: str, meta: list[Policy] | None = None) -> list[Finding]:
+    if value:
+        findings = [_present("Content-Security-Policy", "content-security-policy", value)]
+    else:
+        findings = [_f("Content-Security-Policy: Set by a <meta> Tag",
+                       "The page sets its Content-Security-Policy in its HTML. Browsers enforce it, but only "
+                       "for what comes after the tag, and ignore frame-ancestors, sandbox and report-uri there.",
+                       Severity.INFO, "Send the policy as a response header so that it covers the whole "
+                       "response, frame-ancestors included.", "content-security-policy", None)]
+    for sev, label, rec in _csp_weaknesses(value, meta):
         findings.append(_f(f"CSP Weakness: {label}",
                            f"Content-Security-Policy issue — {label}.",
                            sev, rec, "content-security-policy", value, weakness=label))
@@ -569,15 +577,19 @@ def run(engine: ScanEngine) -> list[Finding]:
     headers = resp.headers
     is_https = urlparse(engine.url).scheme == "https"
     csp_value = headers.get("content-security-policy", "")
+    try:
+        csp_meta = meta_policies(engine.get().text)
+    except httpx.HTTPError:
+        csp_meta = []
 
     findings: list[Finding] = []
 
     # Content-Security-Policy. A policy sent ONLY as Report-Only is not enforced by the browser —
     # it reports violations but blocks nothing, a frequently-missed "looks protected but isn't" gap.
     csp_report_only = headers.get("content-security-policy-report-only", "")
-    if csp_value:
-        findings += _check_csp(csp_value)
-        if csp_report_only:
+    if csp_value or csp_meta:
+        findings += _check_csp(csp_value, csp_meta)
+        if csp_value and csp_report_only:
             # Both present — flag an enforcing policy weaker than the one tested in report-only mode.
             findings += _check_csp_report_only_split(csp_value, csp_report_only)
     elif csp_report_only:

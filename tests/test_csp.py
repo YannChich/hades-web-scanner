@@ -8,8 +8,8 @@ import httpx
 import pytest
 from _support import ScanEngine, Severity
 
-from scanner.csp import parse_policies
-from scanner.web import clickjacking
+from scanner.csp import matching_source, meta_policies, parse_policies
+from scanner.web import clickjacking, headers_check
 from scanner.web.headers_check import _csp_bypassable_sources, _csp_weaknesses
 
 INLINE = "script-src allows 'unsafe-inline'"
@@ -123,3 +123,79 @@ class TestFraming:
         assert "'frame-ancestors https:' replaces it" in finding.description
         assert "IGNORED" in finding.raw["evidence"][0]
         assert "frame-ancestors" in finding.recommendation
+
+
+PAGE = "https://page.test/dir/"
+
+
+class TestMatchingSource:
+    """Every row was compared with Chromium loading (or refusing) the script."""
+
+    @pytest.mark.parametrize("source, url", [
+        ("'self'", "https://page.test/lib/a.js"),
+        ("cdn.test", "https://cdn.test/lib/a.js"),
+        ("http://cdn.test", "https://cdn.test/lib/a.js"),            # the secure version is accepted
+        ("http://cdn.test:80", "https://cdn.test/lib/a.js"),
+        ("*.cdn.test", "https://sub.cdn.test/lib/a.js"),
+        ("cdn.test:*", "https://cdn.test:8443/lib/a.js"),
+        ("cdn.test:8443", "https://cdn.test:8443/lib/a.js"),
+        ("https://cdn.test/lib/", "https://cdn.test/lib/a.js"),
+        ("https://cdn.test/lib/a.js?x", "https://cdn.test/lib/a.js?v=1"),
+        ("https://cdn.test/", "https://cdn.test/lib/a.js"),
+        ("https:", "https://cdn.test/lib/a.js"),
+        ("*", "https://cdn.test:8443/lib/a.js"),
+    ])
+    def test_allowed(self, source, url):
+        assert matching_source(["'none'", source], url, PAGE) == source
+
+    @pytest.mark.parametrize("source, url", [
+        ("'self'", "https://page.test:8443/a.js"), ("'self'", "https://cdn.test/a.js"),
+        ("*.cdn.test", "https://cdn.test/lib/a.js"), ("cdn.test", "https://cdn.test:8443/a.js"),
+        ("cdn.test:80", "https://cdn.test/a.js"), ("cdn.test", "http://cdn.test/a.js"),
+        ("https://cdn.test/lib", "https://cdn.test/lib/a.js"), ("'nonce-x'", "https://cdn.test/a.js"),
+        ("wss:", "https://cdn.test/a.js"), ("cdn.test:443", "https://cdn.test:bad/a.js"),
+    ])
+    def test_refused(self, source, url):
+        assert matching_source([source], url, PAGE) is None
+
+    def test_self_on_http_covers_https(self):
+        assert matching_source(["'self'"], "https://page.test/a.js", "http://page.test/") == "'self'"
+
+
+META = """<meta http-equiv="Content-Security-Policy" content="script-src 'self'; frame-ancestors 'none'">"""
+
+
+class TestMetaPolicies:
+    @pytest.mark.parametrize("html", [
+        f"<html><head><title>x</title>{META}</head><body></body>", META + "<p>no head tag</p>",
+        f"<!doctype html><!-- c -->\n<html>\n{META.replace('Content-Security', 'CONTENT-SECURITY')}",
+    ])
+    def test_enforced_in_the_head(self, html):                                               # browser
+        assert meta_policies(html) == [{"script-src": ["'self'"]}]
+
+    @pytest.mark.parametrize("html", [
+        f"<head></head><body>{META}</body>", f"<div>{META}</div>", f"<p>hi</p>{META}", f"hello {META}", "",
+        '<meta http-equiv="Content-Security-Policy" content="frame-ancestors \'none\'">',
+    ])
+    def test_ignored_elsewhere(self, html):                                                  # browser
+        assert meta_policies(html) == []
+
+    @staticmethod
+    def _run(header: str | None, html: str) -> list:
+        headers = {"content-security-policy": header} if header else {}
+        eng = ScanEngine("https://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, html=html, headers=headers)))
+        return headers_check.run(eng)
+
+    def test_a_page_with_only_a_meta_policy_is_not_reported_as_missing_one(self):
+        titles = {f.title for f in self._run(None, META)}
+        assert "Content-Security-Policy: Set by a <meta> Tag" in titles
+        assert "Content-Security-Policy: Missing" not in titles
+        assert "CSP Weakness: no frame-ancestors directive" in titles
+        assert "X-Frame-Options: Missing" in titles                 # frame-ancestors is ignored in a tag
+
+    def test_the_tag_tightens_the_header(self):
+        weak = "default-src 'self'; script-src 'unsafe-inline'"
+        assert f"CSP Weakness: {INLINE}" in {f.title for f in self._run(weak, "")}
+        assert f"CSP Weakness: {INLINE}" not in {f.title for f in self._run(weak, META)}
