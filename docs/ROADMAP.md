@@ -614,6 +614,9 @@ natively for Hades' Python CLI architecture — no code is copied.
   `scanner/vulns/dom_xss.py` defensive branches, `scanner/web/subdomain_scan.py` 67%, `scanner/web/websocket_detect.py` 76%.)*
   *(2026-12-24: `subdomain_scan` and `websocket_detect` have since reached ~92%; lifted `dom_xss` 77→88% by covering the
   browser helpers' error/fallback paths. Next thin targets: `js_recon` 93%, remaining `dom_xss` verify()-loop branches.)*
+  *(2026-12-24 session 3: covered the new GraphQL mining alongside shipping it — `js_endpoints` 91→93%, `js_recon`
+  93→94%, `graphql_detect` 82→84% (parser string/fragment/directive edges, source-map/library handling, reporting
+  truncation + best-effort paths). Next thin target: `graphql_detect`'s live-probe helpers and `dom_xss` verify()-loop.)*
 
 > **Fresh backlog (added 2026-12-22, force-de-proposition).** The lab-found robustness/accuracy bugs are
 > all shipped and the backlog's only older open item is the ongoing coverage pass. These are the next
@@ -662,6 +665,22 @@ natively for Hades' Python CLI architecture — no code is copied.
   parameter tail — prefixes (`/api`, `/admin`, `/v1`) ignored, bare generic segments guarded against — and reports
   each screen beside its request as one INFO finding (CWE-639 / A01) so a tester probes authorization on both
   together. Passive; reads only the endpoints already mined from JavaScript. +6 tests.
+
+> **Fresh backlog (added 2026-12-24 session 3, force-de-proposition).** The client-side request surface is now
+> read deeply (REST + GraphQL operations, variables, routes, mass-assignment candidates). Next detection-first
+> gaps a credible scanner is expected to cover, each low-FP and decomposable into commits:
+
+- [ ] **Track-1 — GraphQL introspection cross-referenced with client operations.** When `graphql_detect` pulls a
+  live schema (introspection enabled) AND `js_recon` has mined client mutations, list the schema mutations the
+  client never calls — the back-office / privileged operations an attacker would target first. Passive join of two
+  signals Hades already has; no new requests.
+- [ ] **Track-3 — client-side open-redirect sink mining.** Extend `js_endpoints`/`dom_xss` to flag where the code
+  reads a URL from `location`/query params and feeds it to `location.assign`/`href`/`window.open` without an
+  allowlist (DOM open-redirect, CWE-601). Detection-only, reads code already downloaded; report the sink and the
+  tainting source, never navigate.
+- [ ] **Track-1 — postMessage origin-check audit.** Find `window.addEventListener("message", …)` handlers whose
+  callback never checks `event.origin` before acting on `event.data` (CWE-346, a common SPA cross-origin bug). Read
+  statically from the site's own scripts; INFO/LOW, low-FP (only when no origin comparison is present in the handler).
 
 > **Fresh backlog (added 2026-12-24, force-de-proposition).**
 
@@ -827,6 +846,14 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-24 — **GraphQL operations mined from the client, route↔API cross-check, GraphQL mass-assignment — suite
+  1904 → 1938.** `js_endpoints` parses `gql`/`graphql` tagged templates and `{query, variables}` request bodies into
+  `GraphQLOperation` records (kind, name, root resolvers, variables), cached via `engine.get_graphql_ops()`.
+  `graphql_detect` reports them as an INFO finding, mutations first, flagging mutations as the mass-assignment /
+  object-level-authorization surface (CWE-915). `js_recon` now (a) pairs each client-side route with the API call that
+  loads its data by shared resource + param tail (CWE-639 / A01), and (b) runs GraphQL mutation variables through the
+  same guarded-field matcher as REST bodies. All detection-only; nothing is sent. +35 tests, coverage lifted on the
+  three touched modules.
 - 2026-12-24 — **Request bodies, endpoint-aware input testing, dom_xss error paths — suite 1853 → 1904.**
   `js_endpoints` now extracts the body fields each request sends (object literals incl. nested keys,
   `JSON.stringify`/`URLSearchParams`/`FormData`, `"a="+e` query strings, and a body held in a variable above the
