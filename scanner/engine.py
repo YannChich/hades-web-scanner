@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from scanner.crawler import CrawlResult
-    from scanner.js_endpoints import Endpoint
+    from scanner.js_endpoints import Endpoint, GraphQLOperation
     from scanner.scope import ScopeRules
     from scanner.scripts import Script
     from scanner.source_maps import SourceMap
@@ -394,6 +394,8 @@ class ScanEngine:
         self._source_maps_lock = threading.Lock()
         self._js_endpoints: list[Endpoint] | None = None
         self._js_endpoints_lock = threading.Lock()
+        self._graphql_ops: list[GraphQLOperation] | None = None
+        self._graphql_ops_lock = threading.Lock()
 
         # Shared idempotent-GET cache — the homepage and a few well-known paths (robots/sitemap/
         # favicon) are fetched by ~12 modules each; cache them so each costs one request per scan.
@@ -619,6 +621,16 @@ class ScanEngine:
                 from scanner.js_endpoints import collect_js_endpoints  # local import avoids a cycle
                 self._js_endpoints = collect_js_endpoints(self)
         return self._js_endpoints
+
+    def get_graphql_ops(self) -> "list[GraphQLOperation]":
+        """Return the GraphQL operations written in the target's JavaScript, read once (thread-safe)."""
+        if self._graphql_ops is not None:
+            return self._graphql_ops
+        with self._graphql_ops_lock:
+            if self._graphql_ops is None:  # double-checked under lock
+                from scanner.js_endpoints import collect_graphql_ops  # local import avoids a cycle
+                self._graphql_ops = collect_graphql_ops(self)
+        return self._graphql_ops
 
     # ------------------------------------------------------------------
     # Module execution

@@ -83,6 +83,11 @@ class _FakeCrawlEngine:
 
         return collect_js_endpoints(self)
 
+    def get_graphql_ops(self):
+        from scanner.js_endpoints import collect_graphql_ops
+
+        return collect_graphql_ops(self)
+
 
 _REFLECTED_PAGE = (
     '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">\n'

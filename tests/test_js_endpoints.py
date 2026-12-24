@@ -8,7 +8,16 @@ import pytest
 
 from scanner.crawler import CrawlResult
 from scanner.engine import ScanEngine
-from scanner.js_endpoints import Endpoint, _merge, extract, urls_to_test
+from scanner.js_endpoints import (
+    Endpoint,
+    GraphQLOperation,
+    _merge,
+    _merge_graphql_ops,
+    extract,
+    extract_graphql_ops,
+    parse_graphql,
+    urls_to_test,
+)
 
 PAGE = "https://t.test/app/"
 
@@ -247,3 +256,101 @@ def test_coverage_says_what_was_not_sent(tmp_path, capsys):
 
 def test_a_path_already_read_with_its_base_url_is_not_listed_again():
     assert _found('const c=axios.create({baseURL:"/v9"});c.get("/users");x="/admin"') == ["GET /v9/users", "/v9", "/admin"]
+
+
+# ---------------------------------------------------------------------------
+# GraphQL operations written in the code
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("doc, expected", [
+    # (operation, name, fields, variables)
+    ("query { me { id name } }", ("query", "", ("me",), ())),
+    ("{ me { id } }", ("query", "", ("me",), ())),                      # shorthand anonymous query
+    ("mutation CreateUser($input: UserInput!){ createUser(input: $input){ id } }",
+     ("mutation", "CreateUser", ("createUser",), ("input",))),
+    ("query GetUser($id: ID!){ user(id: $id){ id email ...UserFields } }",
+     ("query", "GetUser", ("user",), ("id",))),                        # fragment spread is skipped
+    ("query ($q: String){ search(q:$q){ ... on Post { title } ... on User { name } } }",
+     ("query", "", ("search",), ("q",))),                              # inline-fragment types are skipped
+    ("subscription OnMsg { messageAdded { body } }",
+     ("subscription", "OnMsg", ("messageAdded",), ())),
+    ("query {\n  # a comment\n  u: user(id: 1){ id }\n}",
+     ("query", "", ("user",), ())),                                    # comment stripped, alias resolved
+])
+def test_parse_graphql_single_operation(doc, expected):
+    op, = parse_graphql(doc)
+    assert (op.operation, op.name, op.fields, op.variables) == expected
+
+
+def test_parse_graphql_multiple_operations_and_fragment():
+    ops = parse_graphql("fragment F on User { id }  query A { me { ...F } } "
+                        "mutation B($x: ID!){ del(id:$x){ ok } }")
+    assert [(o.operation, o.name) for o in ops] == [("query", "A"), ("mutation", "B")]
+    assert ops[1].variables == ("x",)
+
+
+def test_parse_graphql_ignores_a_field_named_query():
+    """A selection field literally called `query` must not start a bogus operation."""
+    op, = parse_graphql("query Q { query count }")
+    assert op.name == "Q" and op.fields == ("query", "count")
+
+
+def test_parse_graphql_nothing_when_no_document():
+    assert parse_graphql("const x = 1;") == []
+
+
+def test_extract_graphql_from_tagged_templates():
+    code = ("const Q = gql`query GetUser($id: ID!){ user(id:$id){ id } }`;"
+            "const M = graphql`mutation SetRole($uid: ID!, $role: String!){ setRole(userId:$uid, role:$role){ ok } }`;")
+    ops = extract_graphql_ops(code, "app.js", "https://t/")
+    assert [(o.operation, o.name, o.variables) for o in ops] == [
+        ("query", "GetUser", ("id",)),
+        ("mutation", "SetRole", ("uid", "role")),
+    ]
+    assert all(o.source == "app.js" and o.page == "https://t/" for o in ops)
+
+
+def test_extract_graphql_from_request_body_merges_sent_variables():
+    code = ('fetch("/graphql",{method:"POST",body:JSON.stringify('
+            '{query:"mutation Pay($amt: Int!){ charge(amount:$amt){ id } }",variables:{amt:total,currency:cur}})})')
+    op, = extract_graphql_ops(code, "app.js", "https://t/")
+    assert op.operation == "mutation" and op.name == "Pay"
+    assert op.variables == ("amt", "currency")       # declared $amt plus the extra key the client sends
+
+
+def test_extract_graphql_variables_do_not_bleed_between_sibling_calls():
+    code = ('fetch("/graphql",{method:"POST",body:JSON.stringify({query:"mutation P($amt:Int!){pay(a:$amt){id}}",'
+            'variables:{amt:x}})});'
+            'fetch("/graphql",{method:"POST",body:JSON.stringify({query:"{ me { id } }"})})')
+    ops = extract_graphql_ops(code, "app.js", "https://t/")
+    anon = [o for o in ops if o.name == ""][0]
+    assert anon.variables == ()                       # the earlier call's variables must not leak in
+
+
+def test_merge_graphql_ops_unions_variables_and_dedupes():
+    a = GraphQLOperation("mutation", "Pay", ("charge",), ("amt",), "a.js")
+    b = GraphQLOperation("mutation", "Pay", ("charge",), ("currency",), "b.js")
+    merged = _merge_graphql_ops([a, b])
+    assert len(merged) == 1 and merged[0].variables == ("amt", "currency") and merged[0].source == "a.js"
+
+
+def test_graphql_operation_str_is_readable():
+    op = GraphQLOperation("mutation", "SetRole", ("setRole",), ("uid", "role"))
+    assert str(op) == "mutation SetRole($uid, $role) { setRole }"
+
+
+def test_collect_graphql_ops_is_available_on_the_engine():
+    code = 'const Q = gql`query Me { me { id } }`;'
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/":
+            return httpx.Response(200, html='<script src="/app.js"></script>')
+        if request.url.path == "/app.js":
+            return httpx.Response(200, text=code, headers={"content-type": "text/javascript"})
+        return httpx.Response(404)
+
+    eng = ScanEngine("https://t.test", rate_delay=0)
+    eng._client = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+    ops = eng.get_graphql_ops()
+    assert [(o.operation, o.name) for o in ops] == [("query", "Me")]
+    assert eng.get_graphql_ops() is eng.get_graphql_ops()      # cached

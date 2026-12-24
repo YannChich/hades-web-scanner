@@ -102,6 +102,32 @@ class Endpoint:
         return f"{text} {{{', '.join(self.body)}}}" if self.body else text
 
 
+@dataclass(frozen=True)
+class GraphQLOperation:
+    """One GraphQL operation the site's code defines or sends — reported, never executed."""
+    operation: str                  # "query" | "mutation" | "subscription"
+    name: str = ""                  # operation name, "" when anonymous
+    fields: tuple[str, ...] = ()    # root selection fields (the resolvers it calls)
+    variables: tuple[str, ...] = () # the $variables it declares or the client sends
+    source: str = ""                # where it was read
+    page: str = ""                  # the page that runs the code
+
+    @property
+    def mutation(self) -> bool:
+        return self.operation == "mutation"
+
+    @property
+    def key(self) -> tuple[str, str, tuple[str, ...]]:
+        """Identity for de-duplication: a minifier changes neither the operation nor its fields."""
+        return (self.operation, self.name, self.fields)
+
+    def __str__(self) -> str:
+        head = f"{self.operation} {self.name}".strip()
+        args = f"({', '.join('$' + v for v in self.variables)})" if self.variables else ""
+        body = f" {{ {', '.join(self.fields)} }}" if self.fields else ""
+        return f"{head}{args}{body}"
+
+
 # ---------------------------------------------------------------------------
 # Reading expressions
 # ---------------------------------------------------------------------------
@@ -422,6 +448,219 @@ def extract(code: str, source: str = "", page: str = "") -> list[Endpoint]:
         if not base or base + match[2] not in called:       # already read, with its base URL
             add(match[0][1:-1])
     return found
+
+
+# ---------------------------------------------------------------------------
+# GraphQL operations written in the code
+# ---------------------------------------------------------------------------
+#
+# A GraphQL client sends every operation to one URL (``/graphql``), so the REST-style endpoint reader
+# above sees only that single path. The interesting shape is in the *document* the code carries: the
+# operation kind (a ``mutation`` is the mass-assignment surface), its name, the root resolvers it calls
+# and the ``$variables`` it passes. These are read the two ways a client writes them — a ``gql``/
+# ``graphql`` tagged template, and a ``{query: "...", variables: {...}}`` request body — and reported,
+# never sent. The parser is deliberately lightweight (no full GraphQL grammar): it tolerates minified
+# and interpolated documents and errs toward reading less rather than inventing operations.
+
+_GQL_TAG_RE = re.compile(r"(?<![\w$.])(?:gql|graphql)\s*`")
+_GQL_KEYWORD_RE = re.compile(r"(?<![\w$.])(query|mutation|subscription)\b")
+_GQL_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+_GQL_VAR_RE = re.compile(r"\$([A-Za-z_]\w*)")
+_GQL_QUERY_KEY_RE = re.compile(r"""(?<![\w$.])["']?query["']?\s*:\s*(?=["'`])""")
+_GQL_VARS_KEY_RE = re.compile(r"""(?<![\w$.])["']?variables["']?\s*:\s*(?=\{)""")
+_MAX_GRAPHQL_OPS = 300
+
+
+def _gql_string_end(doc: str, start: int) -> int:
+    """Index just after a GraphQL string (block ``\"\"\"…\"\"\"`` or ``\"…\"``) starting at *start*."""
+    if doc.startswith('"""', start):
+        end = doc.find('"""', start + 3)
+        return end + 3 if end >= 0 else len(doc)
+    i = start + 1
+    while i < len(doc):
+        if doc[i] == "\\":
+            i += 2
+            continue
+        if doc[i] == '"':
+            return i + 1
+        if doc[i] == "\n":
+            return i
+        i += 1
+    return len(doc)
+
+
+def _gql_match(doc: str, open_idx: int) -> int:
+    """Index just after the bracket that closes the one at *open_idx*, ignoring GraphQL strings."""
+    depth, i = 0, open_idx
+    while i < len(doc):
+        char = doc[i]
+        if char == '"':
+            i = _gql_string_end(doc, i)
+            continue
+        if char in "{([":
+            depth += 1
+        elif char in "})]":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(doc)
+
+
+def _gql_root_fields(body: str) -> list[str]:
+    """Top-level field names of a selection set *body* (without its outer braces); fragments are skipped."""
+    fields: list[str] = []
+    i, n = 0, len(body)
+    while i < n:
+        char = body[i]
+        if char == '"':
+            i = _gql_string_end(body, i)
+            continue
+        if char in "{([":                               # a nested selection or an argument list
+            i = _gql_match(body, i)
+            continue
+        if char == ".":                                 # ...Fragment  /  ... on Type
+            while i < n and body[i] == ".":
+                i += 1
+            while i < n and body[i].isspace():
+                i += 1
+            found = _GQL_NAME_RE.match(body, i)
+            if found and found.group(0) == "on":        # inline fragment: skip the keyword and the type
+                i = found.end()
+                while i < n and body[i].isspace():
+                    i += 1
+                found = _GQL_NAME_RE.match(body, i)
+            if found:
+                i = found.end()
+            continue
+        found = _GQL_NAME_RE.match(body, i)
+        if not found:
+            i += 1
+            continue
+        name, i = found.group(0), found.end()
+        after = i
+        while after < n and body[after].isspace():
+            after += 1
+        if after < n and body[after] == ":":            # alias: realname — keep the real field
+            after += 1
+            while after < n and body[after].isspace():
+                after += 1
+            aliased = _GQL_NAME_RE.match(body, after)
+            if aliased:
+                name, i = aliased.group(0), aliased.end()
+        fields.append(name)
+    return list(dict.fromkeys(fields))
+
+
+def parse_graphql(doc: str) -> list[GraphQLOperation]:
+    """Operations defined in a GraphQL *document* string. Fragment definitions and comments are ignored."""
+    doc = re.sub(r"#[^\n]*", "", doc)
+    ops: list[GraphQLOperation] = []
+    keywords = list(_GQL_KEYWORD_RE.finditer(doc))
+    if not keywords:                                    # a bare `{ … }` with no keyword is a query shorthand
+        if doc.lstrip().startswith("{"):
+            open_idx = doc.index("{")
+            fields = _gql_root_fields(doc[open_idx + 1:_gql_match(doc, open_idx) - 1])
+            if fields:
+                ops.append(GraphQLOperation("query", "", tuple(fields)))
+        return ops
+    for match in keywords:
+        operation = match.group(1)
+        i = match.end()
+        while i < len(doc) and doc[i].isspace():
+            i += 1
+        name = ""
+        named = _GQL_NAME_RE.match(doc, i)
+        if named and named.group(0) != "on":
+            name, i = named.group(0), named.end()
+        while i < len(doc) and doc[i].isspace():
+            i += 1
+        variables: tuple[str, ...] = ()
+        if i < len(doc) and doc[i] == "(":              # variable definitions ($id: ID!, …)
+            end = _gql_match(doc, i)
+            variables = tuple(dict.fromkeys(_GQL_VAR_RE.findall(doc[i:end])))
+            i = end
+        while i < len(doc) and doc[i].isspace():
+            i += 1
+        while i < len(doc) and doc[i] == "@":           # operation directives
+            directive = _GQL_NAME_RE.match(doc, i + 1)
+            i = directive.end() if directive else i + 1
+            while i < len(doc) and doc[i].isspace():
+                i += 1
+            if i < len(doc) and doc[i] == "(":
+                i = _gql_match(doc, i)
+                while i < len(doc) and doc[i].isspace():
+                    i += 1
+        if i >= len(doc) or doc[i] != "{":              # not an operation (e.g. a field literally named "query")
+            continue
+        body = doc[i + 1:_gql_match(doc, i) - 1]
+        ops.append(GraphQLOperation(operation, name, tuple(_gql_root_fields(body)), variables))
+    return ops
+
+
+def extract_graphql_ops(code: str, source: str = "", page: str = "") -> list[GraphQLOperation]:
+    """Every GraphQL operation written in *code*, from tagged templates and request bodies."""
+    found: list[GraphQLOperation] = []
+
+    def add(ops: list[GraphQLOperation], sent: tuple[str, ...] = ()) -> None:
+        for op in ops:
+            variables = tuple(dict.fromkeys(op.variables + sent))
+            found.append(replace(op, variables=variables, source=source, page=page))
+
+    for match in _GQL_TAG_RE.finditer(code):            # gql`…` / graphql`…`
+        backtick = match.end() - 1
+        add(parse_graphql(_literal(code[backtick:_gql_string_end_js(code, backtick)])))
+
+    for match in _GQL_QUERY_KEY_RE.finditer(code):       # {query: "…", variables: {…}}
+        start = _blank(code, match.end())
+        end = _string_end(code, start)
+        if end < 0:
+            continue
+        ops = parse_graphql(_literal(code[start:end]))
+        if not ops:
+            continue
+        sent: tuple[str, ...] = ()
+        same_object = code[end:_skip(code, end, "}")]   # the rest of the object that holds `query:`
+        if (vars_at := _GQL_VARS_KEY_RE.search(same_object)):
+            sent = tuple(name for name, _ in _object_items(same_object[vars_at.end():]) if "{" not in name)
+        add(ops, sent)
+    return found
+
+
+def _gql_string_end_js(code: str, start: int) -> int:
+    """``_string_end`` that never reports failure, so a stray backtick can't drop a whole template."""
+    end = _string_end(code, start)
+    return end if end >= 0 else len(code)
+
+
+def _merge_graphql_ops(ops: list[GraphQLOperation]) -> list[GraphQLOperation]:
+    """One entry per (operation, name, fields); the first wins and gains the others' variables."""
+    merged: dict[tuple[str, str, tuple[str, ...]], GraphQLOperation] = {}
+    for op in ops:
+        first = merged.get(op.key)
+        if first is None:
+            merged[op.key] = op
+        else:
+            merged[op.key] = replace(first, variables=tuple(dict.fromkeys(first.variables + op.variables)))
+    return list(merged.values())
+
+
+def collect_graphql_ops(engine: ScanEngine) -> list[GraphQLOperation]:
+    """The GraphQL operations in the target's own code. Recovered originals come first (readable names)."""
+    found: list[GraphQLOperation] = []
+    for source_map in engine.get_source_maps():
+        for file in source_map.own_files():
+            if file.content:
+                found += extract_graphql_ops(file.content, f"{file.path} (source map)", source_map.script.page)
+    for script in engine.get_scripts().values():
+        if not script.is_library:
+            found += extract_graphql_ops(script.text, script.url, script.page)
+    for url, html in engine.get_crawl().pages.items():
+        found += extract_graphql_ops(html or "", url, url)
+    merged = _merge_graphql_ops(found)
+    if len(merged) > _MAX_GRAPHQL_OPS:
+        logger.info(f"js_endpoints: {len(merged)} GraphQL operations found, keeping the first {_MAX_GRAPHQL_OPS}")
+    return merged[:_MAX_GRAPHQL_OPS]
 
 
 def _on_site(target: str, page: str) -> str:
