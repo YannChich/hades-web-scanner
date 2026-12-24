@@ -246,6 +246,12 @@ def _csp_weaknesses(value: str, meta: list[Policy] | None = None) -> list[_Weakn
     return out
 
 
+def restricts_script_hosts(policies: list[Policy]) -> bool:
+    """True when the policies hold scripts to a closed list of places, with no known way around it."""
+    per_policy = [w for w in map(_script_weaknesses, policies) if w is not None]
+    return bool(per_policy) and not _common_weaknesses(per_policy)
+
+
 def _check_csp(value: str, meta: list[Policy] | None = None) -> list[Finding]:
     if value:
         findings = [_present("Content-Security-Policy", "content-security-policy", value)]

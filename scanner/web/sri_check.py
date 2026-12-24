@@ -16,17 +16,24 @@ relative/inline/``data:`` references. A resource that carries ``integrity`` is t
 unless it is cross-origin and lacks a ``crossorigin`` attribute, in which case the browser cannot
 validate the hash (no-cors → opaque response) and the SRI is non-functional; that case is reported
 separately as an INFO "looks protected but isn't".
+
+When the site also has a CSP that limits scripts to chosen hosts, the module checks whether it lets the
+unprotected scripts in: a CSP says where a file comes from, never what it contains, so an otherwise good
+policy does not help against a compromised CDN.
 """
 from __future__ import annotations
 
 from urllib.parse import urljoin, urlparse
 
+import httpx
 from bs4 import BeautifulSoup
 from loguru import logger
 
 from scanner import evidence as ev
+from scanner.csp import Policy, matching_source, meta_policies, parse_policies, sources
 from scanner.engine import Finding, ScanEngine, Severity
 from scanner.html_attrs import attr, rel_tokens
+from scanner.web.headers_check import restricts_script_hosts
 
 MODULE = "sri_check"
 
@@ -127,11 +134,61 @@ def _finding(category: str, severity: Severity, urls: list[str], pages: list[str
     )
 
 
+def _trusting_sources(policies: list[Policy], url: str, page_url: str) -> list[str] | None:
+    """The host sources through which *policies* allow the script *url*, or None when it isn't let in by
+    its host (blocked, or allowed by a nonce)."""
+    out: list[str] = []
+    for policy in policies:
+        allowed = sources(policy, "script-src-elem", "script-src", "default-src")
+        if allowed is None:
+            continue                                     # this policy says nothing about scripts
+        if "'strict-dynamic'" in allowed:
+            return None                                  # hosts are ignored: the nonce is what counts
+        source = matching_source(allowed, url, page_url)
+        if source is None:
+            return None
+        out.append(source)
+    return out or None
+
+
+def _csp_trust_finding(engine: ScanEngine, loads: list[tuple[str, str]], pages: dict[str, str]) -> Finding | None:
+    """Unprotected scripts (as (page, url)) that a restrictive CSP lets in on the strength of their host."""
+    try:
+        header = parse_policies(engine.get().headers.get("content-security-policy", ""))
+    except httpx.HTTPError:
+        header = []
+    trusted: dict[str, list[str]] = {}
+    for page, url in loads:
+        policies = header + meta_policies(pages[page])
+        if url not in trusted and restricts_script_hosts(policies):
+            allowed_by = _trusting_sources(policies, url, page)
+            if allowed_by:
+                trusted[url] = allowed_by
+    if not trusted:
+        return None
+    evidence = [ev.note(f"script-src {' + '.join(dict.fromkeys(by))} lets in {url}")
+                for url, by in list(trusted.items())[:_MAX_EXAMPLES]]
+    if len(trusted) > _MAX_EXAMPLES:
+        evidence.append(ev.note(f"… and {len(trusted) - _MAX_EXAMPLES} more"))
+    return Finding(
+        MODULE, "CSP Trusts Third-Party Scripts Without Integrity",
+        f"The Content-Security-Policy limits scripts to chosen hosts, but {len(trusted)} script(s) from those "
+        "hosts carry no 'integrity' attribute. A CSP checks where a file comes from, not what it contains: "
+        "if the host is compromised, the altered script is allowed to run (CWE-353). The policy of the home "
+        "page was used for every page.",
+        Severity.INFO,
+        "Add 'integrity' and 'crossorigin=\"anonymous\"' to these scripts or host them yourself, then narrow "
+        "the CSP source to the exact file or folder instead of the whole host.",
+        {"category": "csp_trust", "count": len(trusted), "examples": list(trusted)[:_MAX_EXAMPLES],
+         "confidence": "high", "evidence": evidence})
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     crawl = engine.get_crawl()
     pages = getattr(crawl, "pages", {}) or {}
 
     script_urls: list[str] = []
+    script_loads: list[tuple[str, str]] = []
     style_urls: list[str] = []
     ineffective_urls: list[str] = []
     script_pages: set[str] = set()
@@ -150,6 +207,7 @@ def run(engine: ScanEngine) -> list[Finding]:
         s, c, ineff = _collect(soup, url)
         if s:
             script_urls += s
+            script_loads += [(url, script) for script in s]
             script_pages.add(url)
         if c:
             style_urls += c
@@ -170,6 +228,9 @@ def run(engine: ScanEngine) -> list[Finding]:
             "Third-Party Script Without Subresource Integrity",
             "A tampered or compromised script executes arbitrary JavaScript in your origin (session "
             "theft, form skimming, redirects)."))
+        trust = _csp_trust_finding(engine, script_loads, pages)
+        if trust:
+            findings.append(trust)
     if style_urls:
         findings.append(_finding(
             "stylesheet", Severity.LOW, style_urls, sorted(style_pages),

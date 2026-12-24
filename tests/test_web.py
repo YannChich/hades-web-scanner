@@ -3108,6 +3108,40 @@ class TestSRICheck:
         assert hit[0].cwe == "CWE-353"
         assert "cdn.example.net/jquery.min.js" in hit[0].raw["examples"][0]
 
+    @pytest.mark.parametrize("csp, reported", [
+        ("script-src 'self' https://cdn.example.net", True),
+        ("default-src 'self' *.example.net; object-src 'none'", True),
+        ("script-src 'self' https://cdn.example.net/lib/", True),
+        ("script-src https://cdn.example.net, script-src https://cdn.example.net/lib/", True),
+        ("script-src https://cdn.example.net, script-src 'self'", False),         # the second blocks it
+        ("script-src 'self'", False),                                             # blocked
+        ("script-src 'nonce-n'", False),                                          # allowed by its nonce
+        ("script-src 'nonce-n' 'strict-dynamic' https://cdn.example.net", False),
+        ("script-src https:", False),                                             # weak: reported as such
+        ("script-src 'unsafe-inline' https://cdn.example.net", False),
+        ("frame-ancestors 'none'", False), ("", False),
+    ])
+    def test_strict_csp_that_trusts_the_unprotected_script(self, csp, reported):
+        from scanner.web.sri_check import run
+
+        eng = _FakeCrawlEngine({"https://t/": '<script src="https://cdn.example.net/lib/a.js"></script>'})
+        eng.get = lambda: httpx.Response(200, headers={"content-security-policy": csp})
+        hits = [f for f in run(eng) if f.raw.get("category") == "csp_trust"]
+        assert bool(hits) is reported
+        if reported:
+            assert hits[0].severity is Severity.INFO and hits[0].cwe == "CWE-353"
+            assert "lets in https://cdn.example.net/lib/a.js" in hits[0].raw["evidence"][0]
+
+    def test_csp_trust_reads_the_meta_policy_and_survives_errors(self):
+        from scanner.web.sri_check import run
+
+        tags = "".join(f'<script src="https://cdn.example.net/{i}.js"></script>' for i in range(10))
+        meta = '<meta http-equiv="Content-Security-Policy" content="script-src cdn.example.net">'
+        eng = _FakeCrawlEngine({"https://t/": meta + tags})
+        eng.get = MagicMock(side_effect=httpx.ConnectError("down"))
+        hit, = [f for f in run(eng) if f.raw.get("category") == "csp_trust"]
+        assert hit.raw["count"] == 10 and hit.raw["evidence"][-1] == "… and 2 more"
+
     def test_protocol_relative_third_party_flagged(self):
         html = '<script src="//cdn.other.com/a.js"></script>'
         fs = self._run({"https://t/": html})

@@ -72,6 +72,9 @@ class _FakeCrawlEngine:
     def get_crawl(self):
         return self._cr
 
+    def get(self, path=""):
+        return httpx.Response(200)
+
     def get_scripts(self):
         return {}
 
