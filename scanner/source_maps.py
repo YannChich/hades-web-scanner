@@ -40,6 +40,12 @@ _REFERENCE_RE = re.compile(r"//[#@][ \t]*sourceMappingURL=([^\s'\"`]+)[ \t]*$", 
 _XSSI_PREFIX = ")]}'"
 
 
+# Files that a bundler or a dependency put in the map, as opposed to the site's own code.
+_THIRD_PARTY_PATH_RE = re.compile(
+    r"(?:^|/)(?:node_modules|bower_components|jspm_packages|\.yarn|\.pnpm)/"
+    r"|^\(?webpack\)?/|^external[ %]|^\x00|^\\0|^(?:vite|rollup|commonjsHelpers)\b", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class SourceFile:
     """One original file listed by a source map; *content* is None when the map only names it."""
@@ -59,6 +65,18 @@ class SourceMap:
     def label(self) -> str:
         """How to name this map in a report."""
         return self.url or f"{self.script.url} (inline source map)"
+
+    def own_files(self) -> list[SourceFile]:
+        """The files written for this site, with readable paths: no dependency, no bundler glue."""
+        if self.script.is_library:
+            return []
+        files = [SourceFile(_clean_path(f.path), f.content) for f in self.files]
+        return [f for f in files if not _THIRD_PARTY_PATH_RE.search(f.path)]
+
+
+def _clean_path(path: str) -> str:
+    """Drop the scheme bundlers put before a path: ``webpack://shop/./src/a.js`` → ``./src/a.js``."""
+    return re.sub(r"^(?:webpack(?:-internal)?|ng|rollup|turbopack)://[^/]*/|^file://", "", path)
 
 
 # ---------------------------------------------------------------------------

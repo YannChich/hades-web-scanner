@@ -10,6 +10,7 @@ on somebody else's CDN is not the target's code and is left alone.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urldefrag, urljoin, urlparse
@@ -30,6 +31,16 @@ MAX_SCRIPT_BYTES = 3_000_000
 _TIMEOUT = 10.0
 
 
+# Published builds of well-known libraries, named as distributed: jquery-3.7.1.min.js yes,
+# jquery-checkout.js or vue-app.js no.
+_LIBRARY_FILE_RE = re.compile(
+    r"/(?:jquery(?:[.-](?:ui|migrate|validate|slim))?|bootstrap|popper|lodash|underscore|moment|vue|"
+    r"react(?:-dom)?|angular|handlebars|select2|tinymce|axios|purify|dompurify|d3|chart|swiper|slick|"
+    r"owl\.carousel|htmx|alpine|leaflet|gsap|backbone|knockout|sizzle)"
+    r"(?:[.@-](?:v?\d[\w.]*|min|slim|bundle|esm|umd|cjs|es|global|runtime|core|full|prod|production|"
+    r"development|with-locales))*\.m?js$", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class Script:
     """One JavaScript file served by the target."""
@@ -37,6 +48,11 @@ class Script:
     text: str
     page: str              # the first page that references it
     map_header: str = ""   # value of the SourceMap / X-SourceMap response header, if any
+
+    @property
+    def is_library(self) -> bool:
+        """True for the published build of a well-known library, which says nothing about this site."""
+        return bool(_LIBRARY_FILE_RE.search(self.url.partition("?")[0]))
 
 
 def _loads_script(tag: Tag) -> str:

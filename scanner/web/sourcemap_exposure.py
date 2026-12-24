@@ -28,35 +28,8 @@ MODULE = "sourcemap_exposure"
 
 _MAX_EXAMPLES = 8
 
-# Files that a bundler or a dependency put in the map, as opposed to the site's own code.
-_THIRD_PARTY_PATH_RE = re.compile(
-    r"(?:^|/)(?:node_modules|bower_components|jspm_packages|\.yarn|\.pnpm)/"
-    r"|^\(?webpack\)?/|^external[ %]|^\x00|^\\0|^(?:vite|rollup|commonjsHelpers)\b", re.IGNORECASE)
-
-# Published builds of well-known libraries, named as distributed: jquery-3.7.1.min.js yes,
-# jquery-checkout.js or vue-app.js no.
-_LIBRARY_FILE_RE = re.compile(
-    r"/(?:jquery(?:[.-](?:ui|migrate|validate|slim))?|bootstrap|popper|lodash|underscore|moment|vue|"
-    r"react(?:-dom)?|angular|handlebars|select2|tinymce|axios|purify|dompurify|d3|chart|swiper|slick|"
-    r"owl\.carousel|htmx|alpine|leaflet|gsap|backbone|knockout|sizzle)"
-    r"(?:[.@-](?:v?\d[\w.]*|min|slim|bundle|esm|umd|cjs|es|global|runtime|core|full|prod|production|"
-    r"development|with-locales))*\.m?js$", re.IGNORECASE)
-
 # An absolute path on the machine that built the bundle (developer or CI account, project layout).
 _BUILD_PATH_RE = re.compile(r"/?(?:/(?:home|Users|root|builds|var|opt|srv|workspace)/|[A-Za-z]:[\\/])")
-
-
-def _clean_path(path: str) -> str:
-    """Drop the scheme bundlers put before a path: ``webpack://shop/./src/a.js`` → ``./src/a.js``."""
-    return re.sub(r"^(?:webpack(?:-internal)?|ng|rollup|turbopack)://[^/]*/|^file://", "", path)
-
-
-def _own_files(source_map: SourceMap) -> dict[str, bool]:
-    """The site's own files in this map: {path: is its code embedded?}."""
-    if _LIBRARY_FILE_RE.search(source_map.script.url.partition("?")[0]):
-        return {}
-    files = {_clean_path(f.path): f.content is not None for f in source_map.files}
-    return {path: embedded for path, embedded in files.items() if not _THIRD_PARTY_PATH_RE.search(path)}
 
 
 def _evidence(maps: list[SourceMap], paths: list[str], build_paths: list[str]) -> list[str]:
@@ -101,7 +74,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     code: list[str] = []                 # own files whose code is embedded
     named: list[str] = []                # own files that are only named
     for source_map in maps:
-        own = _own_files(source_map)
+        own = {f.path: f.content is not None for f in source_map.own_files()}
         embedded = [path for path, has_code in own.items() if has_code]
         if embedded:
             exposing.append(source_map)
