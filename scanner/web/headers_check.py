@@ -15,11 +15,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+from bs4 import BeautifulSoup
 from loguru import logger
 
 from scanner import evidence as ev
 from scanner.csp import Policy, meta_policies, parse_policies, sources
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.html_attrs import attr
 
 MODULE = "headers_check"
 
@@ -394,6 +396,33 @@ def _check_simple(label, header, value, missing_sev, missing_rec,
 
 
 # ---------------------------------------------------------------------------
+# Referrer-Policy — the value browsers keep
+# ---------------------------------------------------------------------------
+
+_REFERRER_POLICIES = frozenset({
+    "no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin",
+    "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url",
+})
+# Older names that only the <meta> tag accepts.
+_REFERRER_META_NAMES = {"never": "no-referrer", "default": "strict-origin-when-cross-origin",
+                        "always": "unsafe-url", "origin-when-crossorigin": "origin-when-cross-origin"}
+
+
+def _effective_referrer_policy(header: str, html: str) -> str:
+    """The policy in force. A header may list fallbacks for older browsers, and the last value a browser
+    knows wins; a valid <meta name="referrer"> then replaces it. '' when nothing valid is set."""
+    known = [token for token in (t.strip().lower() for t in header.split(",")) if token in _REFERRER_POLICIES]
+    policy = known[-1] if known else ""
+    if "referrer" in html.lower():
+        for tag in BeautifulSoup(html, "html.parser").find_all("meta"):
+            if attr(tag, "name").strip().lower() == "referrer":
+                value = attr(tag, "content").strip().lower()
+                value = _REFERRER_META_NAMES.get(value, value)
+                policy = value if value in _REFERRER_POLICIES else policy
+    return policy
+
+
+# ---------------------------------------------------------------------------
 # Permissions-Policy — value analysis
 # ---------------------------------------------------------------------------
 
@@ -584,9 +613,10 @@ def run(engine: ScanEngine) -> list[Finding]:
     is_https = urlparse(engine.url).scheme == "https"
     csp_value = headers.get("content-security-policy", "")
     try:
-        csp_meta = meta_policies(engine.get().text)
+        html = engine.get().text
     except httpx.HTTPError:
-        csp_meta = []
+        html = ""
+    csp_meta = meta_policies(html)
 
     findings: list[Finding] = []
 
@@ -631,7 +661,8 @@ def run(engine: ScanEngine) -> list[Finding]:
 
     # Referrer-Policy
     findings += _check_simple(
-        "Referrer-Policy", "referrer-policy", headers.get("referrer-policy", ""),
+        "Referrer-Policy", "referrer-policy",
+        _effective_referrer_policy(headers.get("referrer-policy", ""), html),
         Severity.LOW, "Add 'Referrer-Policy: strict-origin-when-cross-origin'.",
         weak=(r"unsafe-url|no-referrer-when-downgrade", Severity.MEDIUM, "leaks full URL cross-origin",
               "Use 'strict-origin-when-cross-origin' or stricter to avoid leaking URLs/paths."))

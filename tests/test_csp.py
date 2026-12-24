@@ -199,3 +199,17 @@ class TestMetaPolicies:
         weak = "default-src 'self'; script-src 'unsafe-inline'"
         assert f"CSP Weakness: {INLINE}" in {f.title for f in self._run(weak, "")}
         assert f"CSP Weakness: {INLINE}" not in {f.title for f in self._run(weak, META)}
+
+
+@pytest.mark.parametrize("header, html, expected", [
+    ("no-referrer-when-downgrade, strict-origin-when-cross-origin", "", "strict-origin-when-cross-origin"),
+    ("strict-origin, unsafe-url", "", "unsafe-url"),
+    ("same-origin, from-the-future", "", "same-origin"),
+    ("nonsense", "", ""), ("", "", ""),
+    ("", '<meta name="referrer" content="same-origin">', "same-origin"),
+    ("same-origin", '<meta name="Referrer" content="always">', "unsafe-url"),
+    ("same-origin", '<meta name="referrer" content="nonsense">', "same-origin"),
+    ("same-origin", "<p>referrer</p>", "same-origin"),
+])
+def test_referrer_policy_in_force(header, html, expected):
+    assert headers_check._effective_referrer_policy(header, html) == expected
