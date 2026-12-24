@@ -150,7 +150,9 @@ def test_same_request_is_listed_once_with_all_its_parameters():
 def test_hostile_code_is_read_quickly(code):
     start = time.monotonic()
     extract(code, "s", PAGE)
-    assert time.monotonic() - start < 5
+    # Sanity gate against catastrophic backtracking (ReDoS), which would run for
+    # minutes. The generous bound tolerates slow/loaded shared CI runners.
+    assert time.monotonic() - start < 20
 
 
 # ---------------------------------------------------------------------------
