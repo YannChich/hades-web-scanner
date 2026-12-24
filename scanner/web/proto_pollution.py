@@ -29,7 +29,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
-from scanner.vulns._common import is_safe_mode
+from scanner.vulns._common import is_safe_mode, param_urls
 
 MODULE = "proto_pollution"
 
@@ -123,14 +123,9 @@ def _discover(engine: ScanEngine) -> list[tuple[str, str]]:
 
     A parametrised URL is the natural host for the extra pollution key; the bare site root is also
     probed once so an API that merges the whole query is still covered when no param was crawled."""
-    crawl = engine.get_crawl()
-    candidate_urls = list(getattr(crawl, "parametrised_urls", []) or [])
-    if urlparse(engine.url).query and engine.url not in candidate_urls:
-        candidate_urls.insert(0, engine.url)
-
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
-    for url in candidate_urls:
+    for url in param_urls(engine):
         for param, _ in parse_qsl(urlparse(url).query, keep_blank_values=True):
             if param in seen:
                 continue

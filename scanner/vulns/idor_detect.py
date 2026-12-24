@@ -42,7 +42,7 @@ import httpx
 from loguru import logger
 
 from scanner.engine import Finding, ScanEngine, Severity
-from scanner.vulns._common import get, inject_param, is_safe_mode
+from scanner.vulns._common import get, inject_param, is_safe_mode, param_urls
 
 MODULE = "idor_detect"
 
@@ -199,13 +199,11 @@ def _meaningful(resp: httpx.Response | None, soft404: str) -> TypeGuard[httpx.Re
 
 def _discover(engine: ScanEngine) -> list[_Ref]:
     crawl = engine.get_crawl()
-    param_urls = list(crawl.parametrised_urls)
-    if urlparse(engine.url).query:
-        param_urls.insert(0, engine.url)
+    urls = param_urls(engine)
     refs: list[_Ref] = []
     seen: set[str] = set()
 
-    for url in param_urls:
+    for url in urls:
         for param, vals in parse_qs(urlparse(url).query, keep_blank_values=True).items():
             value = vals[0] if vals else ""
             ref_ok, is_int = _value_kind(value)
@@ -218,7 +216,7 @@ def _discover(engine: ScanEngine) -> list[_Ref]:
                 build=partial(inject_param, url, param),
             ))
 
-    for url in param_urls + list(crawl.internal_links):
+    for url in urls + list(crawl.internal_links):
         parsed = urlparse(url)
         parts = parsed.path.split("/")
         for i, seg in enumerate(parts):

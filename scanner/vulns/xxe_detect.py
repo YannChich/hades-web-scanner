@@ -33,7 +33,7 @@ from loguru import logger
 from scanner.engine import Finding, ScanEngine, Severity
 from scanner.evidence import from_response, note
 from scanner.oob.oob_confirm import OOBConfirmer, oob_confirmation_enabled
-from scanner.vulns._common import is_safe_mode
+from scanner.vulns._common import is_safe_mode, param_urls
 
 MODULE = "xxe_detect"
 
@@ -99,7 +99,7 @@ def _candidates(engine: ScanEngine) -> list[str]:
     for form in getattr(crawl, "forms", []):
         if getattr(form, "method", "get").lower() == "post":
             add(form.action)
-    for url in getattr(crawl, "parametrised_urls", []):
+    for url in param_urls(engine):
         add(url)
     add(engine.url)
 

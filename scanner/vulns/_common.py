@@ -126,17 +126,21 @@ def _form_inject(engine: ScanEngine, form, field: str) -> InjectFn:
     return inject
 
 
+def param_urls(engine: ScanEngine) -> list[str]:
+    """Every URL with a query string worth testing: the target itself when it has one, then the crawled
+    links. The single source all the parameter-probing modules read, so they cover the same inputs."""
+    urls = [engine.url] if urlparse(engine.url).query else []
+    urls += getattr(engine.get_crawl(), "parametrised_urls", None) or []
+    return list(dict.fromkeys(urls))
+
+
 def iter_injectors(engine: ScanEngine) -> list[Injector]:
     """Every unique URL parameter and form field discovered by the shared crawl."""
     crawl = engine.get_crawl()
-    candidate_urls = list(crawl.parametrised_urls)
-    if urlparse(engine.url).query and engine.url not in candidate_urls:
-        candidate_urls.insert(0, engine.url)
-
     injectors: list[Injector] = []
     seen: set[str] = set()
 
-    for url in candidate_urls:
+    for url in param_urls(engine):
         for param in parse_qs(urlparse(url).query, keep_blank_values=True):
             if param in seen:
                 continue

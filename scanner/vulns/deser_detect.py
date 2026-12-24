@@ -27,6 +27,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.vulns._common import param_urls
 
 MODULE = "deser_detect"
 
@@ -149,8 +150,7 @@ def _candidates(engine: ScanEngine) -> list[tuple[str, str, str]]:
             out.append((location, name, value))
 
     # Query parameters — the scan target itself plus everything the crawl parametrised.
-    urls: list[str] = [engine.url] + list(getattr(engine.get_crawl(), "parametrised_urls", []))
-    for url in urls:
+    for url in param_urls(engine):
         for pname, pval in parse_qsl(urlparse(url).query, keep_blank_values=True):
             _add("URL parameter", pname, pval)
 

@@ -31,6 +31,7 @@ from loguru import logger
 
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
+from scanner.vulns._common import param_urls
 
 MODULE = "nosqli_detect"
 
@@ -201,9 +202,7 @@ def run(engine: ScanEngine) -> list[Finding]:
                         Severity.INFO, "Re-run without safe mode on an authorised target.",
                         {"reason": "safe_mode", "confidence": "high"})]
 
-    candidate_urls = list(engine.get_crawl().parametrised_urls)
-    if urlparse(engine.url).query and engine.url not in candidate_urls:
-        candidate_urls.insert(0, engine.url)
+    candidate_urls = param_urls(engine)
 
     if not candidate_urls:
         return [Finding(MODULE, "NoSQL Injection: No Parametrised URLs Found",

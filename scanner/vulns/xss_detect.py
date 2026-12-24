@@ -33,6 +33,7 @@ from scanner import evidence as ev
 from scanner.crawler import Form, fresh_form_fields
 from scanner.engine import Finding, ScanEngine, Severity
 from scanner.vulns import dom_xss
+from scanner.vulns._common import param_urls
 
 MODULE = "xss_detect"
 
@@ -378,13 +379,9 @@ def run(engine: ScanEngine) -> list[Finding]:
                         {"reason": "safe_mode", "confidence": "high"})]
 
     crawl = engine.get_crawl()
-    candidate_urls = list(crawl.parametrised_urls)
-    if urlparse(engine.url).query and engine.url not in candidate_urls:
-        candidate_urls.insert(0, engine.url)
-
     seen: set[str] = set()
     url_work: list[tuple[str, str]] = []
-    for url in candidate_urls:
+    for url in param_urls(engine):
         for param in parse_qs(urlparse(url).query, keep_blank_values=True):
             if param not in seen:
                 seen.add(param)
