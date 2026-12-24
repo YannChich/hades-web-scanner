@@ -1079,6 +1079,58 @@ class TestGraphqlDetect:
         assert findings and all(f.severity == Severity.INFO for f in findings)
         assert "No Endpoint" in findings[0].title
 
+    def test_client_operations_reported_with_mutations_highlighted(self, base_url):
+        """Operations mined statically from JS are reported even when no live endpoint answers."""
+        from scanner.js_endpoints import GraphQLOperation
+        from scanner.web.graphql_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404, text="nope")
+
+        eng = self._eng(base_url, _T())
+        eng.get_graphql_ops = MagicMock(return_value=[
+            GraphQLOperation("query", "GetUser", ("user",), ("id",), "app.js"),
+            GraphQLOperation("mutation", "SetRole", ("setRole",), ("uid", "role"), "app.js"),
+        ])
+        findings = run(eng)
+        ops = [f for f in findings if "Operations Referenced in JavaScript" in f.title]
+        assert ops and ops[0].severity == Severity.INFO
+        assert ops[0].raw["count"] == 2 and ops[0].raw["mutations"] == 1
+        assert ops[0].cwe == "CWE-915"                     # a mutation present → mass-assignment surface
+        assert "mass-assignment" in ops[0].description
+        # The mutation is ordered first and its variables are listed.
+        first = ops[0].raw["operations"][0]
+        assert first["operation"] == "mutation" and first["variables"] == ["uid", "role"]
+        # A live endpoint was never found, but the static finding keeps "No Endpoint" from firing.
+        assert not any("No Endpoint" in f.title for f in findings)
+
+    def test_client_operations_no_mutations_uses_cwe_200(self, base_url):
+        from scanner.js_endpoints import GraphQLOperation
+        from scanner.web.graphql_detect import _client_operations
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404)
+
+        eng = self._eng(base_url, _T())
+        eng.get_graphql_ops = MagicMock(return_value=[
+            GraphQLOperation("query", "Me", ("me",), (), "app.js")])
+        findings = _client_operations(eng)
+        assert len(findings) == 1 and findings[0].cwe == "CWE-200"
+        assert findings[0].raw["mutations"] == 0 and "mass-assignment" not in findings[0].description
+
+    def test_client_operations_empty_when_none_found(self, base_url):
+        from scanner.web.graphql_detect import _client_operations
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404)
+
+        eng = self._eng(base_url, _T())
+        eng.get_graphql_ops = MagicMock(return_value=[])
+        assert _client_operations(eng) == []
+
 
 class TestCookieAnalysis:
     @staticmethod

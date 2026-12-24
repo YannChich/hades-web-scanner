@@ -23,6 +23,11 @@ a GraphQL-shaped error), then reports:
 * missing CSRF defence (the endpoint resolves a form-encoded POST or a `?query=` GET) → MEDIUM,
 * field suggestions in errors ("Did you mean") → LOW (field-name leak).
 
+It also reports, as INFO, the GraphQL operations the site's own JavaScript defines or sends (read
+statically from `gql`/`graphql` tagged templates and `{query, variables}` bodies by
+`scanner.js_endpoints`). Mutations are called out because the variables a client sends to one are the
+mass-assignment / object-level-authorization surface a tester should probe by hand. Nothing is sent.
+
 Read-only recon: it sends only benign, minimal queries (`__typename` / a *bounded* ~depth-6 probe —
 never a deeply-nested or mutating one, and the batch probe is a tiny bounded array), so it is safe to
 run against an authorised target and is not gated behind `--exploit`.
@@ -434,6 +439,56 @@ def _probe_endpoint(engine: ScanEngine, url: str) -> list[Finding]:
     return findings
 
 
+_MAX_OPS_LISTED = 60
+_MAX_OPS_EVIDENCE = 15
+
+
+def _client_operations(engine: ScanEngine) -> list[Finding]:
+    """Report the GraphQL operations the site's own JavaScript defines or sends.
+
+    Static recon over code Hades already downloaded — nothing is executed. Mutations are called out
+    because the ``$variables`` a client sends to one are the mass-assignment / broken-object-level-
+    authorization surface a tester should probe by hand with an account they may use.
+    """
+    try:
+        ops = engine.get_graphql_ops()
+    except Exception as exc:  # noqa: BLE001 — static mining is best-effort
+        logger.debug(f"graphql_detect: client operations unavailable: {exc}")
+        return []
+    if not ops:
+        return []
+    ordered = sorted(ops, key=lambda o: (not o.mutation, o.operation, o.name, o.fields))
+    mutations = [o for o in ordered if o.mutation]
+    lines = [f"{o} ← {o.source}" for o in ordered]
+    evidence = [ev.note(line) for line in lines[:_MAX_OPS_EVIDENCE]]
+    if len(lines) > _MAX_OPS_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_OPS_EVIDENCE} more"))
+    intro = (f"The site's JavaScript defines {len(ordered)} GraphQL operation(s)"
+             + (f", {len(mutations)} of them mutation(s)" if mutations else "") + ". ")
+    mutation_note = (
+        "The variables a client sends to a mutation are the mass-assignment and object-level-"
+        "authorization surface: with an account you may use, change an id, a role, an amount or an "
+        "owner in the variables and confirm the server re-checks it. " if mutations else "")
+    return [Finding(
+        module=MODULE,
+        title=f"GraphQL Operations Referenced in JavaScript ({len(ordered)})",
+        description=(intro + mutation_note + "Operations: "
+                     + "; ".join(str(o) for o in ordered[:_MAX_OPS_LISTED])
+                     + (" …" if len(ordered) > _MAX_OPS_LISTED else "")),
+        severity=Severity.INFO,
+        recommendation=("Enforce authentication and object-level authorization on every resolver, and "
+                        "accept only an explicit list of fields per mutation — never trust the operation "
+                        "or variables a client chooses to send."),
+        cwe="CWE-915" if mutations else "CWE-200",
+        owasp="A08:2021 Software and Data Integrity Failures",
+        mitre=["T1595"],
+        raw={"operations": [{"operation": o.operation, "name": o.name, "fields": list(o.fields),
+                             "variables": list(o.variables), "source": o.source} for o in ordered[:_MAX_OPS_LISTED]],
+             "count": len(ordered), "mutations": len(mutations), "confidence": "high",
+             "evidence": evidence},
+    )]
+
+
 def run(engine: ScanEngine) -> list[Finding]:
     findings: list[Finding] = []
     probed = 0
@@ -442,6 +497,8 @@ def run(engine: ScanEngine) -> list[Finding]:
         result = _probe_endpoint(engine, url)
         if result:
             findings.extend(result)
+
+    findings.extend(_client_operations(engine))
 
     if not findings:
         return [Finding(MODULE, "GraphQL: No Endpoint Detected",
