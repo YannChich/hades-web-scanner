@@ -8,7 +8,9 @@ scripts, without running anything. It understands the forms real bundles contain
 * a URL cut into pieces, as written (`` `/users/${id}` ``) or as compilers rewrite it
   (``"/users/".concat(e)``, ``"/users/" + e``) — each unknown piece becomes a ``{placeholder}``;
 * the HTTP method, from the function name (``api.post(…)``) or the options (``{method: "PUT"}``);
-* parameters passed as an object (``{params: {q: e, page: 1}}``).
+* parameters passed as an object (``{params: {q: e, page: 1}}``) or through ``new URLSearchParams(…)``;
+* the names of the fields a request sends in its body, whether the object is written in the call or in a
+  variable just above it. They are reported, never sent.
 
 ``ScanEngine.get_js_endpoints`` caches the result for the modules that report it (``js_recon``) and for
 those that test the parameters found (see ``urls_to_test``).
@@ -17,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse
 
@@ -33,6 +35,8 @@ MAX_ENDPOINTS = 500
 MAX_TESTABLE_URLS = 25
 
 _MAX_ARGS = 2000        # how far to read the arguments of one call
+_MAX_LOOKBACK = 1500    # how far above a call to look for the variable it sends
+_MAX_FIELDS = 40        # field names kept per request
 _UNKNOWN = "?"          # the call sets its method in a way the code doesn't tell
 
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
@@ -46,10 +50,19 @@ _CALL_RE = re.compile(
     rf"|\.open\s*\(\s*[\"'](?P<xhr>{_VERBS}|options)[\"']\s*,", re.IGNORECASE)
 _ROUTE_RE = re.compile(r"""\bpath\s{0,9}[:=]\s{0,9}(?:\{\s{0,9})?(["'`])(/[\w\-./:*?()]{1,120})\1""")
 _BASE_URL_RE = re.compile(r"""\bbaseURL\s*[:=]\s*(["'`])(/[\w\-./]{1,80})\1""")
-_METHOD_KEY_RE = re.compile(r"""(?<![\w$.])["']?(?:method|type)["']?\s*:\s*(?:["'`](\w+)["'`])?""")
+_KEY_RE = re.compile(r"""(?<![\w$.])["']?(?:method|type)["']?\s*:\s*(?:["'`](\w+)["'`])?""")
 _URL_KEY_RE = re.compile(r"""(?<![\w$.])["']?url["']?\s*:\s*""")
 _PARAMS_KEY_RE = re.compile(r"""(?<![\w$.])["']?params["']?\s*:\s*(?=\{)""")
-_KEY_RE = re.compile(r"""\s*(?:["']([\w\-.\[\]]{1,60})["']|([A-Za-z_$][\w$]{0,59}))\s*(?=[:,}]|$)""")
+_KEY_RE = re.compile(r"""(?:["']([\w\-.\[\]]{1,60})["']|([A-Za-z_$][\w$]{0,59}))\s*(?=[:,}]|$)""")
+
+# What turns an object into a request body: only what is inside matters here.
+_ENCODER_RE = re.compile(r"(?:JSON\.stringify|new\s+URLSearchParams|[\w$]+\.(?:stringify|param))\s*\(")
+_COLLECTOR_RE = re.compile(r"new\s+(?:FormData|URLSearchParams)\b")
+_NAME_RE = re.compile(r"[A-Za-z_$][\w$]*\Z")
+# Options of ky-like clients: `client.post(url, {json: …})`, where axios takes the body itself.
+_CLIENT_OPTIONS = frozenset({"json", "body", "headers", "params", "searchParams", "timeout", "signal", "retry",
+                             "credentials", "hooks", "prefixUrl", "cache", "mode", "throwHttpErrors"})
+BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 # A bare string that looks like an endpoint even when no call around it is recognised.
 _LITERAL_RE = re.compile(
@@ -76,6 +89,7 @@ class Endpoint:
     source: str = ""                # where it was read
     page: str = ""                  # the page that runs the code (relative URLs start there)
     route: bool = False             # a client-side route, i.e. a screen of the application
+    body: tuple[str, ...] = ()      # fields sent in the body; "user.email" and "items[].id" when nested
 
     @property
     def key(self) -> str:
@@ -84,7 +98,8 @@ class Endpoint:
 
     def __str__(self) -> str:
         query = f"?{'&'.join(self.params)}" if self.params else ""
-        return f"{self.method} {self.path}{query}" if self.method.strip(_UNKNOWN) else self.path + query
+        text = f"{self.method} {self.path}{query}" if self.method.strip(_UNKNOWN) else self.path + query
+        return f"{text} {{{', '.join(self.body)}}}" if self.body else text
 
 
 # ---------------------------------------------------------------------------
@@ -110,8 +125,29 @@ def _string_end(code: str, start: int) -> int:
     return -1
 
 
+def _comment_end(code: str, start: int) -> int:
+    """Index just after the comment starting at *start*, or *start* when there is none."""
+    if code.startswith("//", start):
+        end = code.find("\n", start)
+        return end + 1 if end >= 0 else len(code)
+    if code.startswith("/*", start):
+        end = code.find("*/", start + 2)
+        return end + 2 if end >= 0 else len(code)
+    return start
+
+
+def _blank(code: str, start: int) -> int:
+    """Index of the first character from *start* that is neither white space nor in a comment."""
+    while start < len(code):
+        end = start + 1 if code[start].isspace() else _comment_end(code, start)
+        if end == start:
+            break
+        start = end
+    return start
+
+
 def _skip(code: str, start: int, stops: str) -> int:
-    """Index of the first character of *stops* outside any nested bracket or string (or the end)."""
+    """Index of the first character of *stops* outside any nested bracket, string or comment (or the end)."""
     depth, i = 0, start
     while i < len(code):
         char = code[i]
@@ -121,6 +157,9 @@ def _skip(code: str, start: int, stops: str) -> int:
             end = _string_end(code, i)
             if end < 0:
                 return len(code)
+            i = end
+            continue
+        if char == "/" and (end := _comment_end(code, i)) > i:
             i = end
             continue
         if char in "([{":
@@ -134,7 +173,11 @@ def _skip(code: str, start: int, stops: str) -> int:
 
 
 def _placeholder(expression: str) -> str:
-    """A readable name for an unknown piece of URL: ``encodeURIComponent(user.id)`` → ``{id}``."""
+    """A readable name for an unknown piece of URL: ``encodeURIComponent(user.id)`` → ``{id}``. A query string
+    built on the spot (``new URLSearchParams({q: e})``) gives its parameters instead."""
+    expression = re.sub(r"\.toString\(\)\s*\Z", "", expression.strip())
+    if (built := re.match(r"new\s+URLSearchParams\s*\(\s*(?=\{)", expression)):
+        return "&".join(f"{name}={{}}" for name, _ in _object_items(expression[built.end():]))
     names = re.findall(r"[A-Za-z_$][\w$]*", expression)
     return "{" + (names[-1] if names else "") + "}"
 
@@ -190,19 +233,23 @@ def _operand(code: str) -> str:
     return _expression(code) or _placeholder(code)
 
 
-def _object_keys(code: str) -> list[str]:
-    """Top-level keys of the object literal starting *code*; dynamic and spread keys are left out."""
-    keys: list[str] = []
+def _object_items(code: str) -> list[tuple[str, str]]:
+    """Top-level (key, value) pairs of the object literal starting *code*; dynamic and spread keys are left
+    out. The value of a shorthand property (``{q}``) is its own name."""
+    items: list[tuple[str, str]] = []
     i = 1
-    while i < len(code) and code[i] != "}":
-        if (found := _KEY_RE.match(code, i)):
-            keys.append(found[1] or found[2])
-        i = _skip(code, i, ",}")
+    while (i := _blank(code, i)) < len(code) and code[i] != "}":
+        found = _KEY_RE.match(code, i)
+        end = _skip(code, i, ",}")
+        if found:
+            name = found[1] or found[2]
+            items.append((name, code[found.end() + 1:end].strip() if code[found.end():end] else name))
+        i = end
         if i < len(code) and code[i] == ",":
             i += 1
         elif i < len(code) and code[i] != "}":
             break
-    return keys
+    return items
 
 
 def _arguments(code: str, start: int) -> list[str]:
@@ -212,7 +259,7 @@ def _arguments(code: str, start: int) -> list[str]:
     i = 0
     while i < len(window) and len(args) < 4:
         end = _skip(window, i, ",)")
-        args.append(window[i:end].strip())
+        args.append(window[_blank(window, i):end].strip())
         if end >= len(window) or window[end] != ",":
             break
         i = end + 1
@@ -229,28 +276,97 @@ def _stated_method(options: str, default: str) -> str:
         return default
     if not options.startswith("{"):
         return _UNKNOWN
-    found = _METHOD_KEY_RE.search(options)
-    if found:
-        stated = (found[1] or "").upper()
-        return stated if stated in _METHODS else _UNKNOWN
+    items = dict(_object_items(options))
+    stated = items.get("method", items.get("type"))
+    if stated is not None:
+        method = stated[1:-1].upper() if stated[:1] in ("'", '"', "`") else ""
+        return method if method in _METHODS else _UNKNOWN
     return _UNKNOWN if "..." in options else default
 
 
-def _calls(code: str) -> Iterator[tuple[str, str, list[str], bool]]:
-    """(url, method, parameter names, does baseURL apply?) for every request found in *code*."""
+def _variable(code: str, name: str, before: int) -> str:
+    """The code from the value last given to *name* down to the index *before*.
+
+    Minified code reuses one-letter names everywhere, so '' is returned unless the assignment is
+    in the scope of the call and no function in between takes a parameter of that name."""
+    window = code[max(0, before - _MAX_LOOKBACK):before]
+    word = rf"(?<![\w$.]){re.escape(name)}(?![\w$])"
+    assignments = list(re.finditer(rf"{word}\s{{0,9}}(?::[^=;{{}}()]{{1,80}})?=(?![=>])\s{{0,9}}", window))
+    if not assignments:
+        return ""
+    between = window[assignments[-1].end():]
+    if _skip(between, 0, "") < len(between) or re.search(rf"{word}(?:\s*=>|[^(){{}}]{{0,80}}\)\s*(?:=>|\{{))", between):
+        return ""
+    return between
+
+
+def _fields(value: str, code: str, before: int, depth: int = 0) -> list[str]:
+    """Names of the fields in the body (or parameters) *value*, used at the index *before* of *code*."""
+    value = value[_blank(value, 0):]
+    if depth > 3 or not value:
+        return []
+    if (encoder := _ENCODER_RE.match(value)):
+        return _fields(_arguments(value, encoder.end())[0], code, before, depth + 1)
+    if value.startswith("{"):
+        names: list[str] = []
+        for key, inner in _object_items(value):
+            many = "[]" if re.match(r"\[\s*\{", inner) else ""
+            nested = inner[inner.index("{"):] if many else inner
+            below = _fields(nested, code, before, depth + 1) if nested.startswith("{") else []
+            names += [f"{key}{many}.{name}" for name in below] or [key]
+        return names
+    if value[0] in "\"'`":                          # "a=" + e + "&b=" + t
+        text = _expression(value).lstrip("?")
+        return [name for name, _ in parse_qsl(text, keep_blank_values=True)
+                if "=" in text and re.fullmatch(r"[\w\-.\[\]]+", name)]
+    if _NAME_RE.match(value):
+        assigned = _variable(code, value, before)
+        if not assigned:
+            return []
+        names = [] if _NAME_RE.match(assigned) else _fields(assigned, code, before, depth + 1)
+        name = re.escape(value)
+        if _COLLECTOR_RE.match(assigned):           # form.append("file", e)
+            names += re.findall(rf"""(?<![\w$.]){name}\.(?:append|set)\(\s*["'`]([\w\-.\[\]]{{1,60}})["'`]""", assigned)
+        elif names:                                 # payload.coupon = e
+            names += re.findall(rf"(?<![\w$.]){name}\.([A-Za-z_$][\w$]{{0,59}})\s*=(?![=>])", assigned)
+        return names
+    return []
+
+
+def _body(call: re.Match[str], args: list[str], options: str, code: str) -> list[str]:
+    """Names of the fields sent in the body of *call*."""
+    if call["xhr"]:                                 # x.open("POST", u); … x.send(body)
+        after = code[call.end():call.end() + _MAX_LOOKBACK]
+        sent = re.search(r"\.(?:send|open)\s*\(", after)
+        if not sent or "open" in sent[0]:
+            return []
+        start = call.end() + sent.end()
+        return _fields(_arguments(code, start)[0], code, start)
+    second = args[1] if len(args) > 1 else ""
+    items = dict(_object_items(options)) if options.startswith("{") else {}
+    if (call["verb"] or call["method"] or "").lower() in ("post", "put", "patch"):
+        ky_like = "json" in items and items.keys() <= _CLIENT_OPTIONS or bool(_ENCODER_RE.match(items.get("body", "")))
+        if (call["client"] or "").lower() != "ky" and not ky_like:
+            return _fields(second, code, call.start())
+    for key in ("body", "data", "json"):
+        if key in items:
+            return _fields(items[key], code, call.start())
+    return []
+
+
+def _calls(code: str) -> Iterator[tuple[str, str, list[str], list[str], bool]]:
+    """(url, method, parameter names, body fields, does baseURL apply?) for every request found in *code*."""
     for call in _CALL_RE.finditer(code):
         args = _arguments(code, call.end())
         first, second = args[0], args[1] if len(args) > 1 else ""
         verb = (call["verb"] or call["method"] or "").lower()
         client = (call["client"] or "").lower()
         jquery = client in ("$", "jquery")
-        params: list[str] = []
 
         options = second
         if first.startswith("{") and (call["fetch"] or verb in ("request", "ajax")):
             options = first
-            url_key = _URL_KEY_RE.search(first)
-            url = _expression(first[url_key.end():]) if url_key else ""
+            url = _expression(dict(_object_items(first)).get("url", ""))
         else:
             url = _expression(first)
         if not url:
@@ -267,12 +383,16 @@ def _calls(code: str) -> Iterator[tuple[str, str, list[str], bool]]:
 
         if call["method"] and not url.startswith("/") and "://" not in url:
             continue                            # map.get("key"): not a request
-        if (found := _PARAMS_KEY_RE.search(options)):
-            params = _object_keys(options[found.end():])
-        elif jquery and verb in ("get", "getjson") and second.startswith("{"):
-            params = _object_keys(second)
+        given = dict(_object_items(options)) if options.startswith("{") else {}
+        params = _fields(given.get("params") or given.get("searchParams", ""), code, call.start())
+        if not params and jquery and method == "GET":
+            params = _fields(given.get("data", "") if verb == "ajax" else second, code, call.start())
+        # `/search?${query}`, where the query string was put together above.
+        for name in re.findall(r"(?:\A|&)\{([\w$]+)\}(?=&|\Z)", url.partition("?")[2]):
+            params += _fields(name, code, call.start())
+        body = _body(call, args, options, code)[:_MAX_FIELDS] if method in BODY_METHODS else []
         based = not (call["fetch"] or "").lower().endswith("fetch") and not call["xhr"] and not jquery
-        yield url, method, params, based
+        yield url, method, params, body, based
 
 
 def extract(code: str, source: str = "", page: str = "") -> list[Endpoint]:
@@ -281,22 +401,26 @@ def extract(code: str, source: str = "", page: str = "") -> list[Endpoint]:
     bases = {match[2].rstrip("/") for match in _BASE_URL_RE.finditer(code)}
     base = bases.pop() if len(bases) == 1 else ""       # several clients: no telling which one applies
 
-    def add(url: str, method: str = "", params: list[str] | None = None, route: bool = False) -> None:
+    def add(url: str, method: str = "", params: list[str] | None = None, route: bool = False,
+            body: list[str] | None = None) -> None:
         target, _, query = url.partition("#")[0].partition("?")
         path = _on_site(target, page)
         if not path or _ASSET_RE.search(path):
             return
         names = [name for name, _ in parse_qsl(query, keep_blank_values=True) if "{" not in name]
-        found.append(Endpoint(path, method, tuple(dict.fromkeys(names + (params or []))), source, page, route))
+        found.append(Endpoint(path, method, tuple(dict.fromkeys(names + (params or []))), source, page, route,
+                              tuple(dict.fromkeys(body or []))))
 
-    for url, method, params, based in _calls(code):
+    for url, method, params, body, based in _calls(code):
         if based and base and url.startswith("/") and not url.startswith((base + "/", "//")):
             url = base + url
-        add(url, method, params)
+        add(url, method, params, body=body)
     for match in _ROUTE_RE.finditer(code):
         add(match[2].rstrip("*").rstrip("?"), route=True)
+    called = {item.path for item in found}
     for match in _LITERAL_RE.finditer(code):
-        add(match[0][1:-1])
+        if not base or base + match[2] not in called:       # already read, with its base URL
+            add(match[0][1:-1])
     return found
 
 
@@ -331,7 +455,7 @@ def _on_site(target: str, page: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _merge(endpoints: list[Endpoint]) -> list[Endpoint]:
-    """One entry per (method, path): the first one wins and gains the parameters of the others. A path
+    """One entry per (method, path): the first one wins and gains the parameters and fields of the others. A path
     with no known method is dropped when a request to it was found."""
     merged: dict[tuple[str, str, bool], Endpoint] = {}
     for item in endpoints:
@@ -339,9 +463,9 @@ def _merge(endpoints: list[Endpoint]) -> list[Endpoint]:
         first = merged.get(key)
         if first is None:
             merged[key] = item
-        elif set(item.params) - set(first.params):
-            params = tuple(dict.fromkeys(first.params + item.params))
-            merged[key] = Endpoint(first.path, first.method, params, first.source, first.page, first.route)
+        else:
+            merged[key] = replace(first, params=tuple(dict.fromkeys(first.params + item.params)),
+                                  body=tuple(dict.fromkeys(first.body + item.body)))
     called = {key for method, key, _ in merged if method}
     routes = {key for _, key, route in merged if route}
     return [item for (method, key, route), item in merged.items()

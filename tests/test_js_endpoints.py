@@ -56,6 +56,56 @@ def test_forms_found_in_bundles(code, expected):
     assert _found(code) == [expected]
 
 
+@pytest.mark.parametrize("code, expected", [
+    # The body, for each way of sending one.
+    ('fetch("/login",{method:"POST",body:JSON.stringify({email:e,password:t})})', "POST /login {email, password}"),
+    ('fetch("/login",{body:JSON.stringify({type:"card",id}),method:"POST"})', "POST /login {type, id}"),
+    ('fetch("/login",{method:"POST",body:new URLSearchParams({user:e})})', "POST /login {user}"),
+    ('fetch("/login",{method:"POST",body:"user="+e+"&pass="+t})', "POST /login {user, pass}"),
+    ('n.post("/orders",{items:[{id:e,qty:1}],ship:{city:t},note})', "POST /orders {items[].id, items[].qty, ship.city, note}"),
+    ('this.http.put<User>("/me",{name:e})', "PUT /me {name}"),
+    ('axios.delete("/items",{data:{ids:e}})', "DELETE /items {ids}"),
+    ('axios({url:"/cart",method:"patch",data:{qty:e}})', "PATCH /cart {qty}"),
+    ('ky.post("/cart",{json:{qty:e}})', "POST /cart {qty}"),
+    ('n.post("/cart",{json:{qty:e},timeout:5})', "POST /cart {qty}"),
+    ('n.post("/comments",{body:e})', "POST /comments {body}"),
+    ('$.post("/legacy.php",{act:"x"},function(e){})', "POST /legacy.php {act}"),
+    ('$.ajax({type:"POST",url:"/legacy.php",data:{act:"x"}})', "POST /legacy.php {act}"),
+    ('r.open("POST","/x.php",!0),r.setRequestHeader("a","b"),r.send("a="+e)', "POST /x.php {a}"),
+    # Written just above the call.
+    ('const r={email:e,role:t};return n.post("/users",r)', "POST /users {email, role}"),
+    ('const p: NewUser = {email};\np.role = r;\nawait api.post("/users", p)', "POST /users {email, role}"),
+    ('const body=JSON.stringify({a:1});fetch("/x",{method:"POST",body})', "POST /x {a}"),
+    ('let f=new FormData;f.append("file",e),f.append("dir",t);n.post("/up",f)', "POST /up {file, dir}"),
+    ('const o={a:1};if(ok){n.post("/x",o)}', "POST /x {a}"),
+    # Comments, as in recovered source files.
+    ('api.post("/x", {\n  // don\'t send {b}\n  a: 1, /* c: 2, */\n  d,\n})', "POST /x {a, d}"),
+    # Query strings put together from an object.
+    ('fetch("/find?"+new URLSearchParams({q:e,page:1}))', "GET /find?q&page"),
+    ('fetch(`/find?${new URLSearchParams({q}).toString()}`)', "GET /find?q"),
+    ('const s=new URLSearchParams;s.set("q",e);fetch(`/find?${s.toString()}`)', "GET /find?q"),
+    ('const s={q:e};n.get("/find",{params:s})', "GET /find?q"),
+    ('$.ajax({url:"/find",data:{q:e}})', "GET /find?q"),
+    ('$.get("/find",{q:e},t)', "GET /find?q"),
+])
+def test_fields_sent(code, expected):
+    assert _found(code) == [expected]
+
+
+@pytest.mark.parametrize("code", [
+    'n.post("/x",e)', 'n.post("/x",f(e))', 'n.post("/x",()=>{})',
+    'e={a:1};function g(e){return n.post("/x",e)}',         # another e
+    'e={a:1};h(e=>n.post("/x",e))',
+    'function g(){let e={a:1}}function h(){n.post("/x",e)}',  # out of scope
+    'let e={a:1};e=f();n.post("/x",e)',                      # replaced
+    'let r={};' + ";" * 2000 + 'n.post("/x",r)',
+    'r.open("POST","/x"),q.open("POST","/x"),q.send(e)',
+    'const e=e;n.post("/x",e)',
+])
+def test_fields_that_cannot_be_known_are_left_out(code):
+    assert _found(code) == ["POST /x"]
+
+
 @pytest.mark.parametrize("code", [
     'cache.get("user")', 'map.delete("k")', 'fetch(url)', 'fetch()', 'fetch("https://other.test/x")',
     'fetch("data:text/plain,hi")', 'import("/assets/chunk.js")', 'fetch("/logo.svg")', 'fetch("/a b")',
@@ -83,7 +133,9 @@ def test_same_request_is_listed_once_with_all_its_parameters():
 
 @pytest.mark.parametrize("code", [
     "fetch(`${" * 2000, 'fetch("' + "/a" * 50000, "fetch(" + "(" * 50000, 'fetch("/a"' + '+"/b"' * 20000,
-    'fetch("/a".concat(' * 500, 'fetch("/a"' * 3000, "$.get" + " " * 50000, '{baseURL:"/' * 5000,
+    'fetch("/a".concat(' * 500, 'fetch("/a"' * 3000, "$.get" + " " * 50000,
+    'n.post("/a",{a:' * 1000, "/*" * 20000, 'n.post("/a",/*' * 3000, "let e={" + 'n.post("/a",e);' * 3000,
+    'e=' * 3000 + 'n.post("/a",e);' * 500, '{baseURL:"/' * 5000,
 ])
 def test_hostile_code_is_read_quickly(code):
     start = time.monotonic()
@@ -176,3 +228,7 @@ def test_coverage_counts_the_inputs_found_in_the_code():
     eng.get_js_endpoints()
     surface = from_engine(eng)["surface"]
     assert (surface["script_urls"], surface["params"]) == (1, 2)
+
+
+def test_a_path_already_read_with_its_base_url_is_not_listed_again():
+    assert _found('const c=axios.create({baseURL:"/v9"});c.get("/users");x="/admin"') == ["GET /v9/users", "/v9", "/admin"]
