@@ -91,6 +91,7 @@ class Form:
 class CrawlResult:
     """Everything the crawl gathered, shared across modules."""
     pages: dict[str, str] = field(default_factory=dict)            # url → html
+    csp: dict[str, str] = field(default_factory=dict)              # url → its CSP header, '' if none
     internal_links: set[str] = field(default_factory=set)
     external_links: set[str] = field(default_factory=set)
     parametrised_urls: list[str] = field(default_factory=list)     # internal, has query
@@ -275,6 +276,7 @@ def crawl(engine: ScanEngine, max_depth: int = 2, max_pages: int = 50) -> CrawlR
 
         html = resp.text
         result.pages[url] = html
+        result.csp[url] = resp.headers.get("content-security-policy", "")
         result.emails |= _collect_emails(html)
         result.forms.extend(extract_forms(url, html))
 

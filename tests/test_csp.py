@@ -213,3 +213,31 @@ class TestMetaPolicies:
 ])
 def test_referrer_policy_in_force(header, html, expected):
     assert headers_check._effective_referrer_policy(header, html) == expected
+
+
+class TestCspAcrossPages:
+    @staticmethod
+    def _run(home: str, other: str, body: str = "") -> list:
+        def handle(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/":
+                return httpx.Response(200, html='<a href="/old">x</a>', headers={"content-security-policy": home})
+            if request.url.path == "/old":
+                return httpx.Response(200, html=body, headers={"content-security-policy": other} if other else {})
+            return httpx.Response(404)
+
+        eng = ScanEngine("https://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=httpx.MockTransport(handle))
+        return [f for f in headers_check.run(eng) if "Other Pages" in f.title]
+
+    @pytest.mark.parametrize("other", ["", "script-src * 'unsafe-inline'", "frame-ancestors 'none'"])
+    def test_a_forgotten_page_is_reported(self, other):
+        finding, = self._run("script-src 'self'", other)
+        assert finding.severity is Severity.LOW and finding.raw["pages"] == ["https://t.test/old"]
+        assert "1 of the 2" in finding.description
+
+    @pytest.mark.parametrize("home, other, body", [
+        ("script-src 'self'", "script-src 'none'", ""), ("script-src 'self'", "", META),
+        ("script-src *", "", ""), ("frame-ancestors 'none'", "", ""),
+    ])
+    def test_nothing_to_report(self, home, other, body):
+        assert self._run(home, other, body) == []

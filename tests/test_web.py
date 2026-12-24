@@ -3125,20 +3125,19 @@ class TestSRICheck:
         from scanner.web.sri_check import run
 
         eng = _FakeCrawlEngine({"https://t/": '<script src="https://cdn.example.net/lib/a.js"></script>'})
-        eng.get = lambda: httpx.Response(200, headers={"content-security-policy": csp})
+        eng.get_crawl().csp["https://t/"] = csp
         hits = [f for f in run(eng) if f.raw.get("category") == "csp_trust"]
         assert bool(hits) is reported
         if reported:
             assert hits[0].severity is Severity.INFO and hits[0].cwe == "CWE-353"
             assert "lets in https://cdn.example.net/lib/a.js" in hits[0].raw["evidence"][0]
 
-    def test_csp_trust_reads_the_meta_policy_and_survives_errors(self):
+    def test_csp_trust_reads_the_meta_policy(self):
         from scanner.web.sri_check import run
 
         tags = "".join(f'<script src="https://cdn.example.net/{i}.js"></script>' for i in range(10))
         meta = '<meta http-equiv="Content-Security-Policy" content="script-src cdn.example.net">'
         eng = _FakeCrawlEngine({"https://t/": meta + tags})
-        eng.get = MagicMock(side_effect=httpx.ConnectError("down"))
         hit, = [f for f in run(eng) if f.raw.get("category") == "csp_trust"]
         assert hit.raw["count"] == 10 and hit.raw["evidence"][-1] == "… and 2 more"
 

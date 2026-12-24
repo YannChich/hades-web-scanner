@@ -22,6 +22,8 @@ Tout a été testé avec de faux serveurs locaux ; rien n'a été lancé contre 
   au lieu de les envoyer à part. Hades les ignorait et les disait absentes ; il les lit désormais.
 - **Nouvelle alerte sur les scripts venus d'ailleurs.** Même avec une bonne liste de sites autorisés, un script
   externe peut être modifié si son hébergeur est piraté. Hades signale les scripts autorisés mais non vérifiés.
+- **La protection est vérifiée page par page.** Un site protège souvent bien son accueil et oublie d'autres pages.
+  Hades compare maintenant leurs règles sur les scripts (le CSP) et liste les pages oubliées.
 - **Rapport HTML plus utile.** Les preuves s'affichent aussi pour les simples informations. Des tests vérifient
   qu'un site piégé ne peut pas glisser du code dans le rapport.
 
@@ -39,7 +41,7 @@ faire, et ses comparaisons d'un scan à l'autre sont plus fiables.
 
 **La suite**
 
-Vérifier la protection CSP de chaque page, et pas seulement celle de la page d'accueil.
+Lister aussi les champs que le code du site envoie dans ses requêtes, pour repérer plus d'entrées à vérifier.
 
 ## 2026-12-23 (session — ce que voit vraiment Hades dans le code d'un site)
 

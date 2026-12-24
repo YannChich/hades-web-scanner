@@ -25,7 +25,6 @@ from __future__ import annotations
 
 from urllib.parse import urljoin, urlparse
 
-import httpx
 from bs4 import BeautifulSoup
 from loguru import logger
 
@@ -153,13 +152,10 @@ def _trusting_sources(policies: list[Policy], url: str, page_url: str) -> list[s
 
 def _csp_trust_finding(engine: ScanEngine, loads: list[tuple[str, str]], pages: dict[str, str]) -> Finding | None:
     """Unprotected scripts (as (page, url)) that a restrictive CSP lets in on the strength of their host."""
-    try:
-        header = parse_policies(engine.get().headers.get("content-security-policy", ""))
-    except httpx.HTTPError:
-        header = []
+    headers = engine.get_crawl().csp
     trusted: dict[str, list[str]] = {}
     for page, url in loads:
-        policies = header + meta_policies(pages[page])
+        policies = parse_policies(headers.get(page, "")) + meta_policies(pages[page])
         if url not in trusted and restricts_script_hosts(policies):
             allowed_by = _trusting_sources(policies, url, page)
             if allowed_by:
@@ -174,8 +170,7 @@ def _csp_trust_finding(engine: ScanEngine, loads: list[tuple[str, str]], pages: 
         MODULE, "CSP Trusts Third-Party Scripts Without Integrity",
         f"The Content-Security-Policy limits scripts to chosen hosts, but {len(trusted)} script(s) from those "
         "hosts carry no 'integrity' attribute. A CSP checks where a file comes from, not what it contains: "
-        "if the host is compromised, the altered script is allowed to run (CWE-353). The policy of the home "
-        "page was used for every page.",
+        "if the host is compromised, the altered script is allowed to run (CWE-353).",
         Severity.INFO,
         "Add 'integrity' and 'crossorigin=\"anonymous\"' to these scripts or host them yourself, then narrow "
         "the CSP source to the exact file or folder instead of the whole host.",

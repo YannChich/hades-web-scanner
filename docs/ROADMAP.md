@@ -648,8 +648,9 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 > **Fresh backlog (added 2026-12-24, force-de-proposition).**
 
-- [ ] **Track-3 — per-page CSP.** The crawl keeps bodies only, so `sri_check` applies the home page's header to every
+- [x] **Track-3 — per-page CSP.** The crawl keeps bodies only, so `sri_check` applies the home page's header to every
   page. Keep the security headers of crawled pages and report pages whose policy is weaker than the home page's.
+  *(Shipped 2026-12-24: `CrawlResult.csp`, read by `sri_check` and by a new LOW finding of `headers_check`.)*
 - [ ] **Track-3 — JSON request bodies.** `js_endpoints` knows which POST requests the site's code makes but not the
   fields they send. Read them, and list them in `js_recon` (reported only, never sent by default).
 - [ ] **Track-3 — CSP path case.** `parse_policies` lowercases source paths; browsers compare them with case, so
@@ -805,7 +806,7 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
-- 2026-12-24 — **Single-page applications, stable retests, browser-accurate headers — suite 1692 → 1840.**
+- 2026-12-24 — **Single-page applications, stable retests, browser-accurate headers — suite 1692 → 1844.**
   `scanner/js_endpoints.py` rebuilds the requests written in the site's code (checked on real esbuild and
   Babel + terser bundles); `js_recon` reports the unlinked ones and the injection modules test their GET parameters
   through one shared `param_urls`. Finding identity ignores counts (`scanner/identity.py`). `headers_check` reads

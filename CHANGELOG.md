@@ -51,6 +51,7 @@ JSON report backward-compatible.
   with their method, parameters and placeholders. `js_recon` lists the unlinked ones and the application's routes; the
   plain GET requests with parameters are tested by the injection modules, which used to see only crawled links.
 - **`sri_check`** reports third-party scripts without `integrity` that a restrictive CSP lets in.
+- **`headers_check`** reports crawled pages whose CSP is missing or weaker than the home page's.
 - The HTML report shows the evidence of information findings; the coverage panel counts inputs found in JavaScript.
 - **`subdomain_scan` — aliases of names that no longer exist.** A sub-domain whose CNAME target is gone doesn't
   resolve and used to be dropped, although it is the usual takeover case. HIGH when the target belongs to a cloud

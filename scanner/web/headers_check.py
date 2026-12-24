@@ -270,6 +270,28 @@ def _check_csp(value: str, meta: list[Policy] | None = None) -> list[Finding]:
     return findings
 
 
+def _check_csp_across_pages(engine: ScanEngine, home: list[Policy]) -> list[Finding]:
+    """Crawled pages left without control over scripts although the home page has it. A policy is often
+    added to one template or one server and forgotten on others, and every page shares the same origin: an
+    injection in the forgotten one reaches the whole site."""
+    if not restricts_script_hosts(home):
+        return []                                        # the home page's own weaknesses say it already
+    crawl = engine.get_crawl()
+    exposed = [url for url, header in crawl.csp.items()
+               if not restricts_script_hosts(parse_policies(header) + meta_policies(crawl.pages.get(url, "")))]
+    if not exposed:
+        return []
+    evidence = [ev.note(f"{url} → {crawl.csp[url] or 'no Content-Security-Policy header'}") for url in exposed[:4]]
+    return [_f("CSP: Weaker on Other Pages Than on the Home Page",
+               f"The home page's Content-Security-Policy restricts scripts, but {len(exposed)} of the "
+               f"{len(crawl.csp)} crawled pages have none or a weaker one. All pages share one origin, so a "
+               "script injected in any of them can act on the whole site.",
+               Severity.LOW,
+               "Set the policy in one place that covers every response (web server, proxy or framework "
+               "middleware), error pages included.",
+               "content-security-policy", None, pages=exposed[:50], evidence=evidence)]
+
+
 def _check_csp_report_only_split(enforcing: str, report_only: str) -> list[Finding]:
     """Flag an enforcing CSP that is materially weaker than the Report-Only CSP served alongside it.
 
@@ -644,6 +666,8 @@ def run(engine: ScanEngine) -> list[Finding]:
                                  "Define a Content-Security-Policy, starting from default-src 'self'. "
                                  "Missing CSP is a defence-in-depth gap (it mitigates XSS) rather than a "
                                  "directly exploitable vulnerability."))
+
+    findings += _check_csp_across_pages(engine, parse_policies(csp_value) + csp_meta)
 
     # Strict-Transport-Security
     findings += _check_hsts(headers.get("strict-transport-security", ""), is_https)
