@@ -2733,6 +2733,20 @@ class TestJsRecon:
         assert [r["fields"] for r in finding.raw["requests"]] == [["isAdmin", "role"], ["items[].unitPrice", "userId"]]
         assert "role (privilege)" in finding.raw["evidence"][0]
 
+    def test_guarded_fields_flag_graphql_mutation_variables(self):
+        from scanner.recon import js_recon
+
+        code = ('const M = gql`mutation SetRole($userId: ID!, $role: String!, $note: String){ '
+                'setRole(userId:$userId, role:$role){ ok } }`;'
+                'const Q = gql`query Me($id: ID!){ me(id:$id){ id } }`')
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("Sensitive Fields"))
+        gql = [r for r in finding.raw["requests"] if r["request"] == "mutation SetRole"]
+        assert gql and sorted(gql[0]["fields"]) == ["role", "userId"]   # $note is not a guarded field
+        # A query (not a mutation) is not treated as a mass-assignment surface.
+        assert not any(r["request"] == "query Me" for r in finding.raw["requests"])
+        assert "$role (privilege)" in " ".join(finding.raw["evidence"])
+
     def test_everything_linked_gives_no_endpoint_finding(self):
         from scanner.recon import js_recon
 

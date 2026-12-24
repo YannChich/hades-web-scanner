@@ -166,7 +166,11 @@ def _guarded_field(name: str) -> str:
 
 
 def _scan_guarded_fields(engine: ScanEngine) -> list[Finding]:
-    """Requests whose body sets a role, an amount or an owner: where to try mass assignment by hand."""
+    """Requests whose body sets a role, an amount or an owner: where to try mass assignment by hand.
+
+    Covers both REST request bodies and GraphQL *mutation* variables — a mutation carrying a ``$role``,
+    ``$amount`` or ``$ownerId`` is the same mass-assignment surface, just over GraphQL.
+    """
     lines: list[str] = []
     requests: list[dict[str, object]] = []
     for item in sorted(engine.get_js_endpoints(), key=lambda e: (e.path, e.method)):
@@ -175,6 +179,15 @@ def _scan_guarded_fields(engine: ScanEngine) -> list[Finding]:
             requests.append({"request": f"{item.method} {item.path}", "fields": list(fields), "source": item.source})
             lines.append(f"{item.method} {item.path}: "
                          + ", ".join(f"{name} ({what})" for name, what in fields.items()) + f" ← {item.source}")
+    for op in sorted(engine.get_graphql_ops(), key=lambda o: (o.name, o.fields)):
+        if not op.mutation:
+            continue
+        fields = {name: what for name in op.variables if (what := _guarded_field(name))}
+        if fields:
+            label = f"mutation {op.name}".strip() or "mutation"
+            requests.append({"request": label, "fields": list(fields), "source": op.source})
+            lines.append(f"{label}: "
+                         + ", ".join(f"${name} ({what})" for name, what in fields.items()) + f" ← {op.source}")
     if not requests:
         return []
     evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
