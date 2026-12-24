@@ -31,6 +31,10 @@ class TestParsePolicies:
     def test_empty(self):
         assert parse_policies("") == []
 
+    def test_only_paths_keep_their_case(self):
+        assert parse_policies("Script-Src 'SELF' HTTPS://CDN.test/Lib/ CDN.test:443/A Https:") == [
+            {"script-src": ["'self'", "https://cdn.test/Lib/", "cdn.test:443/A", "https:"]}]
+
 
 class TestScriptControl:
     def test_recommended_strict_policy_is_clean(self):  # browser: only the nonced script runs
@@ -152,6 +156,7 @@ class TestMatchingSource:
         ("'self'", "https://page.test:8443/a.js"), ("'self'", "https://cdn.test/a.js"),
         ("*.cdn.test", "https://cdn.test/lib/a.js"), ("cdn.test", "https://cdn.test:8443/a.js"),
         ("cdn.test:80", "https://cdn.test/a.js"), ("cdn.test", "http://cdn.test/a.js"),
+        ("https://cdn.test/LIB/", "https://cdn.test/lib/a.js"),
         ("https://cdn.test/lib", "https://cdn.test/lib/a.js"), ("'nonce-x'", "https://cdn.test/a.js"),
         ("wss:", "https://cdn.test/a.js"), ("cdn.test:443", "https://cdn.test:bad/a.js"),
     ])

@@ -24,14 +24,14 @@ _HEAD_TAGS = _OUTER | {"base", "link", "meta", "noscript", "script", "style", "t
 
 
 def parse_policies(header: str) -> list[Policy]:
-    """The policies in a header value, each as {directive: [lowercased sources]}."""
+    """The policies in a header value, each as {directive: [sources]}, lowercased except for paths."""
     policies: list[Policy] = []
     for text in header.split(","):
         policy: Policy = {}
         for part in text.split(";"):
-            tokens = part.lower().split()
+            tokens = part.split()
             if tokens:
-                policy.setdefault(tokens[0], tokens[1:])
+                policy.setdefault(tokens[0].lower(), [_normalise(token) for token in tokens[1:]])
         if policy:
             policies.append(policy)
     return policies
@@ -40,6 +40,13 @@ def parse_policies(header: str) -> list[Policy]:
 def sources(policy: Policy, *directives: str) -> list[str] | None:
     """The source list of the first of *directives* that the policy sets, or None if it sets none."""
     return next((policy[name] for name in directives if name in policy), None)
+
+
+def _normalise(source: str) -> str:
+    """Lowercase what browsers compare without case: everything but the path of a host source."""
+    scheme, separator, rest = source.rpartition("://")
+    host, slash, path = rest.partition("/")
+    return source.lower() if source.startswith("'") else f"{scheme}{separator}{host}".lower() + slash + path
 
 
 def meta_policies(html: str) -> list[Policy]:
@@ -65,10 +72,9 @@ def meta_policies(html: str) -> list[Policy]:
 def matching_source(source_list: list[str], url: str, page_url: str) -> str | None:
     """The host, scheme, ``*`` or ``'self'`` source that lets *url* load on *page_url*, or None.
 
-    Nonces and hashes are not looked at: they allow one element, not a place to load from. Paths are
-    compared without case, since the sources are lowercased.
+    Nonces and hashes are not looked at: they allow one element, not a place to load from.
     """
-    page, target = urlparse(page_url.lower()), urlparse(url.lower())
+    page, target = urlparse(page_url), urlparse(url)
     return next((s for s in source_list if _matches(s, target, page)), None)
 
 

@@ -653,8 +653,8 @@ natively for Hades' Python CLI architecture — no code is copied.
   *(Shipped 2026-12-24: `CrawlResult.csp`, read by `sri_check` and by a new LOW finding of `headers_check`.)*
 - [ ] **Track-3 — JSON request bodies.** `js_endpoints` knows which POST requests the site's code makes but not the
   fields they send. Read them, and list them in `js_recon` (reported only, never sent by default).
-- [ ] **Track-3 — CSP path case.** `parse_policies` lowercases source paths; browsers compare them with case, so
-  `matching_source` can call a differently-cased path allowed.
+- [x] **Track-3 — CSP path case.** `parse_policies` lowercased source paths; browsers compare them with case, so
+  `matching_source` could call a differently-cased path allowed. *(Shipped 2026-12-24.)*
 
 > **Fresh backlog (added 2026-12-22).** An audit of the engine found trust bugs (scope, session, proxy) that
 > mattered more than new detections; they are fixed. What that audit left open:
@@ -806,7 +806,7 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
-- 2026-12-24 — **Single-page applications, stable retests, browser-accurate headers — suite 1692 → 1844.**
+- 2026-12-24 — **Single-page applications, stable retests, browser-accurate headers — suite 1692 → 1849.**
   `scanner/js_endpoints.py` rebuilds the requests written in the site's code (checked on real esbuild and
   Babel + terser bundles); `js_recon` reports the unlinked ones and the injection modules test their GET parameters
   through one shared `param_urls`. Finding identity ignores counts (`scanner/identity.py`). `headers_check` reads
