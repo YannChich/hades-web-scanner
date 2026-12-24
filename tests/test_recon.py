@@ -2708,6 +2708,31 @@ class TestJsRecon:
         eps = next(f for f in js_recon.run(eng) if f.raw.get("endpoints"))
         assert "/api/internal/secret-route" in eps.raw["endpoints"]
 
+    def test_linked_paths_are_not_called_hidden(self):
+        from scanner.recon import js_recon
+
+        eng = _FakeCrawlEngine({"https://t/": 'x', "https://t/shop": """<script>
+            fetch("/shop"); fetch("/cart/1", {method: "DELETE"});
+            routes=[{path:"/login"},{path:"/backoffice/users"}]</script>"""})
+        eng.get_crawl().internal_links.add("https://t/login/")
+        calls, routes = js_recon.run(eng)
+        assert calls.raw["requests"] == ["DELETE /cart/1"] and calls.raw["endpoints"] == ["/cart/1"]
+        assert "https://t/shop" in calls.raw["evidence"][0]
+        assert routes.title.startswith("Unlinked Application Routes") and routes.raw["count"] == 1
+
+    def test_everything_linked_gives_no_endpoint_finding(self):
+        from scanner.recon import js_recon
+
+        assert js_recon.run(_FakeCrawlEngine({"https://t/shop": '<script>fetch("/shop")</script>'})) == []
+
+    def test_long_lists_are_cut_in_the_evidence(self):
+        from scanner.recon import js_recon
+
+        code = "".join(f'fetch("/e{i}");' for i in range(40))
+        finding, = js_recon.run(_FakeCrawlEngine({"https://t/": code}))
+        assert finding.raw["count"] == 40 and len(finding.raw["evidence"]) == 13
+        assert finding.raw["evidence"][-1] == "… and 28 more" and finding.description.endswith("…")
+
     def test_example_placeholder_is_ignored(self):
         from scanner.crawler import CrawlResult
         from scanner.recon import js_recon

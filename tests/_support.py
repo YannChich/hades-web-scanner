@@ -78,6 +78,11 @@ class _FakeCrawlEngine:
     def get_source_maps(self):
         return []
 
+    def get_js_endpoints(self):
+        from scanner.js_endpoints import collect_js_endpoints
+
+        return collect_js_endpoints(self)
+
 
 _REFLECTED_PAGE = (
     '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">\n'
