@@ -3946,6 +3946,85 @@ class TestDomXss:
         assert any(h.vector == "param" for h in hits)
         assert any(h.vector == "fragment" for h in hits)
 
+    def test_browser_helpers_swallow_every_page_error(self):
+        """A browser hiccup on any step must leave the helpers returning None, never raising."""
+        from scanner.vulns import dom_xss
+
+        class _Boom:
+            """A page whose every driver call raises — the worst a flaky browser can do."""
+            last_url = ""
+
+            def goto(self, *a, **k):
+                raise RuntimeError("navigation crashed")
+
+            def query_selector_all(self, _sel):
+                raise RuntimeError("selector crashed")
+
+            def evaluate(self, _expr):
+                raise RuntimeError("evaluate crashed")
+
+            def wait_for_timeout(self, _ms):
+                pass
+
+            def close(self):
+                raise RuntimeError("close crashed")       # even teardown may fail
+
+        ctx = _FakeContext(_Boom)
+        assert dom_xss._fired_token(_Boom(), "tok") == ""   # evaluate() raising → no trigger
+        assert dom_xss._verify_fragment(ctx, "http://x/p") is None
+        assert dom_xss._verify_param(ctx, "http://x/s?id=1", "id") is None
+        assert dom_xss._verify_field(ctx, "http://x/p", 0) is None
+        assert dom_xss._field_count(ctx, "http://x/p") == 0
+
+    def test_fired_token_flags_alert_prefix(self):
+        from scanner.vulns import dom_xss
+
+        class _P:
+            def evaluate(self, _expr):
+                return ["ALERT:abcdef012345"]
+
+        assert dom_xss._fired_token(_P(), "abcdef012345") == "alert"
+
+    def test_submit_falls_back_to_enter_when_no_form(self):
+        """_submit presses Enter when the field has no submittable form (evaluate returns falsy)."""
+        from scanner.vulns import dom_xss
+
+        pressed: list[str] = []
+
+        class _Field:
+            def evaluate(self, _script):
+                return False                               # no form / no submit button found
+
+            def press(self, key):
+                pressed.append(key)
+
+        dom_xss._submit(object(), _Field())
+        assert pressed == ["Enter"]
+
+    def test_submit_swallows_a_field_that_raises(self):
+        from scanner.vulns import dom_xss
+
+        class _Field:
+            def evaluate(self, _script):
+                raise RuntimeError("detached node")
+
+            def press(self, _key):
+                raise RuntimeError("detached node")
+
+        dom_xss._submit(object(), _Field())                # must not raise
+
+    def test_candidates_survive_a_crawl_that_raises(self, monkeypatch):
+        monkeypatch.undo()  # restore the real candidates() (autouse stub)
+        from scanner.vulns import dom_xss
+
+        class _Eng:
+            url = "http://x/"
+
+            def get_crawl(self):
+                raise RuntimeError("no crawl yet")
+
+        assert dom_xss.candidates(_Eng()) == ["http://x/"]  # falls back to the target alone
+
     def test_verify_returns_empty_without_playwright(self, engine_factory, base_url, monkeypatch):
         monkeypatch.undo()  # restore the real verify() (autouse stub)
         import builtins
