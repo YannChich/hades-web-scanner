@@ -743,13 +743,17 @@ def _coverage_section_html(coverage: dict | None) -> str:
         probed = surface.get("probed_by", [])
         probe_txt = (f'probed by <b>{_e(", ".join(probed))}</b>' if probed
                      else '<b>no</b> input-probing module ran — the discovered surface was not tested')
+        unsent = int(surface.get("unsent_requests", 0))
         surface_html = (
             '<div class="cov-surface">Attack surface discovered: '
             f'<b>{surface.get("pages", 0)}</b> page(s) crawled · '
             f'<b>{surface.get("parametrised_urls", 0)}</b> parametrised URL(s) · '
             f'<b>{surface.get("script_urls", 0)}</b> more from JavaScript · '
             f'<b>{surface.get("forms", 0)}</b> form(s) · '
-            f'<b>{surface.get("params", 0)}</b> parameter(s) — {probe_txt}.</div>'
+            f'<b>{surface.get("params", 0)}</b> parameter(s) — {probe_txt}.'
+            + (f' <b>Not tested:</b> {unsent} request(s) that change data, read in the JavaScript of the site and '
+               'never sent (listed by js_recon when no page links to them).' if unsent else '')
+            + '</div>'
         )
     else:
         surface_html = '<div class="cov-surface">No crawl surface recorded for this run.</div>'

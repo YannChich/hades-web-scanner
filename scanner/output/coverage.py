@@ -66,13 +66,15 @@ def build_coverage(
     crawl: CrawlResult | None = None,
     profile: str = "",
     script_urls: list[str] | None = None,
+    unsent_requests: int = 0,
 ) -> dict[str, Any]:
     """Build the coverage ledger from a finished scan's raw inputs (pure function).
 
     ``stats`` are the per-module ``{name, status, count, seconds}`` dicts the engine records;
     ``module_paths`` is the exact module set attempted; ``findings`` is the final finding list (used
     to detect clean short-circuits); ``crawl`` is the shared crawl result if one ran;
-    ``script_urls`` are the testable URLs that came from the site's JavaScript instead of its links.
+    ``script_urls`` are the testable URLs that came from the site's JavaScript instead of its links;
+    ``unsent_requests`` counts the requests found there that change data, which Hades never sends.
     """
     attempted = [_leaf(p) for p in module_paths]
 
@@ -119,6 +121,7 @@ def build_coverage(
         "parametrised_urls":  len(getattr(crawl, "parametrised_urls", []) or []) if crawl else 0,
         "forms":              len(getattr(crawl, "forms", []) or []) if crawl else 0,
         "script_urls":        len(script_urls or []),
+        "unsent_requests":    unsent_requests,
         "params":             _distinct_params(crawl, script_urls or []),
         "probed_by":          probed_by,
         "probe_modules_total": len(INPUT_PROBING_MODULES),
@@ -158,10 +161,11 @@ def _distinct_params(crawl: CrawlResult | None, script_urls: list[str]) -> int:
 
 def from_engine(engine: ScanEngine) -> dict[str, Any]:
     """Read the coverage ledger off a finished :class:`ScanEngine` (thin adapter)."""
-    from scanner.js_endpoints import urls_to_test  # local import keeps module import cheap
+    from scanner.js_endpoints import BODY_METHODS, urls_to_test  # local import keeps module import cheap
 
     # Only when a module already read the site's code: reporting must not send requests.
-    script_urls = urls_to_test(engine) if getattr(engine, "_js_endpoints", None) else []
+    endpoints = getattr(engine, "_js_endpoints", None) or []
+    script_urls = urls_to_test(engine) if endpoints else []
     return build_coverage(
         stats=getattr(engine, "_run_stats", []) or [],
         module_paths=getattr(engine, "_module_paths", []) or [],
@@ -169,4 +173,5 @@ def from_engine(engine: ScanEngine) -> dict[str, Any]:
         crawl=getattr(engine, "_crawl_result", None),
         profile=getattr(engine, "profile", "") or "",
         script_urls=script_urls,
+        unsent_requests=sum(item.method in BODY_METHODS for item in endpoints),
     )

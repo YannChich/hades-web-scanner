@@ -227,7 +227,22 @@ def test_coverage_counts_the_inputs_found_in_the_code():
     assert from_engine(eng)["surface"]["script_urls"] == 0       # nothing read yet, nothing fetched
     eng.get_js_endpoints()
     surface = from_engine(eng)["surface"]
-    assert (surface["script_urls"], surface["params"]) == (1, 2)
+    assert (surface["script_urls"], surface["params"], surface["unsent_requests"]) == (1, 2, 0)
+
+
+def test_coverage_says_what_was_not_sent(tmp_path, capsys):
+    from scanner.output import console
+    from scanner.output.coverage import from_engine
+    from scanner.output.report_html import _coverage_section_html
+
+    eng = _engine('n.post("/cart",{qty:e});n.delete("/cart/1");fetch("/find?q="+a)')
+    eng.get_js_endpoints()
+    ledger = from_engine(eng)
+    assert ledger["surface"]["unsent_requests"] == 2
+    ledger["surface"]["crawled"] = True
+    assert "2 request(s) that change data" in _coverage_section_html(ledger)
+    console.print_coverage(ledger)
+    assert "2 request(s) that change data" in " ".join(capsys.readouterr().out.split())
 
 
 def test_a_path_already_read_with_its_base_url_is_not_listed_again():

@@ -483,6 +483,9 @@ def print_coverage(coverage: dict | None) -> None:
             f"[bold]{s.get('forms', 0)}[/bold] form(s) · "
             f"[bold]{s.get('params', 0)}[/bold] parameter(s) — {probe_txt}"
         )
+        if (unsent := s.get("unsent_requests", 0)):
+            console.print(f"  [yellow]Not tested:[/yellow] {unsent} request(s) that change data, read in the "
+                          "site's JavaScript and never sent (listed by js_recon when no page links to them)")
 
     attention = [r for r in coverage.get("module_rows", []) if r.get("status") != "ran"]
     for r in attention:
