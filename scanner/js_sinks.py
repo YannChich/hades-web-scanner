@@ -19,6 +19,8 @@ the aim is a low-false-positive lead for a human tester, not a proof):
 * **Missing postMessage origin check** (CWE-346): a ``window`` ``"message"`` event handler that reads
   ``event.data`` (so it acts on the message) but never looks at ``event.origin``, so a page on any origin
   can drive it.
+* **Sensitive data in Web Storage** (CWE-922): the code writes a token/JWT/API key into
+  ``localStorage``/``sessionStorage``, where any XSS can read it and (for localStorage) it persists.
 
 The parsers are intentionally lightweight — they tolerate minified and recovered (source-map) code and err
 toward reading *less* rather than inventing a finding.
@@ -255,6 +257,58 @@ def find_dom_xss_sinks(code: str) -> list[XssSink]:
         if sink.key not in seen:
             seen.add(sink.key)
             out.append(sink)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Sensitive data written to Web Storage
+# ---------------------------------------------------------------------------
+#
+# A token, JWT or API key kept in localStorage/sessionStorage is readable by any JavaScript on the
+# origin, so a single XSS exfiltrates it; localStorage also survives a browser restart on a shared
+# machine. This reads the *write* out of the site's own code (never the value) and flags only a
+# security-sensitive key name, so an ordinary UI preference (`theme`, `locale`) is left alone.
+
+_STORAGE_SETITEM_RE = re.compile(
+    r"(?<![\w$.])(?P<store>local|session)Storage\s*\.\s*setItem\s*\(\s*(['\"])(?P<key>[^'\"]{1,80})\2")
+_STORAGE_INDEX_RE = re.compile(
+    r"(?<![\w$.])(?P<store>local|session)Storage\s*\[\s*(['\"])(?P<key>[^'\"]{1,80})\2\s*\]\s*=(?![=>])")
+_STORAGE_PROP_RE = re.compile(
+    r"(?<![\w$.])(?P<store>local|session)Storage\s*\.\s*(?P<key>[A-Za-z_$][\w$]{0,80})\s*=(?![=>])")
+
+# Key names that denote a credential/session secret (not an ordinary UI preference).
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?i)(?:access[._-]?token|refresh[._-]?token|id[._-]?token|auth[._-]?token|"
+    r"\btoken\b|\bjwt\b|bearer|session[._-]?id|\bsid\b|api[._-]?key|apikey|"
+    r"\bsecret\b|password|passwd|credential|\bauth\b)")
+
+
+@dataclass(frozen=True)
+class StorageWrite:
+    """One write of a security-sensitive key to Web Storage, read statically (the value is never read)."""
+    store: str      # "localStorage" | "sessionStorage"
+    key: str        # the key name written
+    snippet: str
+
+    @property
+    def dedup(self) -> tuple[str, str]:
+        return (self.store, self.key)
+
+
+def find_sensitive_storage_writes(code: str) -> list[StorageWrite]:
+    """Every write of a sensitive key (token/jwt/apikey/…) to local/sessionStorage in *code*."""
+    out: list[StorageWrite] = []
+    seen: set[tuple[str, str]] = set()
+    for pattern in (_STORAGE_SETITEM_RE, _STORAGE_INDEX_RE, _STORAGE_PROP_RE):
+        for match in pattern.finditer(code):
+            key = match.group("key")
+            if not _SENSITIVE_KEY_RE.search(key):
+                continue
+            write = StorageWrite(f"{match.group('store')}Storage", key,
+                                 _snippet(code, match.start(), match.end()))
+            if write.dedup not in seen:
+                seen.add(write.dedup)
+                out.append(write)
     return out
 
 

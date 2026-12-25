@@ -27,6 +27,7 @@ from scanner.js_endpoints import Endpoint
 from scanner.js_sinks import (
     find_dom_xss_sinks,
     find_open_redirect_sinks,
+    find_sensitive_storage_writes,
     find_unsafe_message_handlers,
 )
 
@@ -403,6 +404,47 @@ def _scan_dom_xss(sources: dict[str, str]) -> list[Finding]:
     )]
 
 
+def _scan_client_storage(sources: dict[str, str]) -> list[Finding]:
+    """Security-sensitive values (token/JWT/API key) the code writes to local/sessionStorage (CWE-922)."""
+    lines: list[str] = []
+    hits: list[dict[str, object]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for label, code in sources.items():
+        for write in find_sensitive_storage_writes(code):
+            dedup = (write.store, write.key, label)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            hits.append({"store": write.store, "key": write.key, "where": label, "snippet": write.snippet})
+            lines.append(f"{write.store}['{write.key}']  ({label}): {write.snippet}")
+    if not hits:
+        return []
+    evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
+    if len(lines) > _MAX_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_EVIDENCE} more"))
+    return [Finding(
+        module=MODULE,
+        title=f"Sensitive Data Stored in Web Storage ({len(hits)})",
+        description=(
+            "The site's own JavaScript writes a security-sensitive value (a token, JWT, session id or API "
+            "key) into localStorage or sessionStorage. Web Storage is readable by any JavaScript on the "
+            "origin, so a single cross-site-scripting flaw can exfiltrate it in full; localStorage also "
+            "persists after the browser closes, exposing it on a shared machine. Hades read only the key "
+            "name from the code, never the value: "
+            + "; ".join(lines[:15]) + (" …" if len(lines) > 15 else "")),
+        severity=Severity.LOW,
+        recommendation=(
+            "Keep session tokens in a cookie marked HttpOnly, Secure and SameSite so client script cannot "
+            "read them; if Web Storage is unavoidable, store only short-lived, narrowly-scoped tokens and "
+            "pair it with a strict Content-Security-Policy to limit XSS."),
+        cwe="CWE-922",
+        owasp="A02:2021 Cryptographic Failures",
+        mitre=["T1539"],
+        raw={"writes": hits[:_MAX_LISTED], "count": len(hits), "confidence": "medium",
+             "attack": "T1539 Steal Web Session Cookie", "evidence": evidence},
+    )]
+
+
 def _scan_postmessage(sources: dict[str, str]) -> list[Finding]:
     """window 'message' handlers that act on event.data without checking event.origin (CWE-346)."""
     lines: list[str] = []
@@ -483,6 +525,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     findings.extend(_scan_open_redirect(own))
     findings.extend(_scan_dom_xss(own))
     findings.extend(_scan_postmessage(own))
+    findings.extend(_scan_client_storage(own))
     _order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     findings.sort(key=lambda f: _order.get(f.severity.value, 9))
     logger.info(f"js_recon: scanned {len(sources)} source(s), {len(findings)} finding(s)")

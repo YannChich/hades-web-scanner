@@ -10,8 +10,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from scanner.js_sinks import (  # noqa: E402
     find_dom_xss_sinks,
     find_open_redirect_sinks,
+    find_sensitive_storage_writes,
     find_unsafe_message_handlers,
 )
+
+
+def _storage(code):
+    return [(w.store, w.key) for w in find_sensitive_storage_writes(code)]
 
 
 def _redirect(code):
@@ -177,3 +182,29 @@ class TestDomXss:
     def test_dedup_identical_sinks(self):
         code = "x.innerHTML=location.hash;x.innerHTML=location.hash;"
         assert len(find_dom_xss_sinks(code)) == 1
+
+
+class TestSensitiveStorage:
+    def test_setitem_token(self):
+        assert _storage('localStorage.setItem("access_token", t)') == [("localStorage", "access_token")]
+
+    def test_index_jwt(self):
+        assert _storage('sessionStorage["jwt"] = v') == [("sessionStorage", "jwt")]
+
+    def test_property_auth_token(self):
+        assert _storage("localStorage.authToken = x") == [("localStorage", "authToken")]
+
+    def test_apikey(self):
+        assert _storage('localStorage.setItem("apiKey", k)') == [("localStorage", "apiKey")]
+
+    # --- low-FP ---
+
+    def test_ui_preference_not_flagged(self):
+        assert _storage('localStorage.setItem("theme", "dark")') == []
+
+    def test_getitem_read_not_flagged(self):
+        assert _storage('var t = localStorage.getItem("token")') == []
+
+    def test_dedup(self):
+        assert len(find_sensitive_storage_writes(
+            'localStorage.setItem("token",a);localStorage.token=b')) == 1

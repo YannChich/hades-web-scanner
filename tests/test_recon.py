@@ -2868,6 +2868,25 @@ class TestJsRecon:
         eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
         assert not any(f.title.startswith("Potential DOM XSS") for f in js_recon.run(eng))
 
+    def test_sensitive_storage_write_flagged(self):
+        from scanner.recon import js_recon
+
+        code = 'localStorage.setItem("access_token", resp.token);'
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("Sensitive Data Stored"))
+        assert finding.severity.value == "low" and finding.cwe == "CWE-922"
+        assert finding.owasp.startswith("A02") and finding.mitre == ["T1539"]
+        assert finding.raw["writes"][0] == {
+            "store": "localStorage", "key": "access_token", "where": "https://t/",
+            "snippet": finding.raw["writes"][0]["snippet"]}
+
+    def test_ui_preference_storage_not_flagged(self):
+        from scanner.recon import js_recon
+
+        code = 'localStorage.setItem("theme", "dark"); sessionStorage.setItem("lang", "fr");'
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        assert not any(f.title.startswith("Sensitive Data Stored") for f in js_recon.run(eng))
+
     def test_library_scripts_excluded_from_sink_scan(self):
         """A published library build is skipped: its client-side sinks say nothing about this site."""
         from scanner.recon import js_recon
