@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scanner.js_sinks import (  # noqa: E402
+    find_dom_xss_sinks,
     find_open_redirect_sinks,
     find_unsafe_message_handlers,
 )
@@ -19,6 +20,10 @@ def _redirect(code):
 
 def _handlers(code):
     return [(h.registration, h.param) for h in find_unsafe_message_handlers(code)]
+
+
+def _xss(code):
+    return [(s.sink, s.source) for s in find_dom_xss_sinks(code)]
 
 
 class TestOpenRedirect:
@@ -129,3 +134,46 @@ class TestMessageHandlers:
     def test_dedup_identical_handlers(self):
         code = 'addEventListener("message", function(e){use(e.data)});' * 2
         assert len(find_unsafe_message_handlers(code)) == 1
+
+
+class TestDomXss:
+    def test_innerhtml_from_hash(self):
+        assert _xss("el.innerHTML = location.hash") == [("innerHTML=", "location.hash")]
+
+    def test_outerhtml_one_hop(self):
+        assert _xss("var h = location.search; node.outerHTML = h;") == [("outerHTML=", "location.search")]
+
+    def test_insert_adjacent_html_uses_second_arg(self):
+        assert _xss('e.insertAdjacentHTML("beforeend", location.hash)') == \
+            [("insertAdjacentHTML", "location.hash")]
+
+    def test_document_write(self):
+        assert _xss("document.write(document.referrer)") == [("document.write", "document.referrer")]
+
+    def test_jquery_html(self):
+        assert _xss('$("#x").html(decodeURIComponent(location.hash))') == [(".html()", "location.hash")]
+
+    # --- low-FP ---
+
+    def test_dompurify_sanitizer_suppresses(self):
+        assert _xss("el.innerHTML = DOMPurify.sanitize(location.hash)") == []
+
+    def test_textcontent_safe_sink_not_matched(self):
+        assert _xss("el.textContent = location.hash") == []
+
+    def test_jquery_html_getter_not_flagged(self):
+        assert _xss('var v = $("#x").html()') == []
+
+    def test_static_markup_not_flagged(self):
+        assert _xss('el.innerHTML = "<b>hello</b>"') == []
+
+    def test_unknown_variable_not_tainted(self):
+        assert _xss("el.innerHTML = data") == []
+
+    def test_append_assignment_is_not_a_false_equality(self):
+        # innerHTML comparison (==) must not be read as an assignment sink.
+        assert _xss("if (el.innerHTML == location.hash) {}") == []
+
+    def test_dedup_identical_sinks(self):
+        code = "x.innerHTML=location.hash;x.innerHTML=location.hash;"
+        assert len(find_dom_xss_sinks(code)) == 1

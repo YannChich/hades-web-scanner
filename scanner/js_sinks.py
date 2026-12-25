@@ -13,6 +13,9 @@ the aim is a low-false-positive lead for a human tester, not a proof):
   ``location``/``location.href``, or ``window.open`` — fed a URL taken from an attacker-influenced source
   (``location.hash``/``search``/``href``, ``URLSearchParams`` over the location, ``document.referrer``,
   ``window.name``), with no visible allowlist/scheme check between source and sink.
+* **DOM-based XSS** (CWE-79): an attacker-influenced URL source reaching an HTML-execution sink
+  (``innerHTML``/``outerHTML``, ``insertAdjacentHTML``, ``document.write``, jQuery ``.html(…)``) with no
+  visible sanitiser between — a static companion to the browser-driven ``dom_xss`` pass.
 * **Missing postMessage origin check** (CWE-346): a ``window`` ``"message"`` event handler that reads
   ``event.data`` (so it acts on the message) but never looks at ``event.origin``, so a page on any origin
   can drive it.
@@ -27,7 +30,7 @@ from dataclasses import dataclass
 
 # The string/comment/bracket scanners in js_endpoints already handle template literals (``${…}``),
 # comments and nesting correctly; reuse them rather than re-deriving a weaker copy here.
-from scanner.js_endpoints import _blank, _skip
+from scanner.js_endpoints import _arguments, _blank, _skip
 
 _MAX_VALUE = 400        # how far to read the value an assignment sink receives
 _MAX_LOOKBACK = 600     # how far above a sink to resolve a one-hop variable / spot a guard
@@ -170,6 +173,85 @@ def find_open_redirect_sinks(code: str) -> list[RedirectSink]:
         stop = _skip(code, match.end(), ";\n" if match.group("assign") else ")")
         snippet = _snippet(code, match.start(), stop + 1)
         sink = RedirectSink(_sink_label(match), source, snippet)
+        if sink.key not in seen:
+            seen.add(sink.key)
+            out.append(sink)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# DOM-based XSS (static source → execution sink)
+# ---------------------------------------------------------------------------
+#
+# A static companion to the browser-driven ``dom_xss`` pass: that one confirms execution but only on
+# pages it can reach and render; this one reads the shape straight out of the code, so it catches a sink
+# on any script whether or not the page was crawled. Low-FP by design — a visible sanitiser suppresses it.
+
+# Where a string becomes live HTML. innerHTML/outerHTML assignment, insertAdjacentHTML (2nd arg is the
+# HTML), document.write/writeln (1st arg) and jQuery ``.html(…)`` (1st arg). eval/Function are left out:
+# they are a different weakness (code injection, CWE-95) and too common to flag without more context.
+_XSS_SINK_RE = re.compile(
+    r"\.\s*(?P<html>(?:inner|outer)HTML)\s*=(?![=>])"
+    r"|\.\s*(?P<insert>insertAdjacentHTML)\s*\("
+    r"|(?<![\w$.])(?P<write>document\s*\.\s*write(?:ln)?)\s*\("
+    r"|\.\s*(?P<jq>html)\s*\("
+)
+
+# A visible output-sanitiser / safe-sink between source and sink suppresses the finding.
+_XSS_GUARD_RE = re.compile(
+    r"(?i:dompurify|\.sanitize\s*\(|sanitiz|textcontent|innertext|createtextnode"
+    r"|escape[_-]?html|\bencodehtml\b|\bhtmlescape\b|\.\s*text\s*\()"
+)
+
+
+@dataclass(frozen=True)
+class XssSink:
+    """One DOM-XSS sink fed an attacker-influenced value with no visible sanitiser, read statically."""
+    sink: str       # "innerHTML=" | "insertAdjacentHTML" | "document.write" | ".html()"
+    source: str     # the tainted source, e.g. "location.hash"
+    snippet: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.sink, self.source, self.snippet)
+
+
+def _xss_sink_label(match: re.Match[str]) -> str:
+    if match.group("html"):
+        return f"{match.group('html')}="
+    if match.group("insert"):
+        return "insertAdjacentHTML"
+    if match.group("write"):
+        return "document.write"
+    return ".html()"
+
+
+def _xss_value(code: str, match: re.Match[str]) -> tuple[str, int]:
+    """The value a DOM-XSS sink receives and the index just past it (for snippet bounds)."""
+    if match.group("html"):                                  # an assignment: read to the statement end
+        start = match.end()
+        end = _skip(code, start, ";\n")
+        return code[start:min(end, start + _MAX_VALUE)].strip(), end
+    args = _arguments(code, match.end())                     # a call: pick the argument that is the HTML
+    value = (args[1] if match.group("insert") and len(args) > 1 else args[0] if args else "")
+    return value.strip(), _skip(code, match.end(), ")")
+
+
+def find_dom_xss_sinks(code: str) -> list[XssSink]:
+    """Every DOM-XSS sink in *code* fed an attacker-influenced value with no visible sanitiser."""
+    out: list[XssSink] = []
+    seen: set[tuple[str, str, str]] = set()
+    for match in _XSS_SINK_RE.finditer(code):
+        value, stop = _xss_value(code, match)
+        if not value:
+            continue
+        source = _tainted_source(value, code, match.start())
+        if not source:
+            continue
+        vicinity = code[max(0, match.start() - _MAX_LOOKBACK):match.start()] + value
+        if _XSS_GUARD_RE.search(vicinity):
+            continue
+        sink = XssSink(_xss_sink_label(match), source, _snippet(code, match.start(), stop + 1))
         if sink.key not in seen:
             seen.add(sink.key)
             out.append(sink)
