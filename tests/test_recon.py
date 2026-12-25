@@ -2851,6 +2851,23 @@ class TestJsRecon:
         eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
         assert not any(f.title.startswith("postMessage Handler") for f in js_recon.run(eng))
 
+    def test_dom_xss_sink_from_hash(self):
+        from scanner.recon import js_recon
+
+        code = "var h = location.hash.slice(1); document.getElementById('o').innerHTML = h;"
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("Potential DOM XSS"))
+        assert finding.severity.value == "medium" and finding.cwe == "CWE-79"
+        assert finding.owasp.startswith("A03") and finding.mitre == ["T1059.007"]
+        assert finding.raw["count"] == 1 and finding.raw["sinks"][0]["sink"] == "innerHTML="
+
+    def test_dom_xss_sanitized_is_not_flagged(self):
+        from scanner.recon import js_recon
+
+        code = "el.innerHTML = DOMPurify.sanitize(location.hash);"
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        assert not any(f.title.startswith("Potential DOM XSS") for f in js_recon.run(eng))
+
     def test_library_scripts_excluded_from_sink_scan(self):
         """A published library build is skipped: its client-side sinks say nothing about this site."""
         from scanner.recon import js_recon

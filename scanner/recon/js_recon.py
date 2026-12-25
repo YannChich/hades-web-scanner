@@ -24,7 +24,11 @@ from loguru import logger
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
 from scanner.js_endpoints import Endpoint
-from scanner.js_sinks import find_open_redirect_sinks, find_unsafe_message_handlers
+from scanner.js_sinks import (
+    find_dom_xss_sinks,
+    find_open_redirect_sinks,
+    find_unsafe_message_handlers,
+)
 
 MODULE = "js_recon"
 
@@ -356,6 +360,49 @@ def _scan_open_redirect(sources: dict[str, str]) -> list[Finding]:
     )]
 
 
+def _scan_dom_xss(sources: dict[str, str]) -> list[Finding]:
+    """DOM-based XSS: an attacker-influenced URL reaching an HTML-execution sink, read statically."""
+    lines: list[str] = []
+    hits: list[dict[str, object]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for label, code in sources.items():
+        for sink in find_dom_xss_sinks(code):
+            dedup = (sink.sink, sink.source, label)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            hits.append({"sink": sink.sink, "source": sink.source, "where": label, "snippet": sink.snippet})
+            lines.append(f"{sink.sink} ← {sink.source}  ({label}): {sink.snippet}")
+    if not hits:
+        return []
+    evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
+    if len(lines) > _MAX_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_EVIDENCE} more"))
+    return [Finding(
+        module=MODULE,
+        title=f"Potential DOM XSS Sink in JavaScript ({len(hits)})",
+        description=(
+            "The site's own JavaScript takes a value an attacker can control (a URL fragment or query "
+            "string, document.referrer, window.name) and writes it into the page as HTML "
+            "(innerHTML/outerHTML, insertAdjacentHTML, document.write or jQuery .html()) with no visible "
+            "sanitiser between. If that path is reachable, a crafted URL runs attacker script in the "
+            "victim's browser (DOM-based XSS). This is a static lead read from the code, not confirmed "
+            "execution — Hades' browser pass (dom_xss) confirms the reachable cases. Confirm by loading the "
+            "page with a crafted value and watching whether it executes: "
+            + "; ".join(lines[:15]) + (" …" if len(lines) > 15 else "")),
+        severity=Severity.MEDIUM,
+        recommendation=(
+            "Never write untrusted input as HTML. Use textContent / safe DOM APIs, or sanitise with a "
+            "vetted library (DOMPurify) before insertion; add a strict Content-Security-Policy and enforce "
+            "Trusted Types for script sinks."),
+        cwe="CWE-79",
+        owasp="A03:2021 Injection",
+        mitre=["T1059.007"],
+        raw={"sinks": hits[:_MAX_LISTED], "count": len(hits), "confidence": "medium",
+             "attack": "T1059.007 JavaScript", "evidence": evidence},
+    )]
+
+
 def _scan_postmessage(sources: dict[str, str]) -> list[Finding]:
     """window 'message' handlers that act on event.data without checking event.origin (CWE-346)."""
     lines: list[str] = []
@@ -434,6 +481,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     findings.extend(_scan_guarded_fields(engine))
     own = _first_party_sources(engine)
     findings.extend(_scan_open_redirect(own))
+    findings.extend(_scan_dom_xss(own))
     findings.extend(_scan_postmessage(own))
     _order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     findings.sort(key=lambda f: _order.get(f.severity.value, 9))
