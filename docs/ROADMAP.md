@@ -693,13 +693,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 > mass-assignment, open-redirect & postMessage sinks). Next detection-first gaps a credible scanner is still
 > missing, each low-FP and decomposable into commits (detection-only by default; nothing active):
 
-- [ ] **Track-3 — DOM-XSS sink mining in `js_sinks` (static companion to the browser pass).** Extend the new
-  static analyzer to flag an attacker-influenced source (`location.hash`/`search`, `document.referrer`,
-  `name`, a `message` event's `data`) reaching a DOM-XSS execution sink (`innerHTML`/`outerHTML`,
-  `document.write`, `insertAdjacentHTML`, `el.setAttribute('src'/'href', …)`, `eval`/`Function`,
-  `$(...).html()`) with no sanitiser (`DOMPurify`, `textContent`, `encodeURI…`) between — a static lead that
-  complements the Playwright-driven `dom_xss` (which only fires when a page is reachable and renders). LOW/MEDIUM,
-  CWE-79, low-FP (a visible sanitiser suppresses). Pure win on code already downloaded.
+- [x] **Track-3 — DOM-XSS sink mining in `js_sinks` (static companion to the browser pass).** *(Shipped
+  2026-12-25.)* `find_dom_xss_sinks` flags an attacker-influenced source (`location.hash`/`search`/`href`,
+  `document.referrer`/`URL`, `window.name`, `URLSearchParams`) reaching an HTML-execution sink
+  (`innerHTML`/`outerHTML`, `insertAdjacentHTML`, `document.write`/`writeln`, jQuery `.html(…)`), directly or
+  through one variable hop, with no visible sanitiser (`DOMPurify`/`textContent`/escape…) between. `js_recon`
+  reports it MEDIUM, CWE-79, A03 — a static lead complementing the Playwright-driven `dom_xss` (reachable cases).
+  `eval`/`Function` were deliberately left out (CWE-95, too common to flag without more context). Low-FP.
 - [ ] **Track-1 — client-side storage of secrets/tokens (`localStorage`/`sessionStorage`).** Statically flag the
   site's own code writing an auth token / JWT / API key into `localStorage`/`sessionStorage`
   (`localStorage.setItem('token', …)`, `sessionStorage['jwt']=…`) — recoverable by any XSS and persisted on shared
@@ -876,6 +876,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-25 — **Static DOM-XSS sink mining — suite 1973 → 1987.** `scanner/js_sinks.find_dom_xss_sinks` adds a
+  third source→sink detector: an attacker-influenced URL (`location.hash`/`search`/`href`, `document.referrer`,
+  `window.name`, `URLSearchParams`) reaching an HTML-execution sink (`innerHTML`/`outerHTML`,
+  `insertAdjacentHTML`, `document.write`, jQuery `.html()`), directly or one hop away, with no visible sanitiser
+  between. `js_recon` reports it MEDIUM, CWE-79, A03 — a static companion to the Playwright `dom_xss` pass that
+  catches a sink on any first-party script, reachable or not. `eval`/`Function` left out (CWE-95). +14 tests.
 
 - 2026-12-25 — **Client-side source→sink analysis: DOM open-redirect, postMessage origin check, GraphQL
   mutation cross-check — suite 1938 → 1973.** New engine-agnostic `scanner/js_sinks.py` statically reads the

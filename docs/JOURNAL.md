@@ -24,12 +24,20 @@ Travail de détection uniquement : Hades lit le code que le site envoie déjà a
   complète d'opérations (son « schéma »), Hades la compare maintenant à ce que le code du site utilise vraiment,
   et liste les opérations *jamais appelées* par l'interface — typiquement les actions d'administration (supprimer,
   promouvoir, rembourser). Ce sont les premières à tester, car leur contrôle d'accès est le moins éprouvé.
+- **Le DOM-XSS repéré directement dans le code.** Le XSS, c'est quand du texte fourni par l'attaquant finit par
+  être exécuté comme du code dans le navigateur de la victime. Hades savait déjà le confirmer en pilotant un vrai
+  navigateur ; il sait désormais aussi le *repérer dans le code* : il suit une donnée venue de l'URL jusqu'à un
+  endroit qui l'affiche comme du HTML (`innerHTML`, `document.write`, etc.) sans la nettoyer. Avantage : ça marche
+  même sur du code que le navigateur n'a pas eu l'occasion d'ouvrir. Si une protection est déjà présente
+  (par ex. DOMPurify), Hades ne signale rien.
 - **Un nouveau fichier d'analyse réutilisable** (`scanner/js_sinks.py`) qui lit le code sans le lancer, avec une
   règle « peu de fausses alertes » : si une vérification est déjà visible dans le code, Hades se tait.
-- **Beaucoup de tests** (35 nouveaux) pour garantir que ces détections marchent et ne se déclenchent pas à tort.
+- **Beaucoup de tests** (49 nouveaux) pour garantir que ces détections marchent et ne se déclenchent pas à tort.
 
 **Les mots nouveaux**
 
+- **DOM-XSS** : une faille XSS qui se joue entièrement dans le navigateur (le serveur ne voit jamais le code
+  injecté) ; un scanner qui n'examine que les réponses du serveur passe à côté.
 - **Open redirect (redirection ouverte)** : une page qui renvoie le visiteur vers une adresse qu'on lui fournit,
   sans vérifier qu'elle est de confiance.
 - **postMessage** : le mécanisme standard par lequel deux pages web s'envoient des messages ; `event.origin` dit
@@ -49,8 +57,8 @@ pentester.
 
 **La suite**
 
-Prolonger cette analyse statique au DOM-XSS (le même trajet source → sink, mais vers un affichage de HTML), et
-repérer les jetons de connexion stockés dans le navigateur (`localStorage`).
+Repérer les jetons de connexion stockés dans le navigateur (`localStorage`/`sessionStorage`), récupérables par
+n'importe quel XSS, et élargir la détection d'open-redirect à `history.pushState`.
 
 ## 2026-12-24 (session 3 — Hades comprend le GraphQL et relie chaque écran à ses données)
 
