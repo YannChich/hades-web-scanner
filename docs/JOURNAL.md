@@ -4,6 +4,54 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-25 (Hades repère trois pièges côté navigateur qu'un scanner classique ne voit pas)
+
+Tout a été testé hors ligne (faux serveurs, vrais morceaux de code) ; rien n'a été lancé contre un vrai site.
+Travail de détection uniquement : Hades lit le code que le site envoie déjà au navigateur, il n'exécute rien.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **La « redirection ouverte » (open redirect).** Certains sites prennent une adresse écrite dans l'URL (par
+  exemple après le `#`) et y envoient directement le visiteur. Un attaquant peut alors fabriquer un lien qui
+  passe par le vrai site mais renvoie la victime vers un faux site — très utilisé pour le hameçonnage et pour
+  voler un jeton de connexion qui traîne dans l'adresse. Hades repère maintenant ce schéma dans le code (une
+  adresse venue de l'URL remise à `location.assign`, `window.open`, etc. sans vérification) et le signale.
+- **Les messages entre pages (postMessage) sans contrôle d'origine.** Les pages web peuvent s'envoyer des
+  messages entre elles. Une page bien faite vérifie *qui* lui parle avant d'agir ; beaucoup oublient. Hades
+  trouve désormais les gestionnaires de messages qui utilisent le contenu reçu sans vérifier d'où il vient —
+  n'importe quelle autre page pourrait alors les piloter.
+- **GraphQL : les opérations « cachées » que personne ne clique.** Quand un serveur GraphQL livre sa liste
+  complète d'opérations (son « schéma »), Hades la compare maintenant à ce que le code du site utilise vraiment,
+  et liste les opérations *jamais appelées* par l'interface — typiquement les actions d'administration (supprimer,
+  promouvoir, rembourser). Ce sont les premières à tester, car leur contrôle d'accès est le moins éprouvé.
+- **Un nouveau fichier d'analyse réutilisable** (`scanner/js_sinks.py`) qui lit le code sans le lancer, avec une
+  règle « peu de fausses alertes » : si une vérification est déjà visible dans le code, Hades se tait.
+- **Beaucoup de tests** (35 nouveaux) pour garantir que ces détections marchent et ne se déclenchent pas à tort.
+
+**Les mots nouveaux**
+
+- **Open redirect (redirection ouverte)** : une page qui renvoie le visiteur vers une adresse qu'on lui fournit,
+  sans vérifier qu'elle est de confiance.
+- **postMessage** : le mécanisme standard par lequel deux pages web s'envoient des messages ; `event.origin` dit
+  de quel site vient le message, et c'est ce qu'il faut vérifier.
+- **GraphQL** : une manière moderne d'interroger un serveur par une seule adresse, où c'est le contenu de la
+  demande (pas l'adresse) qui précise ce qu'on veut. Une **mutation** est une opération qui modifie des données.
+- **Schéma** : la liste complète de tout ce qu'un serveur GraphQL sait faire.
+- **Source → sink** : le trajet d'une donnée dangereuse, de l'endroit où l'attaquant la fournit (« source ») à
+  l'endroit où elle agit (« sink »). Hades cherche ce trajet dans le code.
+
+**Pourquoi ça compte**
+
+Ces trois failles vivent dans le navigateur, pas dans les réponses du serveur : un scanner qui n'examine que les
+pages renvoyées passe à côté. En lisant le code JavaScript du site, Hades couvre une zone que beaucoup d'outils
+ignorent, et il le fait avec peu de fausses alertes — ce qui rend chaque alerte crédible et exploitable par un
+pentester.
+
+**La suite**
+
+Prolonger cette analyse statique au DOM-XSS (le même trajet source → sink, mais vers un affichage de HTML), et
+repérer les jetons de connexion stockés dans le navigateur (`localStorage`).
+
 ## 2026-12-24 (session 3 — Hades comprend le GraphQL et relie chaque écran à ses données)
 
 Tout a été testé avec de faux serveurs et de vrais morceaux de code (esbuild, Babel) sur la machine ;
