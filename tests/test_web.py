@@ -837,6 +837,60 @@ class TestGraphqlDetect:
         # POST-only introspection (the GET probe hits the 400) → no "Reachable over GET" finding.
         assert not any("Reachable over GET" in f.title for f in findings)
 
+    def test_uncalled_mutations_cross_checked_with_client(self, base_url):
+        """Schema mutations the client never calls are surfaced as privileged-op leads."""
+        from scanner.js_endpoints import GraphQLOperation
+        from scanner.web.graphql_detect import run
+
+        schema = {"data": {"__schema": {
+            "queryType": {"name": "Query"},
+            "mutationType": {"name": "Mutation", "fields": [
+                {"name": "login"}, {"name": "deleteUser"}, {"name": "promoteUser"}]},
+            "types": [{"name": "Query", "kind": "OBJECT"}]}}}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
+                q = TestGraphqlDetect._query_of(req)
+                if "__schema" in q:
+                    return httpx.Response(200, json=schema)
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        eng = self._eng(base_url, _T())
+        # The client's JS calls only the `login` mutation.
+        eng.get_graphql_ops = lambda: [GraphQLOperation("mutation", "Login", ("login",), ("email",))]
+        findings = run(eng)
+        f = next(f for f in findings if "Mutations Not Used by the Client" in f.title)
+        assert f.severity == Severity.INFO and f.cwe == "CWE-862" and f.owasp.startswith("A01")
+        assert f.raw["uncalled_mutations"] == ["deleteUser", "promoteUser"]
+        assert f.raw["schema_mutations"] == 3 and f.raw["client_mutations"] == 1
+
+    def test_uncalled_mutations_silent_without_client_mutations(self, base_url):
+        """No client-mined mutations → the join has no signal → no cross-check finding."""
+        from scanner.web.graphql_detect import run
+
+        schema = {"data": {"__schema": {
+            "queryType": {"name": "Query"},
+            "mutationType": {"name": "Mutation", "fields": [{"name": "deleteUser"}]},
+            "types": [{"name": "Query", "kind": "OBJECT"}]}}}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if not req.url.path.rstrip("/").endswith("/graphql"):
+                    return httpx.Response(404, text="not found")
+                if req.method != "POST" or "json" not in req.headers.get("content-type", ""):
+                    return httpx.Response(400, text="only application/json POST")
+                q = TestGraphqlDetect._query_of(req)
+                if "__schema" in q:
+                    return httpx.Response(200, json=schema)
+                return httpx.Response(200, json={"data": {"__typename": "Query"}})
+
+        eng = self._eng(base_url, _T())   # get_crawl is empty → no client ops
+        assert not any("Mutations Not Used by the Client" in f.title for f in run(eng))
+
     def test_introspection_over_get_flagged_low(self, base_url):
         """Schema returned over a GET ?query= request → LOW (CORS simple request / cacheable)."""
         from scanner.web.graphql_detect import run

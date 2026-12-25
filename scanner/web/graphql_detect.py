@@ -54,8 +54,10 @@ _PATHS: list[str] = [
 
 # A minimal, always-valid query to confirm the endpoint speaks GraphQL.
 _PROBE_Q = "{__typename}"
-# Standard, bounded introspection probe (types only — no deep recursion).
-_INTROSPECT_Q = "query{__schema{queryType{name} types{name kind}}}"
+# Standard, bounded introspection probe. Types only — no deep recursion — plus the mutation root's
+# field names, so that when introspection is enabled Hades can cross-reference the schema's mutations
+# against the ones the client actually calls (see `_uncalled_mutations`) without a second request.
+_INTROSPECT_Q = "query{__schema{queryType{name} mutationType{name fields{name}} types{name kind}}}"
 # A deliberately wrong field to trigger "Did you mean" suggestions, if enabled.
 _SUGGEST_Q = "{__typenamee}"
 
@@ -279,6 +281,71 @@ def _is_graphql(resp: httpx.Response | None, data: dict | None) -> TypeGuard[htt
     return False
 
 
+_MAX_UNCALLED = 60
+
+
+def _schema_mutation_names(schema: dict) -> list[str]:
+    """The mutation-root field names in an introspection *schema* (the server's full mutation set)."""
+    mutation_type = schema.get("mutationType")
+    if not isinstance(mutation_type, dict):
+        return []
+    fields = mutation_type.get("fields")
+    if not isinstance(fields, list):
+        return []
+    names = [f["name"] for f in fields if isinstance(f, dict) and isinstance(f.get("name"), str)]
+    return list(dict.fromkeys(names))
+
+
+def _client_mutation_fields(engine: ScanEngine) -> set[str]:
+    """The mutation resolver fields the site's own JavaScript actually calls (its mined mutations)."""
+    try:
+        ops = engine.get_graphql_ops()
+    except Exception as exc:  # noqa: BLE001 — static mining is best-effort
+        logger.debug(f"graphql_detect: client operations unavailable: {exc}")
+        return set()
+    return {field for op in ops if op.mutation for field in op.fields}
+
+
+def _uncalled_mutations_finding(engine: ScanEngine, url: str, schema: dict) -> Finding | None:
+    """Cross-reference the live schema's mutations with the ones the client calls.
+
+    When introspection exposes the schema AND the client's JavaScript mines at least one mutation, the
+    mutations present in the schema but never called by the client are the back-office / privileged
+    operations (delete, promote, impersonate…) an attacker probes first — they have no UI path, so their
+    authorization is the least exercised. Pure passive join of two signals Hades already holds; no request.
+    """
+    server = _schema_mutation_names(schema)
+    called = _client_mutation_fields(engine)
+    if not server or not called:                 # need both signals for the join to be meaningful
+        return None
+    uncalled = [name for name in server if name not in called]
+    if not uncalled:
+        return None
+    shown = uncalled[:_MAX_UNCALLED]
+    return Finding(
+        module=MODULE,
+        title=f"GraphQL Mutations Not Used by the Client ({len(uncalled)}): {urlparse(url).path or '/'}",
+        description=(
+            f"Introspection at {url} exposes {len(server)} mutation(s); the site's own JavaScript calls "
+            f"{len(called)} of them, leaving {len(uncalled)} the client never invokes. Mutations with no "
+            "UI path are typically privileged or back-office operations (delete, promote, impersonate, "
+            "refund…) whose authorization is the least exercised — the first place to test broken "
+            "object-/function-level authorization. With an account you may use, call each directly and "
+            "confirm the server refuses it: " + ", ".join(shown) + (" …" if len(uncalled) > _MAX_UNCALLED else "")),
+        severity=Severity.INFO,
+        recommendation=(
+            "Enforce authentication and function-level authorization on every mutation resolver, not only "
+            "the ones the UI exposes; disable introspection in production so the full mutation set is not "
+            "handed to an attacker."),
+        cwe="CWE-862",
+        owasp="A01:2021 Broken Access Control",
+        mitre=["T1595"],
+        raw={"endpoint": url, "uncalled_mutations": shown, "uncalled_count": len(uncalled),
+             "schema_mutations": len(server), "client_mutations": len(called), "confidence": "medium",
+             "evidence": [ev.note(f"schema mutation not called by the client: {name}") for name in shown[:15]]},
+    )
+
+
 def _probe_endpoint(engine: ScanEngine, url: str) -> list[Finding]:
     resp = _post_query(engine, url, _PROBE_Q)
     data = _as_json(resp)
@@ -318,6 +385,11 @@ def _probe_endpoint(engine: ScanEngine, url: str) -> list[Finding]:
                  "verification": "full schema returned by a standard introspection query",
                  "evidence": ev.from_response(intro, indicator=f"__schema returned {type_count} types")},
         ))
+
+        # Cross-reference the exposed schema's mutations with the ones the client actually calls.
+        uncalled = _uncalled_mutations_finding(engine, url, schema)
+        if uncalled is not None:
+            findings.append(uncalled)
 
         # Introspection also reachable over a GET ?query= request (CORS simple request / cacheable).
         if _introspection_over_get(engine, url):
