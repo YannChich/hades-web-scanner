@@ -670,17 +670,48 @@ natively for Hades' Python CLI architecture — no code is copied.
 > read deeply (REST + GraphQL operations, variables, routes, mass-assignment candidates). Next detection-first
 > gaps a credible scanner is expected to cover, each low-FP and decomposable into commits:
 
-- [ ] **Track-1 — GraphQL introspection cross-referenced with client operations.** When `graphql_detect` pulls a
-  live schema (introspection enabled) AND `js_recon` has mined client mutations, list the schema mutations the
-  client never calls — the back-office / privileged operations an attacker would target first. Passive join of two
-  signals Hades already has; no new requests.
-- [ ] **Track-3 — client-side open-redirect sink mining.** Extend `js_endpoints`/`dom_xss` to flag where the code
-  reads a URL from `location`/query params and feeds it to `location.assign`/`href`/`window.open` without an
-  allowlist (DOM open-redirect, CWE-601). Detection-only, reads code already downloaded; report the sink and the
-  tainting source, never navigate.
-- [ ] **Track-1 — postMessage origin-check audit.** Find `window.addEventListener("message", …)` handlers whose
-  callback never checks `event.origin` before acting on `event.data` (CWE-346, a common SPA cross-origin bug). Read
-  statically from the site's own scripts; INFO/LOW, low-FP (only when no origin comparison is present in the handler).
+- [x] **Track-1 — GraphQL introspection cross-referenced with client operations.** *(Shipped 2026-12-25.)* When
+  `graphql_detect` pulls a live schema (introspection enabled) AND `js_recon` has mined client mutations, it now lists
+  the schema mutations the client never calls — the back-office / privileged operations an attacker targets first.
+  The introspection probe was enriched to also pull `mutationType` field names (same single POST, no new request);
+  `_uncalled_mutations_finding` joins that server set against the mutation resolver fields the client actually calls.
+  INFO, CWE-862, A01. +2 tests.
+- [x] **Track-3 — client-side open-redirect sink mining.** *(Shipped 2026-12-25.)* New pure module `scanner/js_sinks.py`
+  (`find_open_redirect_sinks`) flags a navigation sink (`location.assign`/`replace`, a `location(.href)` assignment or
+  `window.open`) fed an attacker-influenced URL (`location.hash`/`search`/`href`, `URLSearchParams` over the location,
+  `document.referrer`, `window.name`), directly or through one variable hop, with no visible allowlist/scheme/origin
+  guard. `js_recon` reports it over first-party code only (DOM open-redirect, LOW, CWE-601). Detection-only; never
+  navigates. Offline-tested.
+- [x] **Track-1 — postMessage origin-check audit.** *(Shipped 2026-12-25.)* `scanner/js_sinks.py`
+  (`find_unsafe_message_handlers`) finds `window` `"message"` handlers (addEventListener / onmessage; inline, arrow,
+  destructured or a resolvable named function) that read `event.data` but never check `event.origin`. `js_recon`
+  reports them LOW, CWE-346, A05. Read statically from first-party scripts; low-FP (an origin reference suppresses).
+
+> **Fresh backlog (added 2026-12-25, force-de-proposition).** The 2026-12-24 session-3 batch is now fully shipped
+> (GraphQL mutation cross-check, DOM open-redirect and postMessage audits all landed today via the new
+> `scanner/js_sinks.py`). The client-side source surface is now read deeply (REST + GraphQL ops, routes,
+> mass-assignment, open-redirect & postMessage sinks). Next detection-first gaps a credible scanner is still
+> missing, each low-FP and decomposable into commits (detection-only by default; nothing active):
+
+- [ ] **Track-3 — DOM-XSS sink mining in `js_sinks` (static companion to the browser pass).** Extend the new
+  static analyzer to flag an attacker-influenced source (`location.hash`/`search`, `document.referrer`,
+  `name`, a `message` event's `data`) reaching a DOM-XSS execution sink (`innerHTML`/`outerHTML`,
+  `document.write`, `insertAdjacentHTML`, `el.setAttribute('src'/'href', …)`, `eval`/`Function`,
+  `$(...).html()`) with no sanitiser (`DOMPurify`, `textContent`, `encodeURI…`) between — a static lead that
+  complements the Playwright-driven `dom_xss` (which only fires when a page is reachable and renders). LOW/MEDIUM,
+  CWE-79, low-FP (a visible sanitiser suppresses). Pure win on code already downloaded.
+- [ ] **Track-1 — client-side storage of secrets/tokens (`localStorage`/`sessionStorage`).** Statically flag the
+  site's own code writing an auth token / JWT / API key into `localStorage`/`sessionStorage`
+  (`localStorage.setItem('token', …)`, `sessionStorage['jwt']=…`) — recoverable by any XSS and persisted on shared
+  machines (CWE-922 Insecure Storage of Sensitive Information). Read from first-party scripts; INFO/LOW, low-FP
+  (only a security-sensitive key name). Complements `secrets_scan` (hard-coded) with the *storage* angle.
+- [ ] **Track-3 — `js_sinks` open-redirect: `history.pushState`/`replaceState` + `<a href>` assignment sinks.**
+  Broaden the open-redirect sink set to `history.pushState/replaceState` (3rd arg URL) and a dynamically-set
+  anchor `href`/`formaction` fed a tainted URL, with the same guard/one-hop discipline. Accuracy/coverage win on
+  the module shipped today.
+- [ ] **Track-3 — test-coverage hardening (ongoing).** Keep lifting thinner modules with offline tests (mock HTTP).
+  Good next targets: `scanner/web/graphql_detect.py` live-probe helpers, `scanner/js_endpoints.py` edge branches,
+  and any `scanner/output/*` renderer below ~90%. Pure regression insurance, no scan-behaviour change.
 
 > **Fresh backlog (added 2026-12-24, force-de-proposition).**
 
@@ -845,6 +876,18 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-25 — **Client-side source→sink analysis: DOM open-redirect, postMessage origin check, GraphQL
+  mutation cross-check — suite 1938 → 1973.** New engine-agnostic `scanner/js_sinks.py` statically reads the
+  target's own JavaScript for two browser-only bugs an HTTP scanner is blind to: a DOM **open redirect**
+  (a navigation sink fed `location.hash`/`search`/`href`, `URLSearchParams`, `document.referrer` or `window.name`
+  with no guard — LOW, CWE-601) and a **postMessage** handler acting on `event.data` without checking
+  `event.origin` (LOW, CWE-346). Both wired into `js_recon` over first-party code only (libraries excluded),
+  low-FP (a visible guard suppresses), reported with the sink/source and a trimmed snippet. `graphql_detect` now
+  cross-references the live introspection schema's mutations against the ones the client calls and lists the
+  **uncalled (privileged / back-office) mutations** as broken-function-level-authorization leads (INFO, CWE-862) —
+  the introspection probe was enriched to pull `mutationType` fields in the same POST, so no new request. All
+  detection-only; nothing is executed or navigated. +35 tests across `test_js_sinks`, `test_recon`, `test_web`.
 
 - 2026-12-24 — **GraphQL operations mined from the client, route↔API cross-check, GraphQL mass-assignment — suite
   1904 → 1938.** `js_endpoints` parses `gql`/`graphql` tagged templates and `{query, variables}` request bodies into
