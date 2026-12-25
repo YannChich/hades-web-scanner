@@ -24,6 +24,7 @@ from loguru import logger
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
 from scanner.js_endpoints import Endpoint
+from scanner.js_sinks import find_open_redirect_sinks, find_unsafe_message_handlers
 
 MODULE = "js_recon"
 
@@ -293,6 +294,108 @@ def _scan_route_api_links(engine: ScanEngine) -> list[Finding]:
     )]
 
 
+def _first_party_sources(engine: ScanEngine) -> dict[str, str]:
+    """{label: code} for the target's *own* JavaScript — recovered originals, non-library files and the
+    inline scripts in each page. Published library builds are left out: their client-side sinks (an embed
+    widget, an analytics shim) say nothing about this site and would only add noise to a taint lead."""
+    sources: dict[str, str] = {}
+    try:
+        for source_map in engine.get_source_maps():
+            for file in source_map.own_files():
+                if file.content:
+                    sources[f"{file.path} (source map)"] = file.content
+        for url, script in engine.get_scripts().items():
+            if not script.is_library:
+                sources[url] = script.text
+        for url, html in engine.get_crawl().pages.items():
+            sources.setdefault(url, html or "")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"js_recon: first-party sources unavailable: {exc}")
+    return sources
+
+
+def _scan_open_redirect(sources: dict[str, str]) -> list[Finding]:
+    """DOM open redirects: a navigation sink driven by an attacker-influenced URL, read statically."""
+    lines: list[str] = []
+    hits: list[dict[str, object]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for label, code in sources.items():
+        for sink in find_open_redirect_sinks(code):
+            dedup = (sink.sink, sink.source, label)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            hits.append({"sink": sink.sink, "source": sink.source, "where": label, "snippet": sink.snippet})
+            lines.append(f"{sink.sink} ← {sink.source}  ({label}): {sink.snippet}")
+    if not hits:
+        return []
+    evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
+    if len(lines) > _MAX_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_EVIDENCE} more"))
+    return [Finding(
+        module=MODULE,
+        title=f"DOM Open-Redirect Sink in JavaScript ({len(hits)})",
+        description=(
+            "The site's own JavaScript takes a URL from a value an attacker can control (a URL fragment or "
+            "query string, document.referrer, window.name) and hands it to a navigation sink "
+            "(location.assign/replace, a location assignment or window.open) with no visible allowlist or "
+            "scheme check. A crafted link — or, for window.name/postMessage, another page — can then send a "
+            "visitor to any site, which is used for phishing and to capture an OAuth token carried in the URL. "
+            "Confirm by loading the page with a crafted value and watching where the browser navigates: "
+            + "; ".join(lines[:15]) + (" …" if len(lines) > 15 else "")),
+        severity=Severity.LOW,
+        recommendation=(
+            "Never navigate to a URL built from untrusted input. Allow only same-origin, relative paths, or "
+            "an explicit allowlist of destinations; reject absolute URLs and non-http(s) schemes "
+            "(javascript:, data:)."),
+        cwe="CWE-601",
+        owasp="A01:2021 Broken Access Control",
+        mitre=["T1566.002"],
+        raw={"sinks": hits[:_MAX_LISTED], "count": len(hits), "confidence": "medium",
+             "attack": "T1566.002 Spearphishing Link", "evidence": evidence},
+    )]
+
+
+def _scan_postmessage(sources: dict[str, str]) -> list[Finding]:
+    """window 'message' handlers that act on event.data without checking event.origin (CWE-346)."""
+    lines: list[str] = []
+    hits: list[dict[str, object]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for label, code in sources.items():
+        for handler in find_unsafe_message_handlers(code):
+            dedup = (handler.registration, handler.snippet, label)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            hits.append({"registration": handler.registration, "param": handler.param,
+                         "where": label, "snippet": handler.snippet})
+            lines.append(f"{handler.registration} (param {handler.param})  ({label}): {handler.snippet}")
+    if not hits:
+        return []
+    evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
+    if len(lines) > _MAX_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_EVIDENCE} more"))
+    return [Finding(
+        module=MODULE,
+        title=f"postMessage Handler Without Origin Check ({len(hits)})",
+        description=(
+            "A window 'message' event handler reads event.data and acts on it but never checks event.origin. "
+            "Any page that can open or embed this one can then post it a message and drive whatever the "
+            "handler does — navigate, write to the DOM, change state or call privileged code. Confirm by "
+            "posting a message from an unrelated origin and checking the handler runs: "
+            + "; ".join(lines[:15]) + (" …" if len(lines) > 15 else "")),
+        severity=Severity.LOW,
+        recommendation=(
+            "At the top of every 'message' handler, verify event.origin against an explicit allowlist of "
+            "trusted origins before using event.data, and ignore messages from anywhere else."),
+        cwe="CWE-346",
+        owasp="A05:2021 Security Misconfiguration",
+        mitre=["T1185"],
+        raw={"handlers": hits[:_MAX_LISTED], "count": len(hits), "confidence": "medium",
+             "attack": "T1185 Browser Session Hijacking", "evidence": evidence},
+    )]
+
+
 def _scan_endpoints(engine: ScanEngine) -> list[Finding]:
     linked = _linked_paths(engine)
     hidden = [e for e in engine.get_js_endpoints() if (e.path.rstrip("/") or "/") not in linked]
@@ -329,6 +432,9 @@ def run(engine: ScanEngine) -> list[Finding]:
     findings.extend(_scan_endpoints(engine))
     findings.extend(_scan_route_api_links(engine))
     findings.extend(_scan_guarded_fields(engine))
+    own = _first_party_sources(engine)
+    findings.extend(_scan_open_redirect(own))
+    findings.extend(_scan_postmessage(own))
     _order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     findings.sort(key=lambda f: _order.get(f.severity.value, 9))
     logger.info(f"js_recon: scanned {len(sources)} source(s), {len(findings)} finding(s)")

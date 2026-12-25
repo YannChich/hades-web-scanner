@@ -2814,6 +2814,53 @@ class TestJsRecon:
         assert finding.raw["count"] == 15
         assert len(finding.raw["evidence"]) == 13 and finding.raw["evidence"][-1] == "… and 3 more"
 
+    def test_open_redirect_sink_from_fragment(self):
+        from scanner.recon import js_recon
+
+        code = "var u = location.hash.slice(1); window.location.assign(u);"
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("DOM Open-Redirect"))
+        assert finding.severity.value == "low" and finding.cwe == "CWE-601"
+        assert finding.owasp.startswith("A01") and finding.mitre == ["T1566.002"]
+        assert finding.raw["count"] == 1
+        assert finding.raw["sinks"][0]["sink"] == "location.assign"
+        assert finding.raw["sinks"][0]["source"] == "location.hash"
+
+    def test_open_redirect_guarded_is_not_flagged(self):
+        from scanner.recon import js_recon
+
+        code = 'var u=location.hash; if(u.startsWith("/")) location.href=u;'
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        assert not any(f.title.startswith("DOM Open-Redirect") for f in js_recon.run(eng))
+
+    def test_postmessage_without_origin_check(self):
+        from scanner.recon import js_recon
+
+        code = 'window.addEventListener("message", function(e){ document.body.innerHTML = e.data.html; });'
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("postMessage Handler"))
+        assert finding.severity.value == "low" and finding.cwe == "CWE-346"
+        assert finding.owasp.startswith("A05") and finding.mitre == ["T1185"]
+        assert finding.raw["count"] == 1 and finding.raw["handlers"][0]["registration"] == "addEventListener"
+
+    def test_postmessage_with_origin_check_is_not_flagged(self):
+        from scanner.recon import js_recon
+
+        code = ('window.addEventListener("message", function(e){'
+                ' if(e.origin!=="https://trusted")return; run(e.data); });')
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        assert not any(f.title.startswith("postMessage Handler") for f in js_recon.run(eng))
+
+    def test_library_scripts_excluded_from_sink_scan(self):
+        """A published library build is skipped: its client-side sinks say nothing about this site."""
+        from scanner.recon import js_recon
+        from scanner.scripts import Script
+
+        eng = _FakeCrawlEngine({"https://t/": '<script src="/vendor/jquery.min.js"></script>'})
+        eng.get_scripts = lambda: {"https://t/vendor/jquery.min.js": Script(
+            "https://t/vendor/jquery.min.js", "location.href=location.hash;", "https://t/")}
+        assert not any(f.title.startswith("DOM Open-Redirect") for f in js_recon.run(eng))
+
 
 class TestCloudBuckets:
     def test_open_s3_bucket_is_critical(self):
