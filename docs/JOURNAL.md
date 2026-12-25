@@ -30,9 +30,14 @@ Travail de détection uniquement : Hades lit le code que le site envoie déjà a
   endroit qui l'affiche comme du HTML (`innerHTML`, `document.write`, etc.) sans la nettoyer. Avantage : ça marche
   même sur du code que le navigateur n'a pas eu l'occasion d'ouvrir. Si une protection est déjà présente
   (par ex. DOMPurify), Hades ne signale rien.
+- **Les jetons de connexion rangés dans le navigateur.** Beaucoup de sites stockent le jeton qui prouve qu'on est
+  connecté dans un espace du navigateur (`localStorage`) lisible par n'importe quel script de la page : une
+  seule faille XSS suffit alors à le voler, et il reste là même après la fermeture du navigateur. Hades repère
+  maintenant le code qui y range un jeton, un JWT ou une clé d'API (il lit seulement le *nom*, jamais la valeur),
+  et laisse tranquilles les réglages anodins comme le thème ou la langue.
 - **Un nouveau fichier d'analyse réutilisable** (`scanner/js_sinks.py`) qui lit le code sans le lancer, avec une
   règle « peu de fausses alertes » : si une vérification est déjà visible dans le code, Hades se tait.
-- **Beaucoup de tests** (49 nouveaux) pour garantir que ces détections marchent et ne se déclenchent pas à tort.
+- **Beaucoup de tests** (58 nouveaux) pour garantir que ces détections marchent et ne se déclenchent pas à tort.
 
 **Les mots nouveaux**
 
@@ -57,8 +62,8 @@ pentester.
 
 **La suite**
 
-Repérer les jetons de connexion stockés dans le navigateur (`localStorage`/`sessionStorage`), récupérables par
-n'importe quel XSS, et élargir la détection d'open-redirect à `history.pushState`.
+Élargir la détection d'open-redirect aux changements d'adresse par `history.pushState`, et continuer à renforcer
+la couverture de tests des modules les plus fins.
 
 ## 2026-12-24 (session 3 — Hades comprend le GraphQL et relie chaque écran à ses données)
 

@@ -700,11 +700,12 @@ natively for Hades' Python CLI architecture — no code is copied.
   through one variable hop, with no visible sanitiser (`DOMPurify`/`textContent`/escape…) between. `js_recon`
   reports it MEDIUM, CWE-79, A03 — a static lead complementing the Playwright-driven `dom_xss` (reachable cases).
   `eval`/`Function` were deliberately left out (CWE-95, too common to flag without more context). Low-FP.
-- [ ] **Track-1 — client-side storage of secrets/tokens (`localStorage`/`sessionStorage`).** Statically flag the
-  site's own code writing an auth token / JWT / API key into `localStorage`/`sessionStorage`
-  (`localStorage.setItem('token', …)`, `sessionStorage['jwt']=…`) — recoverable by any XSS and persisted on shared
-  machines (CWE-922 Insecure Storage of Sensitive Information). Read from first-party scripts; INFO/LOW, low-FP
-  (only a security-sensitive key name). Complements `secrets_scan` (hard-coded) with the *storage* angle.
+- [x] **Track-1 — client-side storage of secrets/tokens (`localStorage`/`sessionStorage`).** *(Shipped
+  2026-12-25.)* `find_sensitive_storage_writes` flags the site's own code writing an auth token / JWT / API key
+  into `localStorage`/`sessionStorage` (`setItem`, index or property assignment) — recoverable by any XSS and
+  persisted on shared machines. `js_recon` reports it LOW, CWE-922, A02. Read from first-party scripts; low-FP
+  (only a security-sensitive key name; UI preferences like `theme` are ignored, `getItem` reads are not writes).
+  Complements `secrets_scan` (hard-coded values) with the *storage* angle.
 - [ ] **Track-3 — `js_sinks` open-redirect: `history.pushState`/`replaceState` + `<a href>` assignment sinks.**
   Broaden the open-redirect sink set to `history.pushState/replaceState` (3rd arg URL) and a dynamically-set
   anchor `href`/`formaction` fed a tainted URL, with the same guard/one-hop discipline. Accuracy/coverage win on
@@ -876,6 +877,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 ## Done
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
+
+- 2026-12-25 — **Sensitive tokens in Web Storage — suite 1987 → 1996.** `scanner/js_sinks`
+  `find_sensitive_storage_writes` flags the site's own code writing a credential/session key (token, jwt,
+  access_token, apikey, session…) into `localStorage`/`sessionStorage` via `setItem`, index or property
+  assignment. `js_recon` reports it LOW, CWE-922, A02 (Web Storage is XSS-readable; localStorage persists). Only
+  the key name is read, never the value; UI preferences (`theme`/`locale`) and `getItem` reads are not flagged.
+  Complements `secrets_scan`'s hard-coded-value angle with the storage one. +9 tests.
 
 - 2026-12-25 — **Static DOM-XSS sink mining — suite 1973 → 1987.** `scanner/js_sinks.find_dom_xss_sinks` adds a
   third source→sink detector: an attacker-influenced URL (`location.hash`/`search`/`href`, `document.referrer`,
