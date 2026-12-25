@@ -1,0 +1,306 @@
+"""
+js_sinks — dangerous client-side source→sink patterns, read statically from the target's own JavaScript.
+
+Some client-side bugs never touch the server, so an HTTP-only scanner is blind to them: the attacker
+controls a value *in the browser* (a URL fragment, a cross-origin message) and the page's own code feeds
+it to a sensitive sink. This module reads those shapes out of the code the site already serves — it runs
+nothing and sends nothing.
+
+Two detections live here, both deliberately conservative (a visible guard suppresses the finding, because
+the aim is a low-false-positive lead for a human tester, not a proof):
+
+* **DOM open redirect** (CWE-601): a navigation sink — ``location.assign``/``replace``, an assignment to
+  ``location``/``location.href``, or ``window.open`` — fed a URL taken from an attacker-influenced source
+  (``location.hash``/``search``/``href``, ``URLSearchParams`` over the location, ``document.referrer``,
+  ``window.name``), with no visible allowlist/scheme check between source and sink.
+* **Missing postMessage origin check** (CWE-346): a ``window`` ``"message"`` event handler that reads
+  ``event.data`` (so it acts on the message) but never looks at ``event.origin``, so a page on any origin
+  can drive it.
+
+The parsers are intentionally lightweight — they tolerate minified and recovered (source-map) code and err
+toward reading *less* rather than inventing a finding.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+# The string/comment/bracket scanners in js_endpoints already handle template literals (``${…}``),
+# comments and nesting correctly; reuse them rather than re-deriving a weaker copy here.
+from scanner.js_endpoints import _blank, _skip
+
+_MAX_VALUE = 400        # how far to read the value an assignment sink receives
+_MAX_LOOKBACK = 600     # how far above a sink to resolve a one-hop variable / spot a guard
+_MAX_HANDLER = 4000     # how far to read a message handler body
+
+
+# ---------------------------------------------------------------------------
+# DOM open redirect
+# ---------------------------------------------------------------------------
+
+# A navigation sink. ``assign`` captures an ``… location(.href) =`` target; ``call`` captures a
+# ``location.assign(`` / ``location.replace(`` call; ``open`` captures ``window.open(``.
+_REDIRECT_SINK_RE = re.compile(
+    r"(?<![\w$.])(?P<assign>(?:window\.|self\.|top\.|parent\.|document\.|globalThis\.)?"
+    r"location(?:\s*\.\s*href)?\s*=(?![=>]))"
+    r"|(?<![\w$.])(?P<call>(?:window\.|self\.|top\.|parent\.|document\.|globalThis\.)?"
+    r"location\s*\.\s*(?:assign|replace)\s*\()"
+    r"|(?<![\w$.])(?P<open>(?:window|self|globalThis)\s*\.\s*open\s*\()"
+)
+
+# An attacker-influenced URL source. ``location`` members, the URL/referrer of the document, the window
+# name, and a query read through ``URLSearchParams``/``.searchParams.get``.
+_URL_SOURCE_RE = re.compile(
+    r"(?<![\w$.])(?:window\.|self\.|top\.|parent\.|document\.)?location\s*\.\s*(?P<loc>hash|search|href|pathname)"
+    r"|(?<![\w$.])document\s*\.\s*(?P<doc>URL|documentURI|referrer)"
+    r"|(?<![\w$.])window\s*\.\s*(?P<name>name)\b"
+    r"|(?P<usp>new\s+URLSearchParams\s*\()"
+    r"|\.\s*searchParams\s*\.\s*get\s*\("
+)
+
+# A visible validation between source and sink: an allowlist test, a scheme/host check, a relative-only
+# guard. Its presence suppresses the finding (the redirect target is probably being validated).
+_REDIRECT_GUARD_RE = re.compile(
+    r"\b(?:startsWith|indexOf|includes|match|test|replace)\s*\("
+    r"|\.\s*(?:origin|hostname|host|protocol)\b"
+    r"|(?i:whitelist|allowlist|allow_list|safeurl|safe_url|is_?valid|sanitiz)"
+)
+
+# The value an open-redirect sink receives, boiled down to the identifier that carries the taint when it
+# is wrapped in the usual harmless string ops (``decodeURIComponent(x)``, ``x.slice(1)``, ``x.substring(…)``).
+_UNWRAP_RE = re.compile(
+    r"^\s*(?P<wrap>(?:decodeURI(?:Component)?|unescape|String)\s*\()?\s*"
+    r"(?P<name>[A-Za-z_$][\w$]*)\s*(?(wrap)\))\s*"
+    r"(?:\.\s*(?:slice|substr|substring|replace|trim|split|toString|toLowerCase|toUpperCase)\s*\([^()]*\)\s*)*$"
+)
+
+
+@dataclass(frozen=True)
+class RedirectSink:
+    """One client-side navigation driven by an attacker-influenced URL, read statically."""
+    sink: str       # the sink, e.g. "location.href=" | "location.assign" | "window.open"
+    source: str     # the tainted source, e.g. "location.hash" | "URLSearchParams" | "document.referrer"
+    snippet: str    # the sink construct itself, normalised (whitespace collapsed, capped)
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.sink, self.source, self.snippet)
+
+
+def _snippet(code: str, start: int, end: int) -> str:
+    return re.sub(r"\s+", " ", code[start:min(end, start + 160)]).strip()
+
+
+def _source_label(match: re.Match[str]) -> str:
+    """A readable name for whichever URL source *match* captured."""
+    if match.group("loc"):
+        return f"location.{match.group('loc')}"
+    if match.group("doc"):
+        return f"document.{match.group('doc')}"
+    if match.group("name"):
+        return "window.name"
+    if match.group("usp"):
+        return "URLSearchParams"
+    return "location.searchParams"
+
+
+def _first_source(text: str) -> str:
+    """The first tainted URL source in *text*, or ''."""
+    found = _URL_SOURCE_RE.search(text)
+    return _source_label(found) if found else ""
+
+
+def _sink_label(match: re.Match[str]) -> str:
+    if match.group("assign"):
+        return "location.href=" if ".href" in match.group("assign").replace(" ", "") else "location="
+    if match.group("call"):
+        return "location.replace" if "replace" in match.group("call") else "location.assign"
+    return "window.open"
+
+
+def _sink_value(code: str, match: re.Match[str]) -> str:
+    """The URL expression a sink receives: the assigned value, or the call's first argument."""
+    if match.group("assign"):
+        start = match.end()
+        end = _skip(code, start, ";\n")
+        return code[start:min(end, start + _MAX_VALUE)].strip()
+    # a call: read its first argument
+    start = match.end()
+    end = _skip(code, start, ",)")
+    return code[start:min(end, start + _MAX_VALUE)].strip()
+
+
+def _tainted_source(value: str, code: str, before: int) -> str:
+    """The tainted source feeding *value*, read directly or through one variable hop, else ''.
+
+    *before* is the index of the sink in *code*, so the variable's assignment is looked for just above it.
+    """
+    direct = _first_source(value)
+    if direct:
+        return direct
+    unwrapped = _UNWRAP_RE.match(value)
+    if not unwrapped:
+        return ""
+    name = unwrapped.group("name")
+    window = code[max(0, before - _MAX_LOOKBACK):before]
+    word = rf"(?<![\w$.]){re.escape(name)}\s*=(?![=>])"
+    assignments = list(re.finditer(word, window))
+    if not assignments:
+        return ""
+    rhs_start = assignments[-1].end()
+    rhs = window[rhs_start:min(_skip(window, rhs_start, ";\n"), rhs_start + _MAX_VALUE)]
+    return _first_source(rhs)
+
+
+def find_open_redirect_sinks(code: str) -> list[RedirectSink]:
+    """Every DOM open-redirect sink in *code* whose URL is attacker-influenced and not visibly guarded."""
+    out: list[RedirectSink] = []
+    seen: set[tuple[str, str, str]] = set()
+    for match in _REDIRECT_SINK_RE.finditer(code):
+        value = _sink_value(code, match)
+        if not value:
+            continue
+        source = _tainted_source(value, code, match.start())
+        if not source:
+            continue
+        # A visible guard in the value itself or just above the sink → assume the target is validated.
+        vicinity = code[max(0, match.start() - _MAX_LOOKBACK):match.start()] + value
+        if _REDIRECT_GUARD_RE.search(vicinity):
+            continue
+        stop = _skip(code, match.end(), ";\n" if match.group("assign") else ")")
+        snippet = _snippet(code, match.start(), stop + 1)
+        sink = RedirectSink(_sink_label(match), source, snippet)
+        if sink.key not in seen:
+            seen.add(sink.key)
+            out.append(sink)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# postMessage origin check
+# ---------------------------------------------------------------------------
+
+# A "message" listener registration. Only ``window``-ish objects receive "message", so the event name
+# alone is enough — no DOM element gets one.
+_MESSAGE_LISTENER_RE = re.compile(r"(?<![\w$])addEventListener\s*\(\s*(['\"])message\1\s*,")
+_ONMESSAGE_RE = re.compile(r"(?<![\w$.])(?:window|self|globalThis)\s*\.\s*onmessage\s*=(?![=>])")
+
+_ARROW_HEAD_RE = re.compile(r"^\s*(?:async\s+)?(?:\(([^()]{0,200})\)|([A-Za-z_$][\w$]*))\s*=>")
+_FUNCTION_HEAD_RE = re.compile(r"^\s*(?:async\s+)?function\b[^(]{0,80}\(([^()]{0,200})\)")
+_IDENT_RE = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*$")
+
+
+@dataclass(frozen=True)
+class MessageHandler:
+    """One window ``message`` handler that acts on ``event.data`` without checking ``event.origin``."""
+    registration: str   # "addEventListener" | "onmessage"
+    param: str          # the event parameter name (or a destructured form)
+    snippet: str        # the handler construct itself, normalised (whitespace collapsed, capped)
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.registration, self.snippet)
+
+
+def _handler_expr(code: str, after: int) -> str:
+    """The handler expression of an ``addEventListener("message", …)`` call, from index *after* the comma."""
+    start = _blank(code, after)
+    end = _skip(code, start, ",)")           # stop at the options arg or the closing paren
+    return code[start:min(end, start + _MAX_HANDLER)].strip()
+
+
+def _param_names(param_text: str) -> set[str]:
+    """The identifiers an event parameter binds — a plain name, or the keys of a ``{data, origin}`` pattern."""
+    param_text = param_text.strip()
+    if param_text.startswith("{"):
+        return set(re.findall(r"[A-Za-z_$][\w$]*", param_text))
+    first = param_text.split(",")[0].strip().lstrip(".")   # ignore a rest/other params
+    name = re.match(r"[A-Za-z_$][\w$]*", first)
+    return {name.group(0)} if name else set()
+
+
+def _function_body(expr: str) -> tuple[str, str] | None:
+    """(param_text, body) for an inline function/arrow *expr*, or None when it is not one."""
+    arrow = _ARROW_HEAD_RE.match(expr)
+    if arrow:
+        param = arrow.group(1) or arrow.group(2) or ""
+        rest = expr[arrow.end():]
+        start = _blank(rest, 0)
+        body = rest[start + 1:_skip(rest, start + 1, "")] if start < len(rest) and rest[start] == "{" else rest
+        return param, body
+    func = _FUNCTION_HEAD_RE.match(expr)
+    if func:
+        brace = expr.find("{", func.end())
+        if brace >= 0:
+            return func.group(1), expr[brace + 1:_skip(expr, brace + 1, "")]
+    return None
+
+
+def _resolve_named_handler(code: str, name: str) -> tuple[str, str] | None:
+    """Find the definition of a handler referenced by *name* and return its (param, body)."""
+    patterns = (
+        rf"(?<![\w$.])function\s+{re.escape(name)}\s*\(([^()]{{0,200}})\)",
+        rf"(?<![\w$.]){re.escape(name)}\s*=\s*(?:async\s+)?function\b[^(]{{0,80}}\(([^()]{{0,200}})\)",
+        rf"(?<![\w$.]){re.escape(name)}\s*=\s*(?:async\s+)?(?:\(([^()]{{0,200}})\)|([A-Za-z_$][\w$]*))\s*=>",
+    )
+    for i, pattern in enumerate(patterns):
+        found = re.search(pattern, code)
+        if not found:
+            continue
+        param = found.group(1) or (found.group(2) if found.lastindex and found.lastindex >= 2 else "") or ""
+        tail = code[found.end():found.end() + _MAX_HANDLER]
+        if i == 2 and not tail.lstrip().startswith("{"):     # concise arrow body: one expression
+            return param, tail[:_skip(tail, 0, ";\n")]
+        brace = tail.find("{")
+        if brace >= 0:
+            return param, tail[brace + 1:_skip(tail, brace + 1, "")]
+    return None
+
+
+def _unsafe_handler(param: str, body: str) -> bool:
+    """True when the handler acts on ``event.data`` but never references ``event.origin``."""
+    names = _param_names(param)
+    if not names:
+        return False
+    destructured = "{" in param
+    if destructured:
+        uses_data = "data" in names
+        checks_origin = "origin" in names
+    else:
+        name = next(iter(names))
+        word = re.escape(name)
+        uses_data = bool(re.search(rf"(?<![\w$.]){word}\s*(?:\.\s*data\b|\[\s*['\"]data['\"]\s*\])", body))
+        checks_origin = bool(re.search(rf"(?<![\w$.]){word}\s*(?:\.\s*origin\b|\[\s*['\"]origin['\"]\s*\])", body))
+    return uses_data and not checks_origin
+
+
+def find_unsafe_message_handlers(code: str) -> list[MessageHandler]:
+    """Every ``message`` handler in *code* that uses ``event.data`` without checking ``event.origin``."""
+    out: list[MessageHandler] = []
+    seen: set[tuple[str, str]] = set()
+
+    def consider(registration: str, expr: str, start: int, stop: int) -> None:
+        parts = _function_body(expr)
+        if parts is None:
+            ident = _IDENT_RE.match(expr)
+            if not ident:
+                return
+            parts = _resolve_named_handler(code, ident.group(1))
+            if parts is None:
+                return
+        param, body = parts
+        if not _unsafe_handler(param, body):
+            return
+        handler = MessageHandler(registration, param.strip() or "event", _snippet(code, start, stop))
+        if handler.key not in seen:
+            seen.add(handler.key)
+            out.append(handler)
+
+    for match in _MESSAGE_LISTENER_RE.finditer(code):
+        close = _skip(code, match.end(), ")")
+        consider("addEventListener", _handler_expr(code, match.end()), match.start(), close + 1)
+    for match in _ONMESSAGE_RE.finditer(code):
+        start = match.end()
+        stop = _skip(code, start, ";\n")
+        consider("onmessage", code[_blank(code, start):stop].strip(), match.start(), stop)
+    return out
