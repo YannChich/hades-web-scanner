@@ -2898,6 +2898,112 @@ class TestJsRecon:
         assert not any(f.title.startswith("DOM Open-Redirect") for f in js_recon.run(eng))
 
 
+class TestJsReconBranches:
+    """Targeted coverage of js_recon helper/dedup/truncation branches."""
+
+    def test_redact_short_value(self):
+        from scanner.recon.js_recon import _redact
+        assert _redact("ab") == "ab…"
+        assert "chars)" in _redact("abcdefghijklmnop")  # long value → masked-with-length form
+
+    def test_collect_sources_tolerates_error(self):
+        from scanner.recon.js_recon import _collect_sources
+
+        class _E:
+            def get_crawl(self):
+                raise RuntimeError("no crawl")
+
+        assert _collect_sources(_E()) == {}
+
+    def test_first_party_sources_tolerates_error(self):
+        from scanner.recon.js_recon import _first_party_sources
+
+        class _E:
+            def get_source_maps(self):
+                raise RuntimeError("no maps")
+
+        assert _first_party_sources(_E()) == {}
+
+    def test_run_returns_empty_when_no_sources(self):
+        from scanner.recon import js_recon
+
+        class _E:
+            url = "https://t"
+
+            def get_crawl(self):
+                raise RuntimeError("no crawl")
+
+        assert js_recon.run(_E()) == []
+
+    def test_path_signature_skips_empty_segments(self):
+        from scanner.recon.js_recon import _path_signature
+        # Double slashes and a placeholder: empty segments dropped, :id / {id} reduced to '*'.
+        assert _path_signature("/api//users/:id") == ("api", "users", "*")
+
+    def test_secret_deduplicated_across_sources(self):
+        from scanner.recon.js_recon import _scan_secrets
+        secret = 'apiKey:"AKIAZ7Q4RXBN2VWPL3KD"'
+        findings = _scan_secrets({"a.js": secret, "b.js": secret})
+        # The same value in two files is reported once (dedup on (name, value)).
+        aws = [f for f in findings if f.raw.get("type") == "AWS Access Key ID"]
+        assert len(aws) == 1
+
+    def test_open_redirect_dedup_same_sink_source(self):
+        from scanner.recon.js_recon import _scan_open_redirect
+        # Two location.assign ← location.hash with different snippets in one label → one hit.
+        code = "location.assign(location.hash);location.assign(location.hash.slice(1));"
+        finding, = _scan_open_redirect({"f.js": code})
+        assert finding.raw["count"] == 1
+
+    def test_open_redirect_evidence_truncated(self):
+        from scanner.recon.js_recon import _MAX_EVIDENCE, _scan_open_redirect
+        sources = {f"f{i}.js": "location.href=location.hash" for i in range(_MAX_EVIDENCE + 1)}
+        finding, = _scan_open_redirect(sources)
+        assert finding.raw["evidence"][-1] == "… and 1 more"
+
+    def test_dom_xss_dedup_same_sink_source(self):
+        from scanner.recon.js_recon import _scan_dom_xss
+        code = "a.innerHTML=location.hash;b.innerHTML=location.hash.slice(1);"
+        finding, = _scan_dom_xss({"f.js": code})
+        assert finding.raw["count"] == 1
+
+    def test_dom_xss_evidence_truncated(self):
+        from scanner.recon.js_recon import _MAX_EVIDENCE, _scan_dom_xss
+        sources = {f"f{i}.js": "x.innerHTML=location.hash" for i in range(_MAX_EVIDENCE + 2)}
+        finding, = _scan_dom_xss(sources)
+        assert finding.raw["evidence"][-1] == "… and 2 more"
+
+    def test_postmessage_evidence_truncated(self):
+        from scanner.recon.js_recon import _MAX_EVIDENCE, _scan_postmessage
+        handler = 'window.addEventListener("message", function(e){ run(e.data); });'
+        sources = {f"f{i}.js": handler for i in range(_MAX_EVIDENCE + 1)}
+        finding, = _scan_postmessage(sources)
+        assert finding.raw["evidence"][-1] == "… and 1 more"
+
+    def test_storage_evidence_truncated(self):
+        from scanner.recon.js_recon import _MAX_EVIDENCE, _scan_client_storage
+        sources = {f"f{i}.js": 'localStorage.setItem("access_token", t);'
+                   for i in range(_MAX_EVIDENCE + 1)}
+        finding, = _scan_client_storage(sources)
+        assert finding.raw["evidence"][-1] == "… and 1 more"
+
+    def test_guarded_fields_evidence_truncated(self):
+        from scanner.js_endpoints import Endpoint
+        from scanner.recon.js_recon import _MAX_EVIDENCE, _scan_guarded_fields
+
+        class _E:
+            def get_js_endpoints(self):
+                return [Endpoint(path=f"/api/r{i}", method="POST", body=("role",), source="app.js")
+                        for i in range(_MAX_EVIDENCE + 1)]
+
+            def get_graphql_ops(self):
+                return []
+
+        finding, = _scan_guarded_fields(_E())
+        assert finding.raw["evidence"][-1] == "… and 1 more"
+        assert finding.cwe == "CWE-915"
+
+
 class TestCloudBuckets:
     def test_open_s3_bucket_is_critical(self):
         from scanner.crawler import CrawlResult
