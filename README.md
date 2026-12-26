@@ -128,7 +128,7 @@ Run with just a URL for the interactive menu, or drive it from the command line:
 python hades.py --url http://testphp.vulnweb.com/        # interactive — pick a scan type
 python hades.py --url https://example.com --profile full # full scan (default profile)
 python hades.py --url https://example.com --profile db_scan   # database security audit
-python hades.py --arsenal                                # RedTeam Arsenal (175 tools, no scan)
+python hades.py --arsenal                                # RedTeam Arsenal (169 tools, no scan)
 ```
 
 Every scan writes an HTML report (auto-opened) and a JSON report; `--no-open` disables the browser.
