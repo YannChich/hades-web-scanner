@@ -718,6 +718,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 - [ ] **Track-3 — test-coverage hardening (ongoing).** Keep lifting thinner modules with offline tests (mock HTTP).
   Good next targets: `scanner/web/graphql_detect.py` live-probe helpers, `scanner/js_endpoints.py` edge branches,
   and any `scanner/output/*` renderer below ~90%. Pure regression insurance, no scan-behaviour change.
+  *(2026-12-26: lifted `graphql_detect` 84 → 100% (the live-probe helpers — parse guards, transport-error
+  branches, the depth/alias three-state None branches, schema/client mutation helpers and `_candidates`) and
+  `js_recon` 92 → 99% (redact, source-collection error tolerance, and the dedup/evidence-truncation branches of
+  every sink scan). The two residual `js_recon` lines are defensive dedup `continue`s unreachable because the
+  upstream `js_sinks` finders already dedup more finely. Next thin targets: `scanner/js_endpoints.py` edge
+  branches and `scanner/output/*` renderers below ~90%.)*
 
 > **Fresh backlog (added 2026-12-24, force-de-proposition).**
 
@@ -883,6 +889,14 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-26 — **Test-coverage hardening (Track-3, ongoing) — suite 2008 → 2041.** Lifted the two modules the
+  2026-12-25 note flagged, offline, no scan-behaviour change: `graphql_detect` 84 → 100% (direct tests for the
+  live-probe helpers — `_as_json`/`_as_json_any` parse guards, `_is_graphql` error-hint/raw-text paths, the
+  transport-error branches of every POST/GET probe, the depth/alias three-state None branches, the schema/client
+  mutation helpers and `_candidates` crawl inclusion + error tolerance) and `js_recon` 92 → 99% (`_redact`,
+  source-collection error tolerance, `run()` empty short-circuit, `_path_signature` empty-segment skip, secret
+  dedup, and the same-(sink,source) dedup + evidence-truncation paths of the open-redirect/DOM-XSS/postMessage/
+  storage/guarded-field scans). +33 tests.
 - 2026-12-26 — **`js_sinks` open-redirect breadth: `history.pushState`/`replaceState` + anchor href — suite
   1996 → 2008.** The DOM open-redirect detector now also flags a `history.pushState`/`replaceState` whose URL
   (3rd argument) is attacker-influenced, and a dynamically-set anchor `href`/`formAction` fed a tainted URL (an

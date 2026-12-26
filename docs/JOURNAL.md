@@ -30,6 +30,12 @@ Hades ne fait que *lire* le code du site, il n'exécute rien et n'envoie rien.
   page (`location.href = …`) reste classée comme telle, jamais comptée deux fois comme un simple lien.
 - **12 tests supplémentaires** couvrent ces nouveaux cas, y compris les cas piégés à ne PAS signaler
   (adresse fixe, adresse vérifiée). La suite passe de 1996 à 2008 tests, tous au vert.
+- **J'ai ensuite renforcé les tests de deux modules existants** (le module GraphQL et le module qui lit le
+  code JavaScript du site) pour qu'ils soient quasiment couverts à 100 %. Concrètement : je vérifie
+  désormais aussi tous les cas « quand ça se passe mal » (le serveur répond n'importe quoi, la connexion
+  coupe, la réponse n'est pas du JSON…). Ce n'est pas une nouvelle fonctionnalité, c'est un filet de
+  sécurité : si un futur changement casse une de ces branches, un test le signalera tout de suite. La suite
+  monte de 2008 à 2041 tests.
 
 **Les mots nouveaux**
 
