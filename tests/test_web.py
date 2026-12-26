@@ -1213,6 +1213,168 @@ class TestGraphqlDetect:
         assert finding.raw["evidence"][-1] == f"… and {5} more"
 
 
+class TestGraphqlDetectHelpers:
+    """Direct, offline coverage of the live-probe helpers' parse/error/edge branches."""
+
+    def _eng(self, transport):
+        eng = ScanEngine("http://gql.test", rate_delay=0)
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    @staticmethod
+    def _resp(status=200, *, json_body=None, text="", ctype="application/json"):
+        if json_body is not None:
+            return httpx.Response(status, json=json_body)
+        return httpx.Response(status, text=text, headers={"content-type": ctype})
+
+    class _Raise(httpx.BaseTransport):
+        def handle_request(self, req):
+            raise httpx.ConnectError("boom")
+
+    # --- _as_json / _as_json_any parse guards ---
+
+    def test_as_json_none_and_bad(self):
+        from scanner.web.graphql_detect import _as_json
+        assert _as_json(None) is None
+        assert _as_json(self._resp(text="not json", ctype="text/html")) is None
+        # JSON content-type but a body that does not parse → None
+        assert _as_json(self._resp(text="{bad", ctype="application/json")) is None
+        # valid JSON but a top-level array (not a dict) → None
+        assert _as_json(self._resp(json_body=[1, 2])) is None
+
+    def test_as_json_any_shapes(self):
+        from scanner.web.graphql_detect import _as_json_any
+        assert _as_json_any(None) is None
+        assert _as_json_any(self._resp(text="<html>", ctype="text/html")) is None
+        assert _as_json_any(self._resp(text="[oops", ctype="application/json")) is None
+        assert _as_json_any(self._resp(json_body=[{"a": 1}])) == [{"a": 1}]
+
+    # --- _is_graphql: error-hint and raw-text paths ---
+
+    def test_is_graphql_from_error_hint(self):
+        from scanner.web.graphql_detect import _is_graphql
+        data = {"errors": [{"message": "Cannot query field foo"}]}
+        assert _is_graphql(None, data) is True
+
+    def test_is_graphql_error_without_hint(self):
+        from scanner.web.graphql_detect import _is_graphql
+        assert _is_graphql(None, {"errors": [{"message": "nope"}]}) is False
+
+    def test_is_graphql_from_response_text(self):
+        from scanner.web.graphql_detect import _is_graphql
+        resp = self._resp(text="Must provide query string", ctype="text/plain")
+        assert _is_graphql(resp, None) is True
+
+    def test_is_graphql_false_when_nothing(self):
+        from scanner.web.graphql_detect import _is_graphql
+        assert _is_graphql(None, None) is False
+
+    # --- engine helpers hitting their transport-error branches ---
+
+    def test_post_query_transport_error(self):
+        from scanner.web.graphql_detect import _post_query
+        assert _post_query(self._eng(self._Raise()), "http://gql.test/graphql", "{__typename}") is None
+
+    def test_batch_answered_transport_error(self):
+        from scanner.web.graphql_detect import _batch_answered
+        assert _batch_answered(self._eng(self._Raise()), "http://gql.test/graphql") is None
+
+    def test_batch_answered_not_an_array(self):
+        from scanner.web.graphql_detect import _batch_answered
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, json={"data": {"__typename": "Q"}})
+
+        assert _batch_answered(self._eng(_T()), "http://gql.test/graphql") is None
+
+    def test_introspection_over_get_transport_error(self):
+        from scanner.web.graphql_detect import _introspection_over_get
+        assert _introspection_over_get(self._eng(self._Raise()), "http://gql.test/graphql") is False
+
+    def test_csrf_vectors_transport_error_is_empty(self):
+        from scanner.web.graphql_detect import _csrf_vectors
+        assert _csrf_vectors(self._eng(self._Raise()), "http://gql.test/graphql") == []
+
+    # --- depth / alias three-state helpers, None branches ---
+
+    def test_depth_limit_missing_non_json_is_none(self):
+        from scanner.web.graphql_detect import _depth_limit_missing
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="<html>", headers={"content-type": "text/html"})
+
+        assert _depth_limit_missing(self._eng(_T()), "http://gql.test/graphql") is None
+
+    def test_alias_cap_missing_partial_is_none(self):
+        from scanner.web.graphql_detect import _ALIAS_N, _alias_cap_missing
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                # resolve only some aliases → inconclusive (None), not flagged
+                data = {f"a{i}": "Q" for i in range(_ALIAS_N - 1)}
+                return httpx.Response(200, json={"data": data})
+
+        assert _alias_cap_missing(self._eng(_T()), "http://gql.test/graphql") is None
+
+    def test_alias_cap_missing_inner_not_dict_is_none(self):
+        from scanner.web.graphql_detect import _alias_cap_missing
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, json={"data": "scalar"})
+
+        assert _alias_cap_missing(self._eng(_T()), "http://gql.test/graphql") is None
+
+    def test_alias_cap_missing_non_json_is_none(self):
+        from scanner.web.graphql_detect import _alias_cap_missing
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="<html>", headers={"content-type": "text/html"})
+
+        assert _alias_cap_missing(self._eng(_T()), "http://gql.test/graphql") is None
+
+    # --- schema / client mutation helpers ---
+
+    def test_schema_mutation_names_no_fields(self):
+        from scanner.web.graphql_detect import _schema_mutation_names
+        assert _schema_mutation_names({"mutationType": {"name": "M"}}) == []
+        assert _schema_mutation_names({"mutationType": "nope"}) == []
+        assert _schema_mutation_names({}) == []
+
+    def test_client_mutation_fields_best_effort(self):
+        from scanner.web.graphql_detect import _client_mutation_fields
+        eng = self._eng(self._Raise())
+        eng.get_graphql_ops = MagicMock(side_effect=RuntimeError("x"))
+        assert _client_mutation_fields(eng) == set()
+
+    def test_uncalled_mutations_none_when_all_called(self):
+        from scanner.js_endpoints import GraphQLOperation
+        from scanner.web.graphql_detect import _uncalled_mutations_finding
+        schema = {"mutationType": {"name": "M", "fields": [{"name": "login"}]}}
+        eng = self._eng(self._Raise())
+        eng.get_graphql_ops = lambda: [GraphQLOperation("mutation", "Login", ("login",), ())]
+        assert _uncalled_mutations_finding(eng, "http://gql.test/graphql", schema) is None
+
+    def test_candidates_includes_crawled_graphql_url(self):
+        from scanner.crawler import CrawlResult
+        from scanner.web.graphql_detect import _candidates
+        eng = self._eng(self._Raise())
+        cr = CrawlResult()
+        cr.pages = ["http://gql.test/hidden/graphql-api"]
+        eng.get_crawl = MagicMock(return_value=cr)
+        assert "http://gql.test/hidden/graphql-api" in _candidates(eng)
+
+    def test_candidates_tolerates_crawl_error(self):
+        from scanner.web.graphql_detect import _candidates
+        eng = self._eng(self._Raise())
+        eng.get_crawl = MagicMock(side_effect=RuntimeError("no crawl"))
+        # still returns the conventional path list without raising
+        assert any(u.endswith("/graphql") for u in _candidates(eng))
+
+
 class TestCookieAnalysis:
     @staticmethod
     def _run(set_cookies, scheme="https"):
