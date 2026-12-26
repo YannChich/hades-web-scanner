@@ -722,8 +722,11 @@ natively for Hades' Python CLI architecture — no code is copied.
   branches, the depth/alias three-state None branches, schema/client mutation helpers and `_candidates`) and
   `js_recon` 92 → 99% (redact, source-collection error tolerance, and the dedup/evidence-truncation branches of
   every sink scan). The two residual `js_recon` lines are defensive dedup `continue`s unreachable because the
-  upstream `js_sinks` finders already dedup more finely. Next thin targets: `scanner/js_endpoints.py` edge
-  branches and `scanner/output/*` renderers below ~90%.)*
+  upstream `js_sinks` finders already dedup more finely. Also lifted four `scanner/output/*` renderers by
+  covering their write-failure (return-None, never-raise) paths and edge rows: `report_json`, `report_csv` and
+  `report_sarif` → 100%, `report_md` → 98% (its one residual line is an unreachable "verified without
+  confidence" branch, since every `Finding` auto-sets a confidence). Next thin targets: `scanner/js_endpoints.py`
+  edge branches and `scanner/output/history.py`/`checkpoint.py`/`attack_path.py` (~92–94%).)*
 
 > **Fresh backlog (added 2026-12-24, force-de-proposition).**
 
@@ -889,6 +892,10 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-26 — **Test-coverage hardening, output renderers (Track-3, ongoing) — suite 2041 → 2046.** Covered the
+  write-failure (return-None, never-raise) paths of `report_json`/`report_csv`/`report_sarif`/`report_md` and the
+  per-finding CVSS + retest rows in the Markdown report: `report_json`, `report_csv`, `report_sarif` → 100%,
+  `report_md` → 98%. +5 tests, offline, no scan-behaviour change.
 - 2026-12-26 — **Test-coverage hardening (Track-3, ongoing) — suite 2008 → 2041.** Lifted the two modules the
   2026-12-25 note flagged, offline, no scan-behaviour change: `graphql_detect` 84 → 100% (direct tests for the
   live-probe helpers — `_as_json`/`_as_json_any` parse guards, `_is_graphql` error-hint/raw-text paths, the

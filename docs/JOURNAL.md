@@ -36,6 +36,10 @@ Hades ne fait que *lire* le code du site, il n'exécute rien et n'envoie rien.
   coupe, la réponse n'est pas du JSON…). Ce n'est pas une nouvelle fonctionnalité, c'est un filet de
   sécurité : si un futur changement casse une de ces branches, un test le signalera tout de suite. La suite
   monte de 2008 à 2041 tests.
+- **J'ai aussi sécurisé les générateurs de rapports** (les fichiers JSON, CSV, SARIF et Markdown que Hades
+  produit à la fin d'un scan). En particulier, je vérifie maintenant que si l'écriture du fichier échoue (disque
+  plein, dossier impossible à créer…), Hades renonce proprement et n'interrompt jamais le scan en cours. Trois
+  de ces générateurs sont désormais couverts à 100 %. La suite monte à 2046 tests.
 
 **Les mots nouveaux**
 
