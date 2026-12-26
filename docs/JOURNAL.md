@@ -4,6 +4,55 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-26 (Hades repère deux nouvelles façons de détourner la navigation d'un site)
+
+Tout a été testé avec de faux morceaux de code sur la machine ; rien n'a été lancé contre un vrai site.
+Hades ne fait que *lire* le code du site, il n'exécute rien et n'envoie rien.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Je repose d'abord une vérité importante : la veille, tout le travail était déjà bien enregistré et
+  envoyé.** En commençant, j'ai cru voir une journée de travail « perdue » (non envoyée au serveur) ;
+  en vérifiant, c'était juste mon ordinateur de travail qui avait une vue périmée. Rien n'était perdu, le
+  code de la veille était bien en ligne. J'ai quand même repassé tous les contrôles de qualité (tests,
+  style, types) pour être certain que la base était saine avant de continuer.
+- **Hades détecte maintenant le détournement de navigation via `history.pushState`/`replaceState`.** Ce
+  sont des commandes que les sites modernes utilisent pour changer l'adresse affichée dans la barre du
+  navigateur sans recharger la page. Si le site construit cette adresse à partir d'une valeur qu'un
+  attaquant peut choisir (par exemple ce qui est écrit après le `#` dans le lien), c'est une porte vers une
+  redirection piégée. Hades le signale désormais.
+- **Il repère aussi les liens (`<a href>`) et boutons (`formAction`) dont l'adresse est fabriquée à partir
+  d'une entrée non fiable.** Un lien dont la destination est bricolée à partir du lien d'arrivée peut
+  envoyer la victime, au clic, vers un site d'hameçonnage.
+- **Les garde-fous restent les mêmes, pour éviter les fausses alertes.** Hades ne crie au loup que si
+  l'adresse vient vraiment d'une source contrôlable par l'attaquant *et* qu'aucune vérification visible
+  (liste blanche, test de domaine, test « commence par / ») n'est présente. Et une vraie redirection de
+  page (`location.href = …`) reste classée comme telle, jamais comptée deux fois comme un simple lien.
+- **12 tests supplémentaires** couvrent ces nouveaux cas, y compris les cas piégés à ne PAS signaler
+  (adresse fixe, adresse vérifiée). La suite passe de 1996 à 2008 tests, tous au vert.
+
+**Les mots nouveaux**
+
+- **Open redirect (redirection ouverte)** : quand un site accepte de rediriger le visiteur vers n'importe
+  quelle adresse fournie de l'extérieur — pratique pour piéger quelqu'un en lui faisant croire qu'il reste
+  sur le site de confiance.
+- **`history.pushState` / `replaceState`** : des commandes du navigateur qui changent l'adresse affichée
+  sans recharger la page (très courant dans les applications web modernes).
+- **`formAction`** : l'adresse vers laquelle un bouton de formulaire envoie les données ; si elle est
+  manipulable, le formulaire peut partir chez l'attaquant.
+
+**Pourquoi ça compte**
+
+Les redirections ouvertes servent de tremplin à l'hameçonnage et au vol de jetons de connexion (OAuth).
+Beaucoup de scanners ne regardent que les redirections côté serveur ; en lisant aussi ces pièges écrits
+dans le code JavaScript du site, Hades couvre un angle que les outils classiques ratent — et il le fait
+sans jamais naviguer ni exécuter quoi que ce soit.
+
+**La suite**
+
+Continuer à renforcer la couverture de tests sur les modules les plus fins (les aides de sonde GraphQL,
+quelques branches de `js_endpoints`), puis attaquer la prochaine détection côté client du backlog.
+
 ## 2026-12-25 (Hades repère trois pièges côté navigateur qu'un scanner classique ne voit pas)
 
 Tout a été testé hors ligne (faux serveurs, vrais morceaux de code) ; rien n'a été lancé contre un vrai site.

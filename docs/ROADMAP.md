@@ -706,10 +706,15 @@ natively for Hades' Python CLI architecture — no code is copied.
   persisted on shared machines. `js_recon` reports it LOW, CWE-922, A02. Read from first-party scripts; low-FP
   (only a security-sensitive key name; UI preferences like `theme` are ignored, `getItem` reads are not writes).
   Complements `secrets_scan` (hard-coded values) with the *storage* angle.
-- [ ] **Track-3 — `js_sinks` open-redirect: `history.pushState`/`replaceState` + `<a href>` assignment sinks.**
+- [x] **Track-3 — `js_sinks` open-redirect: `history.pushState`/`replaceState` + `<a href>` assignment sinks.**
   Broaden the open-redirect sink set to `history.pushState/replaceState` (3rd arg URL) and a dynamically-set
   anchor `href`/`formaction` fed a tainted URL, with the same guard/one-hop discipline. Accuracy/coverage win on
-  the module shipped today.
+  the module shipped today. *(Shipped 2026-12-26: `_REDIRECT_SINK_RE` gained a `pushstate` branch — the URL is
+  read as the 3rd argument via `_arguments` — and an `anchorobj`/`anchorattr` branch for `<el>.href`/`.formAction`/
+  `.formaction` assignment. A bare `location.href =` is still claimed by the location sink (`assign` listed first,
+  plus a `_LOCATIONISH` exclusion) so it is never double-reported as a generic anchor href. Same source-taint +
+  one-hop + visible-guard discipline; `js_recon`'s finding text now names the new sinks. +12 tests, suite
+  1996 → 2008.)*
 - [ ] **Track-3 — test-coverage hardening (ongoing).** Keep lifting thinner modules with offline tests (mock HTTP).
   Good next targets: `scanner/web/graphql_detect.py` live-probe helpers, `scanner/js_endpoints.py` edge branches,
   and any `scanner/output/*` renderer below ~90%. Pure regression insurance, no scan-behaviour change.
@@ -878,6 +883,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-26 — **`js_sinks` open-redirect breadth: `history.pushState`/`replaceState` + anchor href — suite
+  1996 → 2008.** The DOM open-redirect detector now also flags a `history.pushState`/`replaceState` whose URL
+  (3rd argument) is attacker-influenced, and a dynamically-set anchor `href`/`formAction` fed a tainted URL (an
+  open-redirect gadget once the link is clicked). Same discipline as the existing sinks — the URL must trace to an
+  attacker-controlled source directly or through one variable hop, and a visible allowlist/scheme guard suppresses
+  the finding. A bare `location.href =` stays claimed by the location sink (never double-reported as a generic
+  anchor). `js_recon`'s finding text names the new sinks. +12 tests.
 - 2026-12-25 — **Sensitive tokens in Web Storage — suite 1987 → 1996.** `scanner/js_sinks`
   `find_sensitive_storage_writes` flags the site's own code writing a credential/session key (token, jwt,
   access_token, apikey, session…) into `localStorage`/`sessionStorage` via `setItem`, index or property
