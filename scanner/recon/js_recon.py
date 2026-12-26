@@ -343,7 +343,8 @@ def _scan_open_redirect(sources: dict[str, str]) -> list[Finding]:
         description=(
             "The site's own JavaScript takes a URL from a value an attacker can control (a URL fragment or "
             "query string, document.referrer, window.name) and hands it to a navigation sink "
-            "(location.assign/replace, a location assignment or window.open) with no visible allowlist or "
+            "(location.assign/replace, a location assignment, window.open, a history.pushState/replaceState "
+            "URL, or a dynamically-set anchor href/formAction) with no visible allowlist or "
             "scheme check. A crafted link — or, for window.name/postMessage, another page — can then send a "
             "visitor to any site, which is used for phishing and to capture an OAuth token carried in the URL. "
             "Confirm by loading the page with a crafted value and watching where the browser navigates: "

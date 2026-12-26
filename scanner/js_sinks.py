@@ -10,9 +10,10 @@ Two detections live here, both deliberately conservative (a visible guard suppre
 the aim is a low-false-positive lead for a human tester, not a proof):
 
 * **DOM open redirect** (CWE-601): a navigation sink — ``location.assign``/``replace``, an assignment to
-  ``location``/``location.href``, or ``window.open`` — fed a URL taken from an attacker-influenced source
-  (``location.hash``/``search``/``href``, ``URLSearchParams`` over the location, ``document.referrer``,
-  ``window.name``), with no visible allowlist/scheme check between source and sink.
+  ``location``/``location.href``, ``window.open``, a ``history.pushState``/``replaceState`` whose URL
+  argument is tainted, or a dynamically-set anchor ``href`` / ``formAction`` — fed a URL taken from an
+  attacker-influenced source (``location.hash``/``search``/``href``, ``URLSearchParams`` over the location,
+  ``document.referrer``, ``window.name``), with no visible allowlist/scheme check between source and sink.
 * **DOM-based XSS** (CWE-79): an attacker-influenced URL source reaching an HTML-execution sink
   (``innerHTML``/``outerHTML``, ``insertAdjacentHTML``, ``document.write``, jQuery ``.html(…)``) with no
   visible sanitiser between — a static companion to the browser-driven ``dom_xss`` pass.
@@ -44,14 +45,24 @@ _MAX_HANDLER = 4000     # how far to read a message handler body
 # ---------------------------------------------------------------------------
 
 # A navigation sink. ``assign`` captures an ``… location(.href) =`` target; ``call`` captures a
-# ``location.assign(`` / ``location.replace(`` call; ``open`` captures ``window.open(``.
+# ``location.assign(`` / ``location.replace(`` call; ``open`` captures ``window.open(``; ``pushstate``
+# captures ``history.pushState(`` / ``history.replaceState(`` (the URL is the 3rd argument); ``anchor``
+# captures a dynamically-set ``<el>.href = `` / ``.formAction = `` (an open-redirect gadget once clicked).
+# ``assign`` is listed first so a bare ``location.href =`` is claimed by it, never the generic ``anchor``.
 _REDIRECT_SINK_RE = re.compile(
     r"(?<![\w$.])(?P<assign>(?:window\.|self\.|top\.|parent\.|document\.|globalThis\.)?"
     r"location(?:\s*\.\s*href)?\s*=(?![=>]))"
     r"|(?<![\w$.])(?P<call>(?:window\.|self\.|top\.|parent\.|document\.|globalThis\.)?"
     r"location\s*\.\s*(?:assign|replace)\s*\()"
     r"|(?<![\w$.])(?P<open>(?:window|self|globalThis)\s*\.\s*open\s*\()"
+    r"|(?<![\w$.])(?P<pushstate>(?:window\.|self\.|top\.|parent\.|globalThis\.)?"
+    r"history\s*\.\s*(?:pushState|replaceState)\s*\()"
+    r"|(?<![\w$.])(?P<anchorobj>[A-Za-z_$][\w$]*)\s*\.\s*(?P<anchorattr>href|formAction|formaction)\s*=(?![=>])"
 )
+
+# Objects whose ``.href`` assignment is a location navigation (claimed by ``assign``/``call``), not a
+# generic anchor href — excluded from the ``anchor`` sink to avoid a double report.
+_LOCATIONISH = frozenset({"location", "window", "self", "top", "parent", "globalThis", "document"})
 
 # An attacker-influenced URL source. ``location`` members, the URL/referrer of the document, the window
 # name, and a query read through ``URLSearchParams``/``.searchParams.get``.
@@ -115,21 +126,35 @@ def _first_source(text: str) -> str:
     return _source_label(found) if found else ""
 
 
+def _is_assignment(match: re.Match[str]) -> bool:
+    """True for the assignment-style sinks (``location =``/``.href =`` or an anchor ``href``/``formAction``)."""
+    return bool(match.group("assign") or match.group("anchorobj"))
+
+
 def _sink_label(match: re.Match[str]) -> str:
     if match.group("assign"):
         return "location.href=" if ".href" in match.group("assign").replace(" ", "") else "location="
     if match.group("call"):
         return "location.replace" if "replace" in match.group("call") else "location.assign"
-    return "window.open"
+    if match.group("open"):
+        return "window.open"
+    if match.group("pushstate"):
+        return "history.replaceState" if "replaceState" in match.group("pushstate") else "history.pushState"
+    attr = match.group("anchorattr")
+    return f"anchor.{'formAction' if attr.lower() == 'formaction' else attr}="
 
 
 def _sink_value(code: str, match: re.Match[str]) -> str:
-    """The URL expression a sink receives: the assigned value, or the call's first argument."""
-    if match.group("assign"):
+    """The URL expression a sink receives: the assigned value, or the relevant call argument."""
+    if _is_assignment(match):
         start = match.end()
         end = _skip(code, start, ";\n")
         return code[start:min(end, start + _MAX_VALUE)].strip()
-    # a call: read its first argument
+    if match.group("pushstate"):
+        # history.pushState(state, title, url) / replaceState(state, title, url): the URL is the 3rd arg.
+        args = _arguments(code, match.end())
+        return args[2][:_MAX_VALUE].strip() if len(args) > 2 else ""
+    # location.assign/replace/window.open: read the first argument
     start = match.end()
     end = _skip(code, start, ",)")
     return code[start:min(end, start + _MAX_VALUE)].strip()
@@ -162,6 +187,10 @@ def find_open_redirect_sinks(code: str) -> list[RedirectSink]:
     out: list[RedirectSink] = []
     seen: set[tuple[str, str, str]] = set()
     for match in _REDIRECT_SINK_RE.finditer(code):
+        # A location object's ``.href`` is a navigation already claimed by the ``assign``/``call`` sinks;
+        # skip it here so it is never double-reported as a generic anchor href.
+        if match.group("anchorobj") and match.group("anchorobj") in _LOCATIONISH:
+            continue
         value = _sink_value(code, match)
         if not value:
             continue
@@ -172,7 +201,7 @@ def find_open_redirect_sinks(code: str) -> list[RedirectSink]:
         vicinity = code[max(0, match.start() - _MAX_LOOKBACK):match.start()] + value
         if _REDIRECT_GUARD_RE.search(vicinity):
             continue
-        stop = _skip(code, match.end(), ";\n" if match.group("assign") else ")")
+        stop = _skip(code, match.end(), ";\n" if _is_assignment(match) else ")")
         snippet = _snippet(code, match.start(), stop + 1)
         sink = RedirectSink(_sink_label(match), source, snippet)
         if sink.key not in seen:
