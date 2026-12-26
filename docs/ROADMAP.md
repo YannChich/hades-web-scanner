@@ -728,6 +728,28 @@ natively for Hades' Python CLI architecture — no code is copied.
   confidence" branch, since every `Finding` auto-sets a confidence). Next thin targets: `scanner/js_endpoints.py`
   edge branches and `scanner/output/history.py`/`checkpoint.py`/`attack_path.py` (~92–94%).)*
 
+> **Fresh backlog (added 2026-12-26, force-de-proposition).** With the 2026-12-25 client-side source→sink batch
+> fully shipped (open-redirect `pushState`/anchor breadth landed today), the only standing open items are the
+> ongoing coverage passes. These are the next high-value, in-scope, detection-first gaps a credible scanner is
+> expected to cover (verified absent on 2026-12-26), each low-FP and decomposable into commits. Detection-only by
+> default; any active step stays gated behind `--exploit`.
+
+- [ ] **Track-1 — `js_sinks` DOM-XSS sink breadth: `eval`/`Function`/`setTimeout`-string + `jQuery` HTML helpers.**
+  The static DOM-XSS pass covers `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`/`.html()`. Extend
+  it — carefully, to stay low-FP — to the code-execution sinks fed a *tainted URL source*: `eval(...)`,
+  `new Function(...)`, `setTimeout`/`setInterval` called with a **string** first argument, and the jQuery
+  DOM-insertion helpers (`.append`/`.prepend`/`.before`/`.after`/`.replaceWith`) when fed a tainted source with no
+  sanitiser. Keep eval/Function as a *separate* CWE-95 code-injection finding (distinct from CWE-79) and keep the
+  same source-taint + one-hop + visible-guard discipline so an ordinary `setTimeout(fn, 100)` is never flagged.
+- [ ] **Track-1 — `js_sinks` DOM clobbering / `document.domain` write.** Flag a write to `document.domain` (relaxes
+  same-origin, a CSWSH/credential-sharing enabler, CWE-346/-1385) read statically from first-party code. Passive,
+  INFO/LOW, low-FP (only on an explicit `document.domain = …` assignment).
+- [ ] **Track-3 — client-side sink reporting: dedup `continue` reachability.** The `_scan_postmessage` and
+  `_scan_client_storage` dedup `continue`s in `js_recon` are currently unreachable (the upstream `js_sinks`
+  finders dedup on the same granularity), leaving two defensive lines untested. Either drive them with a crafted
+  multi-label case if one exists, or simplify the redundant per-scan dedup to the finder's own dedup — a tiny
+  accuracy/clarity cleanup with no behaviour change. Low priority.
+
 > **Fresh backlog (added 2026-12-24, force-de-proposition).**
 
 - [x] **Track-3 — per-page CSP.** The crawl keeps bodies only, so `sri_check` applies the home page's header to every
