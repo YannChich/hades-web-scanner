@@ -130,6 +130,13 @@ class TestSarifExport:
         assert path and path.endswith(".sarif")
         json.loads(open(path, encoding="utf-8").read())
 
+    def test_generate_returns_none_on_write_error(self, tmp_path):
+        from scanner.output.report_sarif import generate_sarif
+
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x")
+        assert generate_sarif(self._findings(), "http://t", output_path=str(blocker / "sub")) is None
+
 
 class TestScorer:
     def test_no_findings_is_100(self):
@@ -372,6 +379,19 @@ class TestReportJsonContract:
         assert data["findings_count"]["info"] == 1
         assert len(data["findings"]) == 3
 
+    def test_returns_none_on_write_error(self, tmp_path, monkeypatch):
+        # A write failure (OSError while serialising) must return None, never abort the scan.
+        from scanner.output import report_json
+
+        def _boom(*a, **k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(report_json.json, "dump", _boom)
+        out = report_json.generate_json(
+            [Finding("xxe_detect", "XXE", "d", Severity.HIGH)], "http://t.test", 50,
+            output_path=str(tmp_path))
+        assert out is None
+
     def test_components_block_embedded(self, tmp_path):
         import json
 
@@ -606,6 +626,24 @@ class TestReportMarkdown:
         info = Finding("robots_txt", "robots.txt Found", "present", Severity.INFO, "", {})
         md = build_markdown([info], "https://example.com", 100)
         assert "No actionable" in md
+
+    def test_cvss_and_per_finding_retest_rows_rendered(self):
+        # A representative CVSS score and a per-finding retest label each render their own row.
+        from scanner.output.report_md import build_markdown
+
+        f = Finding("ssrf_detect", "SSRF", "d", Severity.HIGH, "Fix.",
+                    {"retest": "new"}, cvss=9.1, verified=True, verification="OOB callback")
+        md = build_markdown([f], "https://example.com", 40)
+        assert "| CVSS | 9.1 |" in md
+        assert "| Retest | 🆕 new |" in md
+
+    def test_generate_md_returns_none_on_write_error(self, tmp_path):
+        from scanner.output.report_md import generate_md
+
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x")
+        out = generate_md(self._findings(), "https://example.com", 62, output_path=str(blocker / "sub"))
+        assert out is None
 
     def test_pipe_in_value_is_escaped(self):
         from scanner.output.report_md import build_markdown
@@ -888,6 +926,15 @@ class TestReportCSV:
         assert p and p.endswith(".csv")
         rows = list(csv.DictReader(open(p, encoding="utf-8", newline="")))
         assert len(rows) == 3 and rows[0]["severity"] == "critical"
+
+    def test_generate_csv_returns_none_on_write_error(self, tmp_path):
+        # A regular file where a directory is expected → makedirs raises; reporting must not abort.
+        from scanner.output.report_csv import generate_csv
+
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x")
+        assert generate_csv(self._findings(), "https://example.com",
+                            output_path=str(blocker / "sub")) is None
 
 
 class TestLogger:
