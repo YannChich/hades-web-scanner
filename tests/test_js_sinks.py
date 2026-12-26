@@ -60,7 +60,54 @@ class TestOpenRedirect:
     def test_window_name_source(self):
         assert _redirect("location.href = window.name") == [("location.href=", "window.name")]
 
+    # --- history.pushState / replaceState (the URL is the 3rd argument) ---
+
+    def test_history_pushstate_tainted_third_arg(self):
+        code = 'var u = location.hash.slice(1); history.pushState({}, "", u);'
+        assert _redirect(code) == [("history.pushState", "location.hash")]
+
+    def test_history_replacestate_tainted(self):
+        assert _redirect('history.replaceState(null, "", location.search)') == \
+            [("history.replaceState", "location.search")]
+
+    def test_window_history_pushstate_prefix(self):
+        assert _redirect('window.history.pushState(s, "", document.referrer)') == \
+            [("history.pushState", "document.referrer")]
+
+    # --- dynamically-set anchor href / formAction ---
+
+    def test_anchor_href_assignment_tainted(self):
+        assert _redirect("a.href = location.hash.slice(1)") == [("anchor.href=", "location.hash")]
+
+    def test_anchor_formaction_tainted(self):
+        code = 'btn.formAction = new URLSearchParams(location.search).get("next")'
+        assert _redirect(code) == [("anchor.formAction=", "URLSearchParams")]
+
+    def test_anchor_lowercase_formaction_normalised(self):
+        assert _redirect("el.formaction = document.referrer") == [("anchor.formAction=", "document.referrer")]
+
+    def test_anchor_one_variable_hop(self):
+        assert _redirect("var u = window.name; g(); link.href = u;") == [("anchor.href=", "window.name")]
+
+    def test_bare_location_href_not_double_reported_as_anchor(self):
+        # location.href= is claimed by the location sink, never also reported as a generic anchor href.
+        assert _redirect("location.href = location.hash") == [("location.href=", "location.hash")]
+
     # --- low-FP: these must NOT flag ---
+
+    def test_pushstate_static_url_not_flagged(self):
+        assert _redirect('history.pushState({}, "", "/home")') == []
+
+    def test_pushstate_guarded_suppresses(self):
+        code = 'var u=location.hash; if(u.startsWith("/")) history.pushState({}, "", u);'
+        assert _redirect(code) == []
+
+    def test_anchor_href_static_not_flagged(self):
+        assert _redirect('a.href = "/static/page"') == []
+
+    def test_anchor_href_guarded_suppresses(self):
+        code = 'var u=location.hash; if(u.startsWith("/")) a.href = u;'
+        assert _redirect(code) == []
 
     def test_static_target_not_flagged(self):
         assert _redirect('location.href = "/dashboard"') == []
