@@ -4,6 +4,53 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-27 (Hades repère deux nouvelles familles de pièges dans le JavaScript des sites)
+
+Tout a été testé avec de faux morceaux de code sur la machine ; rien n'a été lancé contre un vrai site.
+Hades ne fait que *lire* le code du site, il n'exécute rien et n'envoie rien.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades détecte maintenant les insertions de contenu HTML faites avec jQuery** (les commandes
+  `append`, `prepend`, `before`, `after`, `replaceWith`). Beaucoup de sites utilisent la bibliothèque
+  jQuery pour ajouter du contenu dans une page. Si ce contenu vient d'une valeur qu'un attaquant peut
+  choisir (par exemple le texte après le `#` dans un lien), un pirate peut faire exécuter son propre code
+  dans le navigateur de la victime. Hades signalait déjà `innerHTML` et `.html()` ; il couvre désormais
+  aussi ces cinq commandes jQuery.
+- **J'ai fait attention à ne pas crier au loup pour rien.** Les mêmes mots (`append`, etc.) existent aussi
+  en JavaScript « natif », mais là ils ajoutent du simple texte, pas du HTML — donc ce n'est pas dangereux.
+  Hades ne lève l'alerte que quand il reconnaît que c'est bien la version jQuery (`$(...)` ou `jQuery(...)`),
+  pour éviter les fausses alertes.
+- **Hades repère maintenant une faille plus grave encore : le code qui se transforme en programme.** Trois
+  commandes (`eval`, `new Function`, et `setTimeout`/`setInterval` quand on leur passe du *texte*) prennent
+  une chaîne de caractères et l'exécutent comme un vrai programme. Si cette chaîne vient d'une entrée non
+  fiable, l'attaquant peut faire tourner n'importe quel code chez la victime — c'est encore plus puissant
+  qu'une injection HTML classique. Hades en fait une alerte à part (famille « CWE-95 »).
+- **Là aussi, zéro fausse alerte inutile.** Un `setTimeout` à qui on passe une vraie fonction (le cas
+  normal et sûr) n'est jamais signalé : seul le cas où on lui passe du texte compte. Et seul un vrai
+  contrôle (liste blanche d'adresses autorisées, ou le passage à `JSON.parse`) fait taire l'alerte — un
+  simple nettoyage cosmétique de la chaîne ne suffit pas, car il ne protège pas vraiment contre `eval`.
+
+**Les mots nouveaux**
+
+- **jQuery** : une bibliothèque JavaScript très répandue qui simplifie la manipulation des pages web.
+- **CWE-79 (XSS côté navigateur)** : faire exécuter du code pirate en injectant du HTML dans la page.
+- **CWE-95 (injection de code)** : faire exécuter du code pirate en lui faisant passer directement du texte
+  interprété comme un programme (`eval`…) — plus direct et plus puissant que l'injection HTML.
+- **`eval` / `new Function`** : des commandes JavaScript qui transforment du texte en programme exécutable.
+
+**Pourquoi ça compte**
+
+Un scanner crédible doit couvrir *toutes* les façons dont une entrée non fiable peut finir par exécuter du
+code dans le navigateur. En ajoutant les insertions jQuery et les trois sinks d'exécution de code, Hades
+comble deux angles morts classiques (ce que vérifient Burp ou nuclei) tout en gardant très peu de fausses
+alertes — ce qui est exactement ce qui rend un rapport utile à un pentester.
+
+**La suite**
+
+Ajouter la détection d'une écriture sur `document.domain` (qui relâche la barrière de sécurité entre sites),
+puis continuer à renforcer la couverture de tests des modules les plus fins.
+
 ## 2026-12-26 (Hades repère deux nouvelles façons de détourner la navigation d'un site)
 
 Tout a été testé avec de faux morceaux de code sur la machine ; rien n'a été lancé contre un vrai site.

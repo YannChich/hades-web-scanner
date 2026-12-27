@@ -734,13 +734,21 @@ natively for Hades' Python CLI architecture — no code is copied.
 > expected to cover (verified absent on 2026-12-26), each low-FP and decomposable into commits. Detection-only by
 > default; any active step stays gated behind `--exploit`.
 
-- [ ] **Track-1 — `js_sinks` DOM-XSS sink breadth: `eval`/`Function`/`setTimeout`-string + `jQuery` HTML helpers.**
+- [x] **Track-1 — `js_sinks` DOM-XSS sink breadth: `eval`/`Function`/`setTimeout`-string + `jQuery` HTML helpers.**
   The static DOM-XSS pass covers `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`/`.html()`. Extend
   it — carefully, to stay low-FP — to the code-execution sinks fed a *tainted URL source*: `eval(...)`,
   `new Function(...)`, `setTimeout`/`setInterval` called with a **string** first argument, and the jQuery
   DOM-insertion helpers (`.append`/`.prepend`/`.before`/`.after`/`.replaceWith`) when fed a tainted source with no
   sanitiser. Keep eval/Function as a *separate* CWE-95 code-injection finding (distinct from CWE-79) and keep the
   same source-taint + one-hop + visible-guard discipline so an ordinary `setTimeout(fn, 100)` is never flagged.
+  *(Shipped 2026-12-27: the jQuery insertion helpers joined `_XSS_SINK_RE` as CWE-79 HTML sinks, but gated on a
+  jQuery-style receiver (`$(…)`/`jQuery(…)`/`$ident`, optionally through a method chain) so a native
+  `el.append(string)` — which inserts text, not HTML — is never flagged. The code-execution sinks became a new
+  `find_code_injection_sinks` finder + a separate CWE-95 `js_recon` finding: `eval`, `new Function` (its body is
+  the last argument), and `setTimeout`/`setInterval` only when the first argument is a *string* (an inline
+  function/arrow callback is skipped). The code-injection guard is deliberately narrow — only an explicit
+  allowlist/validator or a switch to `JSON.parse`, since string-munging like `.replace('#','')` does not
+  neutralise `eval`. Same taint + one-hop discipline. +27 tests, suite 2046 → 2072.)*
 - [ ] **Track-1 — `js_sinks` DOM clobbering / `document.domain` write.** Flag a write to `document.domain` (relaxes
   same-origin, a CSWSH/credential-sharing enabler, CWE-346/-1385) read statically from first-party code. Passive,
   INFO/LOW, low-FP (only on an explicit `document.domain = …` assignment).
@@ -914,6 +922,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-27 — **`js_sinks` sink breadth: jQuery insertion helpers (CWE-79) + code-injection sinks (CWE-95) — suite
+  2046 → 2072.** The static DOM-XSS pass now flags the jQuery DOM-insertion helpers
+  (`append`/`prepend`/`before`/`after`/`replaceWith`), gated on a jQuery-style receiver so native `Element.append`
+  (text, not HTML) is not a false positive. A new `find_code_injection_sinks` finder + a separate CWE-95 `js_recon`
+  finding cover `eval`, `new Function` (body = last arg) and string-form `setTimeout`/`setInterval` (inline
+  function/arrow callbacks skipped), with a narrow allowlist/`JSON.parse`-only guard. +27 tests.
 - 2026-12-26 — **Test-coverage hardening, output renderers (Track-3, ongoing) — suite 2041 → 2046.** Covered the
   write-failure (return-None, never-raise) paths of `report_json`/`report_csv`/`report_sarif`/`report_md` and the
   per-finding CVSS + retest rows in the Markdown report: `report_json`, `report_csv`, `report_sarif` → 100%,
