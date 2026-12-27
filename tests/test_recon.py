@@ -2921,6 +2921,29 @@ class TestJsRecon:
         eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
         assert not any(f.title.startswith("document.domain Write") for f in js_recon.run(eng))
 
+    def test_code_injection_coarse_dedup_same_sink_source(self):
+        # Two eval sinks with the same (sink, source) but different snippets collapse to one hit.
+        from scanner.recon.js_recon import _scan_code_injection
+
+        findings = _scan_code_injection({"s": "eval(location.hash);eval(location.hash /*x*/);"})
+        assert findings[0].raw["count"] == 1
+
+    def test_code_injection_evidence_overflow(self):
+        from scanner.recon.js_recon import _scan_code_injection
+
+        toks = ["location.hash", "location.search", "location.href", "document.referrer",
+                "document.URL", "document.documentURI", "window.name"]
+        code = ";".join([f"eval({t})" for t in toks] + [f"new Function({t})" for t in toks])
+        finding = _scan_code_injection({"s": code})[0]
+        assert finding.raw["count"] == 14 and "more" in str(finding.raw["evidence"][-1])
+
+    def test_document_domain_evidence_overflow(self):
+        from scanner.recon.js_recon import _scan_document_domain
+
+        code = ";".join(f'document.domain="d{i}"' for i in range(13))
+        finding = _scan_document_domain({"s": code})[0]
+        assert finding.raw["count"] == 13 and "more" in str(finding.raw["evidence"][-1])
+
     def test_library_scripts_excluded_from_sink_scan(self):
         """A published library build is skipped: its client-side sinks say nothing about this site."""
         from scanner.recon import js_recon

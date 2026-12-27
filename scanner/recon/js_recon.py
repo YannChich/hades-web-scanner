@@ -453,13 +453,10 @@ def _scan_client_storage(sources: dict[str, str]) -> list[Finding]:
     """Security-sensitive values (token/JWT/API key) the code writes to local/sessionStorage (CWE-922)."""
     lines: list[str] = []
     hits: list[dict[str, object]] = []
-    seen: set[tuple[str, str, str]] = set()
+    # find_sensitive_storage_writes already dedups per script on (store, key) — the same granularity
+    # reported here — and labels are unique, so no extra per-scan dedup is needed.
     for label, code in sources.items():
         for write in find_sensitive_storage_writes(code):
-            dedup = (write.store, write.key, label)
-            if dedup in seen:
-                continue
-            seen.add(dedup)
             hits.append({"store": write.store, "key": write.key, "where": label, "snippet": write.snippet})
             lines.append(f"{write.store}['{write.key}']  ({label}): {write.snippet}")
     if not hits:
@@ -494,13 +491,10 @@ def _scan_document_domain(sources: dict[str, str]) -> list[Finding]:
     """Explicit document.domain writes — a deliberate same-origin relaxation (CWE-1385/-346)."""
     lines: list[str] = []
     hits: list[dict[str, object]] = []
-    seen: set[tuple[str, str]] = set()
+    # find_document_domain_writes already dedups per script on the snippet, and labels are unique, so
+    # no extra per-scan dedup is needed.
     for label, code in sources.items():
         for write in find_document_domain_writes(code):
-            dedup = (write.snippet, label)
-            if dedup in seen:
-                continue
-            seen.add(dedup)
             hits.append({"value": write.value, "where": label, "snippet": write.snippet})
             lines.append(f"document.domain = {write.value}  ({label})")
     if not hits:
@@ -536,13 +530,10 @@ def _scan_postmessage(sources: dict[str, str]) -> list[Finding]:
     """window 'message' handlers that act on event.data without checking event.origin (CWE-346)."""
     lines: list[str] = []
     hits: list[dict[str, object]] = []
-    seen: set[tuple[str, str, str]] = set()
+    # find_unsafe_message_handlers already dedups per script on (registration, snippet) — the same
+    # granularity reported here — and labels are unique, so no extra per-scan dedup is needed.
     for label, code in sources.items():
         for handler in find_unsafe_message_handlers(code):
-            dedup = (handler.registration, handler.snippet, label)
-            if dedup in seen:
-                continue
-            seen.add(dedup)
             hits.append({"registration": handler.registration, "param": handler.param,
                          "where": label, "snippet": handler.snippet})
             lines.append(f"{handler.registration} (param {handler.param})  ({label}): {handler.snippet}")
