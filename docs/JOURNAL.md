@@ -30,6 +30,14 @@ Hades ne fait que *lire* le code du site, il n'exécute rien et n'envoie rien.
   normal et sûr) n'est jamais signalé : seul le cas où on lui passe du texte compte. Et seul un vrai
   contrôle (liste blanche d'adresses autorisées, ou le passage à `JSON.parse`) fait taire l'alerte — un
   simple nettoyage cosmétique de la chaîne ne suffit pas, car il ne protège pas vraiment contre `eval`.
+- **Hades signale aussi quand un site « baisse sa garde » entre ses sous-domaines (`document.domain`).**
+  Certains sites écrivent `document.domain = "exemple.com"` pour que `a.exemple.com` et `b.exemple.com`
+  puissent se parler. Le problème : si un pirate contrôle un seul sous-domaine (ou prend le contrôle d'un
+  service oublié dessus), il peut alors fouiller dans la page et prendre la main sur la session de la
+  victime. Hades ne lève l'alerte que sur une vraie écriture, jamais sur une simple lecture ou comparaison.
+- **Enfin, un petit nettoyage de qualité.** J'ai supprimé quelques lignes de code « mortes » (du code anti-
+  doublons qui ne servait jamais) dans la partie qui rédige les alertes. Résultat : ce fichier est
+  maintenant testé à 100 %, ce qui veut dire qu'aucune de ses lignes ne passe plus sans vérification.
 
 **Les mots nouveaux**
 
@@ -38,18 +46,22 @@ Hades ne fait que *lire* le code du site, il n'exécute rien et n'envoie rien.
 - **CWE-95 (injection de code)** : faire exécuter du code pirate en lui faisant passer directement du texte
   interprété comme un programme (`eval`…) — plus direct et plus puissant que l'injection HTML.
 - **`eval` / `new Function`** : des commandes JavaScript qui transforment du texte en programme exécutable.
+- **`document.domain`** : un réglage qui relâche la « règle de même origine » du navigateur (la barrière qui
+  empêche normalement deux sites de se mélanger).
+- **Couverture de tests (100 %)** : la part du code qui est effectivement exécutée par au moins un test ;
+  à 100 %, aucune ligne n'est livrée sans avoir été vérifiée.
 
 **Pourquoi ça compte**
 
 Un scanner crédible doit couvrir *toutes* les façons dont une entrée non fiable peut finir par exécuter du
-code dans le navigateur. En ajoutant les insertions jQuery et les trois sinks d'exécution de code, Hades
-comble deux angles morts classiques (ce que vérifient Burp ou nuclei) tout en gardant très peu de fausses
-alertes — ce qui est exactement ce qui rend un rapport utile à un pentester.
+code dans le navigateur. En ajoutant les insertions jQuery, les trois sinks d'exécution de code et l'alerte
+`document.domain`, Hades comble des angles morts classiques (ce que vérifient Burp ou nuclei) tout en gardant
+très peu de fausses alertes — ce qui est exactement ce qui rend un rapport utile à un pentester.
 
 **La suite**
 
-Ajouter la détection d'une écriture sur `document.domain` (qui relâche la barrière de sécurité entre sites),
-puis continuer à renforcer la couverture de tests des modules les plus fins.
+Continuer à renforcer la couverture de tests des modules les plus fins (les sondes « live » de GraphQL, les
+cas limites de `js_endpoints`), et proposer de nouvelles détections côté client au prochain passage.
 
 ## 2026-12-26 (Hades repère deux nouvelles façons de détourner la navigation d'un site)
 

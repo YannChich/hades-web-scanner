@@ -749,14 +749,20 @@ natively for Hades' Python CLI architecture — no code is copied.
   function/arrow callback is skipped). The code-injection guard is deliberately narrow — only an explicit
   allowlist/validator or a switch to `JSON.parse`, since string-munging like `.replace('#','')` does not
   neutralise `eval`. Same taint + one-hop discipline. +27 tests, suite 2046 → 2072.)*
-- [ ] **Track-1 — `js_sinks` DOM clobbering / `document.domain` write.** Flag a write to `document.domain` (relaxes
+- [x] **Track-1 — `js_sinks` DOM clobbering / `document.domain` write.** Flag a write to `document.domain` (relaxes
   same-origin, a CSWSH/credential-sharing enabler, CWE-346/-1385) read statically from first-party code. Passive,
-  INFO/LOW, low-FP (only on an explicit `document.domain = …` assignment).
-- [ ] **Track-3 — client-side sink reporting: dedup `continue` reachability.** The `_scan_postmessage` and
+  INFO/LOW, low-FP (only on an explicit `document.domain = …` assignment). *(Shipped 2026-12-27:
+  `find_document_domain_writes` flags only an explicit `document.domain = …` assignment — never a read or an
+  `===` comparison — and `js_recon` reports it LOW, CWE-1385, A05, explaining the sibling-subdomain scripting
+  risk. +7 tests.)*
+- [x] **Track-3 — client-side sink reporting: dedup `continue` reachability.** The `_scan_postmessage` and
   `_scan_client_storage` dedup `continue`s in `js_recon` are currently unreachable (the upstream `js_sinks`
   finders dedup on the same granularity), leaving two defensive lines untested. Either drive them with a crafted
   multi-label case if one exists, or simplify the redundant per-scan dedup to the finder's own dedup — a tiny
-  accuracy/clarity cleanup with no behaviour change. Low priority.
+  accuracy/clarity cleanup with no behaviour change. Low priority. *(Shipped 2026-12-27: removed the redundant
+  per-scan dedup from `_scan_postmessage`, `_scan_client_storage` and `_scan_document_domain` (same granularity
+  as their finders, unique labels → dead `continue`s). The coarser-key scans keep their meaningful dedup, now
+  covered by tests; `js_recon` reaches 100% coverage.)*
 
 > **Fresh backlog (added 2026-12-24, force-de-proposition).**
 
@@ -922,12 +928,15 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
-- 2026-12-27 — **`js_sinks` sink breadth: jQuery insertion helpers (CWE-79) + code-injection sinks (CWE-95) — suite
-  2046 → 2072.** The static DOM-XSS pass now flags the jQuery DOM-insertion helpers
-  (`append`/`prepend`/`before`/`after`/`replaceWith`), gated on a jQuery-style receiver so native `Element.append`
-  (text, not HTML) is not a false positive. A new `find_code_injection_sinks` finder + a separate CWE-95 `js_recon`
-  finding cover `eval`, `new Function` (body = last arg) and string-form `setTimeout`/`setInterval` (inline
-  function/arrow callbacks skipped), with a narrow allowlist/`JSON.parse`-only guard. +27 tests.
+- 2026-12-27 — **`js_sinks` client-side sink breadth: jQuery helpers (CWE-79), code injection (CWE-95),
+  `document.domain` (CWE-1385) + a dedup cleanup — suite 2046 → 2082.** The static DOM-XSS pass now flags the
+  jQuery DOM-insertion helpers (`append`/`prepend`/`before`/`after`/`replaceWith`), gated on a jQuery-style
+  receiver so native `Element.append` (text, not HTML) is not a false positive. A new `find_code_injection_sinks`
+  finder + a separate CWE-95 `js_recon` finding cover `eval`, `new Function` (body = last arg) and string-form
+  `setTimeout`/`setInterval` (inline function/arrow callbacks skipped), with a narrow allowlist/`JSON.parse`-only
+  guard. `find_document_domain_writes` flags an explicit `document.domain = …` assignment (LOW, CWE-1385) as a
+  same-origin relaxation. Finally, removed the unreachable per-scan dedup from the snippet-granularity sink
+  reports, taking `js_recon` to 100% coverage. +36 tests total.
 - 2026-12-26 — **Test-coverage hardening, output renderers (Track-3, ongoing) — suite 2041 → 2046.** Covered the
   write-failure (return-None, never-raise) paths of `report_json`/`report_csv`/`report_sarif`/`report_md` and the
   per-finding CVSS + retest rows in the Markdown report: `report_json`, `report_csv`, `report_sarif` → 100%,
