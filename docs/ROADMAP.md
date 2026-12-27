@@ -727,6 +727,12 @@ natively for Hades' Python CLI architecture — no code is copied.
   `report_sarif` → 100%, `report_md` → 98% (its one residual line is an unreachable "verified without
   confidence" branch, since every `Finding` auto-sets a confidence). Next thin targets: `scanner/js_endpoints.py`
   edge branches and `scanner/output/history.py`/`checkpoint.py`/`attack_path.py` (~92–94%).)*
+  *(2026-12-27: lifted all three named `scanner/output/*` renderers to 100% — `history.py` 92→100% (fp fallback,
+  `_first_seen_map` skip, load/save I/O errors, non-dict `raw` guard), `checkpoint.py` 93→100% (restore skip of a
+  corrupt entry, `_flush`/`clear` OSError swallow) and `attack_path.py` 94→100% (INFO-step keep, poc/path command
+  fallbacks, `engage` roll-up exclusion, the console render). `js_recon` also reached 100% after the dedup
+  cleanup. The only remaining thin target is `scanner/js_endpoints.py` (98%): a handful of deep parser defensive
+  branches and the two result-cap overflow logs — low value, left for a future pass to keep tests non-brittle.)*
 
 > **Fresh backlog (added 2026-12-26, force-de-proposition).** With the 2026-12-25 client-side source→sink batch
 > fully shipped (open-redirect `pushState`/anchor breadth landed today), the only standing open items are the
@@ -928,6 +934,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-27 — **Test-coverage hardening, output renderers (Track-3, ongoing) — suite 2082 → 2096.** Lifted the
+  three remaining sub-95% output modules to 100%: `history.py` (fp fallback, `_first_seen_map` skip, load/save
+  I/O-error branches, non-dict `raw` guard), `checkpoint.py` (corrupt-entry restore skip, `_flush`/`clear` OSError
+  swallow) and `attack_path.py` (INFO-step keep, poc/path command fallbacks, `engage` roll-up exclusion, console
+  render). No scan-behaviour change.
 - 2026-12-27 — **`js_sinks` client-side sink breadth: jQuery helpers (CWE-79), code injection (CWE-95),
   `document.domain` (CWE-1385) + a dedup cleanup — suite 2046 → 2082.** The static DOM-XSS pass now flags the
   jQuery DOM-insertion helpers (`append`/`prepend`/`before`/`after`/`replaceWith`), gated on a jQuery-style

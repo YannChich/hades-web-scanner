@@ -35,9 +35,13 @@ Hades ne fait que *lire* le code du site, il n'exécute rien et n'envoie rien.
   puissent se parler. Le problème : si un pirate contrôle un seul sous-domaine (ou prend le contrôle d'un
   service oublié dessus), il peut alors fouiller dans la page et prendre la main sur la session de la
   victime. Hades ne lève l'alerte que sur une vraie écriture, jamais sur une simple lecture ou comparaison.
-- **Enfin, un petit nettoyage de qualité.** J'ai supprimé quelques lignes de code « mortes » (du code anti-
-  doublons qui ne servait jamais) dans la partie qui rédige les alertes. Résultat : ce fichier est
-  maintenant testé à 100 %, ce qui veut dire qu'aucune de ses lignes ne passe plus sans vérification.
+- **Enfin, un gros travail de fiabilité (tests).** J'ai supprimé quelques lignes de code « mortes » (du code
+  anti-doublons qui ne servait jamais) dans la partie qui rédige les alertes, puis j'ai ajouté les tests
+  manquants sur trois modules qui écrivent les rapports (l'historique des scans, la reprise d'un scan
+  interrompu, et le « chemin d'attaque »). Ces trois fichiers — plus celui des alertes côté navigateur — sont
+  désormais testés à 100 %. En clair : des parties du code qui ne s'exécutaient qu'en cas d'erreur (disque
+  plein, fichier abîmé…) sont maintenant vérifiées automatiquement, donc elles ne pourront plus casser en
+  silence.
 
 **Les mots nouveaux**
 
