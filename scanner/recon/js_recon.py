@@ -25,6 +25,7 @@ from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
 from scanner.js_endpoints import Endpoint
 from scanner.js_sinks import (
+    find_code_injection_sinks,
     find_dom_xss_sinks,
     find_open_redirect_sinks,
     find_sensitive_storage_writes,
@@ -405,6 +406,48 @@ def _scan_dom_xss(sources: dict[str, str]) -> list[Finding]:
     )]
 
 
+def _scan_code_injection(sources: dict[str, str]) -> list[Finding]:
+    """DOM code injection: an attacker-influenced URL reaching eval/Function/string-timer, read statically."""
+    lines: list[str] = []
+    hits: list[dict[str, object]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for label, code in sources.items():
+        for sink in find_code_injection_sinks(code):
+            dedup = (sink.sink, sink.source, label)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            hits.append({"sink": sink.sink, "source": sink.source, "where": label, "snippet": sink.snippet})
+            lines.append(f"{sink.sink}() ← {sink.source}  ({label}): {sink.snippet}")
+    if not hits:
+        return []
+    evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
+    if len(lines) > _MAX_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_EVIDENCE} more"))
+    return [Finding(
+        module=MODULE,
+        title=f"Potential DOM Code Injection Sink in JavaScript ({len(hits)})",
+        description=(
+            "The site's own JavaScript takes a value an attacker can control (a URL fragment or query "
+            "string, document.referrer, window.name) and runs it as code — eval(), new Function(), or a "
+            "setTimeout/setInterval called with a string first argument — with no visible validation "
+            "between. If that path is reachable, a crafted URL executes arbitrary attacker script in the "
+            "victim's browser (DOM-based code injection — stronger than markup-only XSS). This is a static "
+            "lead read from the code, not confirmed execution: "
+            + "; ".join(lines[:15]) + (" …" if len(lines) > 15 else "")),
+        severity=Severity.MEDIUM,
+        recommendation=(
+            "Never pass untrusted input to eval, new Function, or a string-form setTimeout/setInterval. "
+            "Parse data with JSON.parse, pass a real function (not a string) to timers, and dispatch on a "
+            "fixed allowlist of actions; add a strict Content-Security-Policy that forbids 'unsafe-eval'."),
+        cwe="CWE-95",
+        owasp="A03:2021 Injection",
+        mitre=["T1059.007"],
+        raw={"sinks": hits[:_MAX_LISTED], "count": len(hits), "confidence": "medium",
+             "attack": "T1059.007 JavaScript", "evidence": evidence},
+    )]
+
+
 def _scan_client_storage(sources: dict[str, str]) -> list[Finding]:
     """Security-sensitive values (token/JWT/API key) the code writes to local/sessionStorage (CWE-922)."""
     lines: list[str] = []
@@ -525,6 +568,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     own = _first_party_sources(engine)
     findings.extend(_scan_open_redirect(own))
     findings.extend(_scan_dom_xss(own))
+    findings.extend(_scan_code_injection(own))
     findings.extend(_scan_postmessage(own))
     findings.extend(_scan_client_storage(own))
     _order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}

@@ -2868,6 +2868,23 @@ class TestJsRecon:
         eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
         assert not any(f.title.startswith("Potential DOM XSS") for f in js_recon.run(eng))
 
+    def test_code_injection_sink_from_hash(self):
+        from scanner.recon import js_recon
+
+        code = "var payload = location.hash.slice(1); eval(payload);"
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("Potential DOM Code Injection"))
+        assert finding.severity.value == "medium" and finding.cwe == "CWE-95"
+        assert finding.owasp.startswith("A03") and finding.mitre == ["T1059.007"]
+        assert finding.raw["count"] == 1 and finding.raw["sinks"][0]["sink"] == "eval"
+
+    def test_code_injection_function_callback_not_flagged(self):
+        from scanner.recon import js_recon
+
+        code = "setTimeout(function(){ render(location.hash); }, 100);"
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        assert not any(f.title.startswith("Potential DOM Code Injection") for f in js_recon.run(eng))
+
     def test_sensitive_storage_write_flagged(self):
         from scanner.recon import js_recon
 
