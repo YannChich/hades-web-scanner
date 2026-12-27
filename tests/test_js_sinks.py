@@ -205,7 +205,32 @@ class TestDomXss:
     def test_jquery_html(self):
         assert _xss('$("#x").html(decodeURIComponent(location.hash))') == [(".html()", "location.hash")]
 
+    def test_jquery_append_from_hash(self):
+        assert _xss('$("#x").append(location.hash)') == [(".append()", "location.hash")]
+
+    def test_jquery_prepend_one_hop(self):
+        assert _xss("var h = location.search; $el.prepend(h)") == [(".prepend()", "location.search")]
+
+    def test_jquery_replacewith_referrer(self):
+        assert _xss('$("#x").replaceWith(document.referrer)') == [(".replaceWith()", "document.referrer")]
+
+    def test_jquery_insertion_through_chain(self):
+        assert _xss('$("#x").find(".y").after(location.hash)') == [(".after()", "location.hash")]
+
+    def test_jquery_before_from_window_name(self):
+        assert _xss('jQuery("#x").before(window.name)') == [(".before()", "window.name")]
+
     # --- low-FP ---
+
+    def test_native_append_text_not_flagged(self):
+        # Element.append(string) inserts text, not HTML — only the jQuery variant parses HTML.
+        assert _xss("el.append(location.hash)") == []
+
+    def test_jquery_append_sanitizer_suppresses(self):
+        assert _xss('$("#x").append(DOMPurify.sanitize(location.hash))') == []
+
+    def test_jquery_append_static_not_flagged(self):
+        assert _xss('$("#x").append("<b>hi</b>")') == []
 
     def test_dompurify_sanitizer_suppresses(self):
         assert _xss("el.innerHTML = DOMPurify.sanitize(location.hash)") == []

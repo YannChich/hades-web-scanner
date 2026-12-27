@@ -15,8 +15,13 @@ the aim is a low-false-positive lead for a human tester, not a proof):
   attacker-influenced source (``location.hash``/``search``/``href``, ``URLSearchParams`` over the location,
   ``document.referrer``, ``window.name``), with no visible allowlist/scheme check between source and sink.
 * **DOM-based XSS** (CWE-79): an attacker-influenced URL source reaching an HTML-execution sink
-  (``innerHTML``/``outerHTML``, ``insertAdjacentHTML``, ``document.write``, jQuery ``.html(…)``) with no
+  (``innerHTML``/``outerHTML``, ``insertAdjacentHTML``, ``document.write``, jQuery ``.html(…)`` and the
+  jQuery DOM-insertion helpers ``append``/``prepend``/``before``/``after``/``replaceWith``) with no
   visible sanitiser between — a static companion to the browser-driven ``dom_xss`` pass.
+* **DOM code injection** (CWE-95): a tainted URL source reaching a code-execution sink — ``eval(…)``,
+  ``new Function(…)`` or a ``setTimeout``/``setInterval`` whose *first argument is a string* — with the
+  same one-hop / visible-guard discipline. Kept separate from the HTML sinks because it is a distinct
+  weakness (arbitrary script, not just markup).
 * **Missing postMessage origin check** (CWE-346): a ``window`` ``"message"`` event handler that reads
   ``event.data`` (so it acts on the message) but never looks at ``event.origin``, so a page on any origin
   can drive it.
@@ -219,13 +224,23 @@ def find_open_redirect_sinks(code: str) -> list[RedirectSink]:
 # on any script whether or not the page was crawled. Low-FP by design — a visible sanitiser suppresses it.
 
 # Where a string becomes live HTML. innerHTML/outerHTML assignment, insertAdjacentHTML (2nd arg is the
-# HTML), document.write/writeln (1st arg) and jQuery ``.html(…)`` (1st arg). eval/Function are left out:
-# they are a different weakness (code injection, CWE-95) and too common to flag without more context.
+# HTML), document.write/writeln (1st arg), jQuery ``.html(…)`` (1st arg) and the jQuery DOM-insertion
+# helpers (``append``/``prepend``/``before``/``after``/``replaceWith``, 1st arg). eval/Function and a
+# string-argument ``setTimeout``/``setInterval`` are a *different* weakness (code injection, CWE-95) and
+# live in ``find_code_injection_sinks`` below, not here.
+#
+# The insertion helpers (``append`` etc.) also exist as native DOM methods, where a string argument is
+# inserted as *text*, not HTML — so flagging a bare ``el.append(x)`` would be a false positive. The
+# ``jqins`` branch therefore requires a jQuery-style receiver (a ``$(…)`` / ``jQuery(…)`` call or a
+# ``$``-prefixed identifier, optionally through a method chain) so only the HTML-parsing jQuery variant is
+# matched. ``.html(…)`` needs no such guard (no native element exposes it).
 _XSS_SINK_RE = re.compile(
     r"\.\s*(?P<html>(?:inner|outer)HTML)\s*=(?![=>])"
     r"|\.\s*(?P<insert>insertAdjacentHTML)\s*\("
     r"|(?<![\w$.])(?P<write>document\s*\.\s*write(?:ln)?)\s*\("
     r"|\.\s*(?P<jq>html)\s*\("
+    r"|(?<![\w$.])(?:\$\s*\([^()]{0,200}\)|\$[\w$]*|jQuery\s*\([^()]{0,200}\))"
+    r"(?:\s*\.\s*[\w$]+\s*\([^()]{0,200}\))*\s*\.\s*(?P<jqins>append|prepend|before|after|replaceWith)\s*\("
 )
 
 # A visible output-sanitiser / safe-sink between source and sink suppresses the finding.
@@ -238,7 +253,7 @@ _XSS_GUARD_RE = re.compile(
 @dataclass(frozen=True)
 class XssSink:
     """One DOM-XSS sink fed an attacker-influenced value with no visible sanitiser, read statically."""
-    sink: str       # "innerHTML=" | "insertAdjacentHTML" | "document.write" | ".html()"
+    sink: str       # "innerHTML=" | "insertAdjacentHTML" | "document.write" | ".html()" | ".append()"
     source: str     # the tainted source, e.g. "location.hash"
     snippet: str
 
@@ -254,6 +269,8 @@ def _xss_sink_label(match: re.Match[str]) -> str:
         return "insertAdjacentHTML"
     if match.group("write"):
         return "document.write"
+    if match.group("jqins"):
+        return f".{match.group('jqins')}()"
     return ".html()"
 
 
