@@ -1443,6 +1443,36 @@ class TestCheckpoint:
         assert c.load() is False  # never raises
         assert c.pending(["m1"]) == ["m1"]
 
+    def test_restore_findings_skips_unreadable_entry(self, tmp_path):
+        from scanner.output import checkpoint as cp
+
+        c = cp.Checkpoint("http://t", "full", ["m1", "m2"], base=str(tmp_path))
+        # One module has a good entry, the other a corrupt one — the bad one is skipped, not fatal.
+        c._done = {"m1": [cp.serialize_finding(self._finding())], "m2": ["not-a-dict"]}
+        restored = c.restore_findings(["m1", "m2"])
+        assert [f.module for f in restored] == ["sqli_detect"]
+
+    def test_flush_write_failure_is_swallowed(self, tmp_path):
+        from scanner.output import checkpoint as cp
+
+        # A file where a parent directory should be, so mkdir in _flush raises OSError (logged, not raised).
+        (tmp_path / "clash").write_text("x", encoding="utf-8")
+        c = cp.Checkpoint("http://t", "full", ["m1"], base=str(tmp_path / "clash" / "sub"))
+        c.record("m1", [self._finding()])  # must not raise
+        assert not c.path.is_file()
+
+    def test_clear_unlink_failure_is_swallowed(self, tmp_path, monkeypatch):
+        from pathlib import Path
+
+        from scanner.output import checkpoint as cp
+
+        c = cp.Checkpoint("http://t", "full", ["m1"], base=str(tmp_path))
+        c.path.parent.mkdir(parents=True, exist_ok=True)
+        c.path.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: (_ for _ in ()).throw(OSError("nope")))
+        c.clear()  # must not raise
+        assert c._done == {}
+
     # -- engine integration --------------------------------------------------
 
     def test_engine_resume_runs_only_pending(self, tmp_path, monkeypatch):
