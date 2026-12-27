@@ -26,6 +26,7 @@ from scanner.engine import Finding, ScanEngine, Severity
 from scanner.js_endpoints import Endpoint
 from scanner.js_sinks import (
     find_code_injection_sinks,
+    find_document_domain_writes,
     find_dom_xss_sinks,
     find_open_redirect_sinks,
     find_sensitive_storage_writes,
@@ -489,6 +490,48 @@ def _scan_client_storage(sources: dict[str, str]) -> list[Finding]:
     )]
 
 
+def _scan_document_domain(sources: dict[str, str]) -> list[Finding]:
+    """Explicit document.domain writes — a deliberate same-origin relaxation (CWE-1385/-346)."""
+    lines: list[str] = []
+    hits: list[dict[str, object]] = []
+    seen: set[tuple[str, str]] = set()
+    for label, code in sources.items():
+        for write in find_document_domain_writes(code):
+            dedup = (write.snippet, label)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            hits.append({"value": write.value, "where": label, "snippet": write.snippet})
+            lines.append(f"document.domain = {write.value}  ({label})")
+    if not hits:
+        return []
+    evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
+    if len(lines) > _MAX_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_EVIDENCE} more"))
+    return [Finding(
+        module=MODULE,
+        title=f"document.domain Write Relaxes Same-Origin Policy ({len(hits)})",
+        description=(
+            "The site's own JavaScript assigns document.domain, which deliberately loosens the same-origin "
+            "policy so pages sharing the parent domain can script each other. Once set, any page on a "
+            "sibling subdomain — including one an attacker controls (via a subdomain takeover or a less "
+            "trusted service on the same parent domain) — can reach into this page's DOM, read its data and "
+            "drive its authenticated session. Browsers are deprecating this mechanism. Hades read the write "
+            "statically: "
+            + "; ".join(lines[:15]) + (" …" if len(lines) > 15 else "")),
+        severity=Severity.LOW,
+        recommendation=(
+            "Remove the document.domain assignment and use postMessage (with a strict origin allowlist) for "
+            "legitimate cross-frame communication instead. If it cannot be removed yet, scope the shared "
+            "parent domain to fully trusted subdomains only and set the Origin-Agent-Cluster header."),
+        cwe="CWE-1385",
+        owasp="A05:2021 Security Misconfiguration",
+        mitre=["T1185"],
+        raw={"writes": hits[:_MAX_LISTED], "count": len(hits), "confidence": "high",
+             "attack": "T1185 Browser Session Hijacking", "evidence": evidence},
+    )]
+
+
 def _scan_postmessage(sources: dict[str, str]) -> list[Finding]:
     """window 'message' handlers that act on event.data without checking event.origin (CWE-346)."""
     lines: list[str] = []
@@ -571,6 +614,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     findings.extend(_scan_code_injection(own))
     findings.extend(_scan_postmessage(own))
     findings.extend(_scan_client_storage(own))
+    findings.extend(_scan_document_domain(own))
     _order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     findings.sort(key=lambda f: _order.get(f.severity.value, 9))
     logger.info(f"js_recon: scanned {len(sources)} source(s), {len(findings)} finding(s)")

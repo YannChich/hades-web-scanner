@@ -27,6 +27,8 @@ the aim is a low-false-positive lead for a human tester, not a proof):
   can drive it.
 * **Sensitive data in Web Storage** (CWE-922): the code writes a token/JWT/API key into
   ``localStorage``/``sessionStorage``, where any XSS can read it and (for localStorage) it persists.
+* **``document.domain`` write** (CWE-1385/-346): the code assigns ``document.domain``, relaxing the
+  same-origin policy so any sibling subdomain — including an attacker-controlled one — can script the page.
 
 The parsers are intentionally lightweight — they tolerate minified and recovered (source-map) code and err
 toward reading *less* rather than inventing a finding.
@@ -380,6 +382,45 @@ def find_code_injection_sinks(code: str) -> list[CodeSink]:
         if sink.key not in seen:
             seen.add(sink.key)
             out.append(sink)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# document.domain write (same-origin relaxation)
+# ---------------------------------------------------------------------------
+#
+# Assigning ``document.domain`` deliberately loosens the same-origin policy so sibling subdomains can
+# script each other. It is a legacy cross-frame trick (browsers are phasing it out): once set, *any* page
+# on the shared parent domain — including one an attacker controls on a different subdomain — can reach
+# into this page, read its DOM and drive its session (CWE-1385 / CWE-346). Flagged only on an explicit
+# write, never on a read (``if (document.domain === …)``), so it is low-FP by construction.
+
+_DOCUMENT_DOMAIN_RE = re.compile(r"(?<![\w$.])document\s*\.\s*domain\s*=(?![=>])")
+
+
+@dataclass(frozen=True)
+class DomainWrite:
+    """One explicit ``document.domain = …`` assignment, read statically (same-origin relaxation)."""
+    value: str      # the assigned value, normalised and capped
+    snippet: str
+
+    @property
+    def key(self) -> str:
+        return self.snippet
+
+
+def find_document_domain_writes(code: str) -> list[DomainWrite]:
+    """Every explicit ``document.domain = …`` write in *code* (a same-origin relaxation)."""
+    out: list[DomainWrite] = []
+    seen: set[str] = set()
+    for match in _DOCUMENT_DOMAIN_RE.finditer(code):
+        start = match.end()
+        end = _skip(code, start, ";\n")
+        value = re.sub(r"\s+", " ", code[start:min(end, start + _MAX_VALUE)]).strip()
+        write = DomainWrite(value, _snippet(code, match.start(), end + 1))
+        if write.key not in seen:
+            seen.add(write.key)
+            out.append(write)
     return out
 
 

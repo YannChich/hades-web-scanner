@@ -2904,6 +2904,23 @@ class TestJsRecon:
         eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
         assert not any(f.title.startswith("Sensitive Data Stored") for f in js_recon.run(eng))
 
+    def test_document_domain_write_flagged(self):
+        from scanner.recon import js_recon
+
+        code = 'document.domain = "example.com";'
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("document.domain Write"))
+        assert finding.severity.value == "low" and finding.cwe == "CWE-1385"
+        assert finding.owasp.startswith("A05") and finding.mitre == ["T1185"]
+        assert finding.raw["count"] == 1 and finding.raw["writes"][0]["value"] == '"example.com"'
+
+    def test_document_domain_comparison_not_flagged(self):
+        from scanner.recon import js_recon
+
+        code = 'if (document.domain === "example.com") { run(); }'
+        eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
+        assert not any(f.title.startswith("document.domain Write") for f in js_recon.run(eng))
+
     def test_library_scripts_excluded_from_sink_scan(self):
         """A published library build is skipped: its client-side sinks say nothing about this site."""
         from scanner.recon import js_recon

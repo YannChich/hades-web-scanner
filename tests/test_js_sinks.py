@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scanner.js_sinks import (  # noqa: E402
     find_code_injection_sinks,
+    find_document_domain_writes,
     find_dom_xss_sinks,
     find_open_redirect_sinks,
     find_sensitive_storage_writes,
@@ -340,3 +341,24 @@ class TestSensitiveStorage:
     def test_dedup(self):
         assert len(find_sensitive_storage_writes(
             'localStorage.setItem("token",a);localStorage.token=b')) == 1
+
+
+def _domain(code):
+    return [w.value for w in find_document_domain_writes(code)]
+
+
+class TestDocumentDomain:
+    def test_explicit_write_flagged(self):
+        assert _domain('document.domain = "example.com"') == ['"example.com"']
+
+    def test_write_from_variable_flagged(self):
+        assert _domain("document.domain = parentDomain;") == ["parentDomain"]
+
+    def test_comparison_not_flagged(self):
+        assert _domain('if (document.domain === "a.com") {}') == []
+
+    def test_read_not_flagged(self):
+        assert _domain("var d = document.domain;") == []
+
+    def test_dedup_identical_writes(self):
+        assert len(find_document_domain_writes('document.domain="x";document.domain="x";')) == 1
