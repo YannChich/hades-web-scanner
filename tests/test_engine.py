@@ -353,6 +353,53 @@ class TestAttackPath:
         assert step["playbook"] == "performing-directory-traversal-testing"
         assert step["command"].startswith("curl ")
 
+    def test_info_severity_step_kept_for_keep_info_module(self):
+        from scanner.output.attack_path import build_attack_path
+
+        # An INFO finding from a KEEP_INFO module (port_scan) is still an attack-path step.
+        f = Finding("port_scan", "Open port 3306", "", Severity.INFO, raw={"port": 3306, "ip": "1.2.3.4"})
+        step = build_attack_path([f])[0]["steps"][0]
+        assert step["module"] == "port_scan" and step["command"] == "nmap -sV -p 3306 1.2.3.4"
+
+    def test_command_falls_back_to_poc(self):
+        from scanner.output.attack_path import build_attack_path
+
+        f = Finding("lfi_detect", "LFI", "", Severity.HIGH, raw={})
+        f.poc = "manual: traverse to /etc/passwd"
+        step = build_attack_path([f])[0]["steps"][0]
+        assert step["command"] == "manual: traverse to /etc/passwd"
+
+    def test_engage_rollup_is_not_a_step(self):
+        from scanner.output.attack_path import build_attack_path
+
+        # An 'engage' roll-up summary is a result, not an exploitation step.
+        f = Finding("engage", "Engagement summary", "", Severity.HIGH, raw={"engage_category": "result"})
+        assert build_attack_path([f]) == []
+
+    def test_command_built_from_path_and_base_url(self):
+        from scanner.output.attack_path import build_attack_path
+
+        f = Finding("lfi_detect", "LFI", "", Severity.HIGH, raw={"path": "admin/config"})
+        step = build_attack_path([f], base_url="https://t")[0]["steps"][0]
+        assert step["command"] == 'curl -sk "https://t/admin/config"'
+
+    def test_print_attack_path_no_op_when_empty(self, capsys):
+        from scanner.output.attack_path import print_attack_path
+
+        print_attack_path([])  # nothing actionable → prints nothing
+        assert capsys.readouterr().out == ""
+
+    def test_print_attack_path_renders_full_step(self, capsys):
+        from scanner.output.attack_path import print_attack_path
+
+        f = Finding("lfi_detect", "LFI in file", "", Severity.HIGH,
+                    raw={"url": "https://t/?file=/etc/passwd", "evidence_file": "lfi.txt"})
+        f.skill_refs = [{"name": "performing-directory-traversal-testing", "mitre": ["T1083"]}]
+        f.redteam_tools = ["ffuf", "wfuzz"]
+        print_attack_path([f], base_url="https://t")
+        out = capsys.readouterr().out
+        assert "Attack Path" in out and "ffuf" in out and "lfi.txt" in out
+
 
 class TestIntegrationWiring:
     def test_integrations_are_standalone_single_modules(self):
