@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scanner.js_sinks import (  # noqa: E402
+    find_code_injection_sinks,
     find_dom_xss_sinks,
     find_open_redirect_sinks,
     find_sensitive_storage_writes,
@@ -29,6 +30,10 @@ def _handlers(code):
 
 def _xss(code):
     return [(s.sink, s.source) for s in find_dom_xss_sinks(code)]
+
+
+def _code(code):
+    return [(s.sink, s.source) for s in find_code_injection_sinks(code)]
 
 
 class TestOpenRedirect:
@@ -254,6 +259,61 @@ class TestDomXss:
     def test_dedup_identical_sinks(self):
         code = "x.innerHTML=location.hash;x.innerHTML=location.hash;"
         assert len(find_dom_xss_sinks(code)) == 1
+
+
+class TestCodeInjection:
+    def test_eval_from_hash(self):
+        assert _code("eval(location.hash)") == [("eval", "location.hash")]
+
+    def test_eval_one_hop(self):
+        assert _code("var code = location.search; eval(code)") == [("eval", "location.search")]
+
+    def test_new_function_from_hash(self):
+        assert _code("new Function(location.hash)") == [("new Function", "location.hash")]
+
+    def test_new_function_body_is_last_arg(self):
+        assert _code('new Function("a", "b", document.referrer)') == [("new Function", "document.referrer")]
+
+    def test_settimeout_string_one_hop(self):
+        assert _code("var s = location.hash; setTimeout(s, 100)") == [("setTimeout", "location.hash")]
+
+    def test_settimeout_string_concat(self):
+        assert _code('setTimeout("x=" + location.hash, 50)') == [("setTimeout", "location.hash")]
+
+    def test_setinterval_string(self):
+        assert _code("setInterval(location.search, 1000)") == [("setInterval", "location.search")]
+
+    def test_window_eval_prefix(self):
+        assert _code("window.eval(location.hash)") == [("eval", "location.hash")]
+
+    # --- low-FP ---
+
+    def test_settimeout_function_reference_not_flagged(self):
+        assert _code("setTimeout(fn, 100)") == []
+
+    def test_settimeout_arrow_callback_not_flagged(self):
+        # An arrow callback that touches a source is still a real callback, not a string of code.
+        assert _code("setTimeout(() => go(location.hash), 100)") == []
+
+    def test_settimeout_function_expression_not_flagged(self):
+        assert _code("setTimeout(function(){ go(location.hash); }, 100)") == []
+
+    def test_eval_static_string_not_flagged(self):
+        assert _code('eval("1 + 1")') == []
+
+    def test_eval_unknown_variable_not_flagged(self):
+        assert _code("eval(data)") == []
+
+    def test_allowlist_guard_suppresses(self):
+        assert _code("if (isValid(location.hash)) eval(location.hash)") == []
+
+    def test_method_eval_not_flagged(self):
+        # A member access like obj.eval(x) is not the global eval.
+        assert _code("obj.eval(location.hash)") == []
+
+    def test_dedup_identical_sinks(self):
+        code = "eval(location.hash);eval(location.hash);"
+        assert len(find_code_injection_sinks(code)) == 1
 
 
 class TestSensitiveStorage:

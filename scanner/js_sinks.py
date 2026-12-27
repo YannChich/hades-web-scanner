@@ -307,6 +307,83 @@ def find_dom_xss_sinks(code: str) -> list[XssSink]:
 
 
 # ---------------------------------------------------------------------------
+# DOM code injection (static source → code-execution sink)
+# ---------------------------------------------------------------------------
+#
+# Distinct from DOM-XSS (CWE-79): these sinks run their argument as *code*, not markup, so a tainted
+# value yields arbitrary script execution (CWE-95 code injection). ``eval(…)`` and ``new Function(…)``
+# compile and run their argument; ``setTimeout``/``setInterval`` do too, but only when the first argument
+# is a *string* (the normal function-callback form is safe). The timer sinks are therefore flagged only
+# when the first argument is not an inline function/arrow, so an ordinary ``setTimeout(fn, 100)`` — or
+# ``setTimeout(() => f(location.hash), 100)`` — is never flagged.
+
+_CODE_SINK_RE = re.compile(
+    r"(?<![\w$.])(?:window\s*\.|self\s*\.|globalThis\s*\.)?(?P<eval>eval)\s*\("
+    r"|(?<![\w$.])new\s+(?:window\s*\.|self\s*\.|globalThis\s*\.)?(?P<func>Function)\s*\("
+    r"|(?<![\w$.])(?:window\s*\.|self\s*\.|globalThis\s*\.)?(?P<timer>setTimeout|setInterval)\s*\("
+)
+
+# A timer argument that is an inline function (arrow or ``function`` expression) is a real callback, not
+# a string of code — the safe, normal usage, never flagged.
+_FUNCTION_ARG_RE = re.compile(
+    r"^\s*(?:async\s+)?(?:function\b|(?:\([^()]{0,200}\)|[A-Za-z_$][\w$]*)\s*=>)")
+
+# A visible validation (an allowlist / explicit validator) or a switch to the safe ``JSON.parse``
+# alternative suppresses the finding. Deliberately narrow — unlike HTML sinks, string-munging such as
+# ``.replace('#','')`` does not neutralise ``eval`` and must not be mistaken for a guard.
+_CODE_GUARD_RE = re.compile(
+    r"(?i:whitelist|allowlist|allow_list|is_?valid)|\bJSON\s*\.\s*parse\s*\(")
+
+
+@dataclass(frozen=True)
+class CodeSink:
+    """One code-execution sink fed an attacker-influenced value with no visible validation, read statically."""
+    sink: str       # "eval" | "new Function" | "setTimeout" | "setInterval"
+    source: str     # the tainted source, e.g. "location.hash"
+    snippet: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.sink, self.source, self.snippet)
+
+
+def _code_sink_label(match: re.Match[str]) -> str:
+    if match.group("eval"):
+        return "eval"
+    if match.group("func"):
+        return "new Function"
+    return match.group("timer")
+
+
+def find_code_injection_sinks(code: str) -> list[CodeSink]:
+    """Every eval/Function/string-timer sink in *code* fed an attacker-influenced value, not visibly validated."""
+    out: list[CodeSink] = []
+    seen: set[tuple[str, str, str]] = set()
+    for match in _CODE_SINK_RE.finditer(code):
+        args = _arguments(code, match.end())
+        if not args:
+            continue
+        # eval / timer run the FIRST argument; new Function(argNames…, body) runs its LAST argument.
+        value = (args[-1] if match.group("func") else args[0]).strip()
+        if not value:
+            continue
+        if match.group("timer") and _FUNCTION_ARG_RE.match(value):
+            continue                                   # a real callback, not a string of code
+        source = _tainted_source(value, code, match.start())
+        if not source:
+            continue
+        vicinity = code[max(0, match.start() - _MAX_LOOKBACK):match.start()] + value
+        if _CODE_GUARD_RE.search(vicinity):
+            continue
+        stop = _skip(code, match.end(), ")")
+        sink = CodeSink(_code_sink_label(match), source, _snippet(code, match.start(), stop + 1))
+        if sink.key not in seen:
+            seen.add(sink.key)
+            out.append(sink)
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Sensitive data written to Web Storage
 # ---------------------------------------------------------------------------
 #
