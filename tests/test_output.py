@@ -1398,3 +1398,49 @@ class TestComponentsHtml:
         out = generate_html(fs, "http://d.test", 80, output_path=str(tmp_path / "reports"))
         body = open(out, encoding="utf-8").read()
         assert ">Components<" in body and "WordPress" in body and "6.4.1" in body
+
+
+class TestHistoryEdges:
+    def test_entry_fingerprint_fp_fallback(self):
+        # An entry with no module/title falls back to its stored "fp".
+        from scanner.output.history import _entry_fingerprint
+
+        assert _entry_fingerprint({"fp": "deadbeef0001"}) == "deadbeef0001"
+        assert _entry_fingerprint({}) == ""
+
+    def test_first_seen_map_uses_recorded_timestamp(self):
+        from scanner.output.history import _first_seen_map, fingerprint
+
+        f = Finding("sqli_detect", "SQLi in id", "d", Severity.CRITICAL)
+        prev = {"findings": [
+            {},  # no module/title/fp → skipped (continue)
+            {"module": "sqli_detect", "title": "SQLi in id",
+             "first_seen": "2026-12-01T00:00:00+00:00"},
+        ]}
+        mapping = _first_seen_map(prev)
+        assert len(mapping) == 1 and mapping[fingerprint(f)] == "2026-12-01T00:00:00+00:00"
+
+    def test_load_history_unreadable_json_returns_empty(self, tmp_path):
+        from scanner.output.history import history_path, load_history
+
+        p = history_path("http://x.test", base=str(tmp_path))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("{not valid json", encoding="utf-8")
+        assert load_history("http://x.test", base=str(tmp_path)) == {}
+
+    def test_save_run_write_failure_returns_none(self, tmp_path):
+        from scanner.output.history import save_run
+
+        # base is a *file*, so mkdir on its parent dir raises OSError and save returns None.
+        clash = tmp_path / "clash"
+        clash.write_text("x", encoding="utf-8")
+        f = Finding("headers_check", "Missing HSTS", "d", Severity.MEDIUM)
+        assert save_run([f], "http://x.test", 80, "B", base=str(clash)) is None
+
+    def test_tag_findings_skips_non_dict_raw(self):
+        from scanner.output.history import tag_findings
+
+        f = Finding("headers_check", "Missing HSTS", "d", Severity.MEDIUM)
+        f.raw = ["not", "a", "dict"]  # defensive branch: raw is not a dict
+        tag_findings([f], {"findings": [], "scan_date": "2026-12-01T00:00:00+00:00"})
+        assert f.raw == ["not", "a", "dict"]  # untouched
