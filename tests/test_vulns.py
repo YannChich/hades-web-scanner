@@ -1495,6 +1495,149 @@ class TestXpathDetect:
         assert "A03" in f.owasp
 
 
+class TestLdapDetect:
+    def _eng(self, base_url, transport):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/u?user=bob"]))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_error_signature_is_high_verified(self, base_url):
+        """An LDAP engine error introduced only by a filter metacharacter is a HIGH verified finding."""
+        from scanner.vulns.ldap_detect import run
+
+        err = "<html>javax.naming.directory.InvalidSearchFilterException: invalid filter</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                q = str(request.url)
+                # A control value "hades9271control" has none of these metachars → clean page.
+                if any(c in q for c in ("%28", "%29", "%2A", "(", ")", "*")):
+                    return httpx.Response(200, text=err)
+                return httpx.Response(200, text="<html>welcome bob</html>")
+
+        hits = [f for f in run(self._eng(base_url, _T())) if f.raw.get("technique") == "error-based"]
+        assert hits and hits[0].severity == Severity.HIGH
+        assert hits[0].raw["engine"] == "Java/JNDI"
+        assert hits[0].raw["verified"] is True
+
+    @pytest.mark.parametrize("error_text,expected_engine", [
+        ("Warning: ldap_search(): Bad search filter in /var/www/auth.php", "PHP/libldap"),
+        ("LDAP: error code 32 - No Such Object", "Generic LDAP"),
+        ("System.DirectoryServices.DirectoryServicesCOMException: bad filter", ".NET DirectoryServices"),
+    ])
+    def test_error_based_detects_each_engine(self, base_url, error_text, expected_engine):
+        from scanner.vulns.ldap_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                q = str(request.url)
+                if any(c in q for c in ("%28", "%29", "%2A", "(", ")", "*")):
+                    return httpx.Response(200, text=f"<html>{error_text}</html>")
+                return httpx.Response(200, text="<html>ok</html>")
+
+        hits = [f for f in run(self._eng(base_url, _T())) if f.raw.get("technique") == "error-based"]
+        assert hits and hits[0].raw["engine"] == expected_engine
+
+    def test_generic_error_on_any_odd_input_is_not_ldap(self, base_url):
+        """An endpoint that errors for ANY odd input (benign control included) is not LDAP injection."""
+        from scanner.vulns.ldap_detect import run
+
+        err = "<html>LDAP: error code 1 - Operations error</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                q = str(request.url)
+                if "user=bob" in q and "hades" not in q:
+                    return httpx.Response(200, text="<html>welcome bob</html>")
+                return httpx.Response(200, text=err)  # control + payloads all error
+
+        assert not any(f.raw.get("technique") == "error-based" for f in run(self._eng(base_url, _T())))
+
+    def test_wildcard_divergence_indicator(self, base_url):
+        """A '*' response reproducibly different from a non-matching control is a MEDIUM unverified indicator."""
+        from scanner.vulns.ldap_detect import run
+
+        found = "<html>" + "A" * 600 + " directory results</html>"
+        empty = "<html>no user found</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                val = parse_qs(urlparse(str(request.url)).query).get("user", [""])[0]
+                if val == "*":
+                    return httpx.Response(200, text=found)           # wildcard → matches all
+                if val == "hades9271nomatch":
+                    return httpx.Response(200, text=empty)           # no match
+                return httpx.Response(200, text=found)               # baseline (bob exists)
+
+        hits = [f for f in run(self._eng(base_url, _T()))
+                if f.raw.get("technique") == "wildcard-divergence"]
+        assert hits and hits[0].severity == Severity.MEDIUM
+        assert hits[0].raw["verified"] is False
+
+    def test_wildcard_same_as_control_is_not_flagged(self, base_url):
+        """When '*' and the non-matching control return the same page, no indicator fires."""
+        from scanner.vulns.ldap_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<html>" + "A" * 300 + " search box</html>")
+
+        assert not any(f.raw.get("technique") == "wildcard-divergence"
+                       for f in run(self._eng(base_url, _T())))
+
+    def test_dynamic_page_is_not_wildcard_indicator(self, base_url):
+        """A page whose two clean fetches already differ (dynamic) skips the wildcard stage."""
+        from scanner.vulns.ldap_detect import run
+
+        class _T(httpx.BaseTransport):
+            _n = 0
+
+            def handle_request(self, request):
+                _T._n += 1
+                return httpx.Response(200, text=f"<html>nonce {_T._n} " + "A" * 200 + "</html>")
+
+        assert not any(f.raw.get("technique") == "wildcard-divergence"
+                       for f in run(self._eng(base_url, _T())))
+
+    def test_safe_mode_skips_scan(self):
+        from config import SAFE_MODE_RATE_DELAY
+        from scanner.vulns.ldap_detect import run
+
+        eng = ScanEngine("https://example.com", rate_delay=SAFE_MODE_RATE_DELAY)
+        findings = run(eng)
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "safe mode" in findings[0].title.lower()
+
+    def test_no_params_returns_info(self, base_url):
+        from scanner.crawler import CrawlResult
+        from scanner.vulns.ldap_detect import run
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult())
+        assert all(f.severity == Severity.INFO for f in run(eng))
+
+    def test_clean_endpoint_reports_none(self, base_url):
+        from scanner.vulns.ldap_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<html>welcome bob</html>")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert any("none detected" in f.title.lower() for f in findings)
+
+    def test_taxonomy_tag_is_cwe_90(self, base_url):
+        from scanner.vulns.ldap_detect import _error_finding
+
+        f = _error_finding(f"{base_url}/u?user=bob", "user", "*)(", "Java/JNDI",
+                           ["injected into URL parameter 'user': *)("])
+        assert f.cwe == "CWE-90"
+        assert "A03" in f.owasp
+
+
 class TestNosqliDetect:
     def _eng(self, base_url, transport):
         from scanner.crawler import CrawlResult
