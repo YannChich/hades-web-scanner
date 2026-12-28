@@ -1331,6 +1331,170 @@ class TestSqliDetect:
         assert crit and crit[0].raw["technique"] == "time-based blind"
 
 
+class TestXpathDetect:
+    def _eng(self, base_url, transport):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/s?name=bob"]))
+        eng._client = httpx.Client(transport=transport, follow_redirects=True, verify=False)
+        return eng
+
+    def test_error_signature_is_high(self, base_url):
+        """An XPath engine error introduced only by a metacharacter is a High error-based finding."""
+        from scanner.vulns.xpath_detect import run
+
+        err = "<html>Warning: SimpleXMLElement::xpath(): Invalid predicate in /var/www/login.php</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                q = str(request.url)
+                if "%27" in q or "%22" in q or "'" in q or '"' in q or "%5D" in q or "]" in q:
+                    return httpx.Response(200, text=err)
+                return httpx.Response(200, text="<html><body>welcome bob</body></html>")
+
+        findings = run(self._eng(base_url, _T()))
+        hits = [f for f in findings if f.raw.get("technique") == "error-based"]
+        assert hits and hits[0].severity == Severity.HIGH
+        assert hits[0].raw["engine"] == "PHP/libxml2"
+        assert hits[0].raw["verified"] is True
+        assert "xpath" in hits[0].title.lower()
+
+    @pytest.mark.parametrize("error_text,expected_engine", [
+        ("System.Xml.XPath.XPathException: Expression must evaluate to a node-set.", ".NET"),
+        ("javax.xml.xpath.XPathExpressionException: bad expr", "Java/JAXP"),
+        ("net.sf.saxon.trans.XPathException: XPST0003 syntax error", "Saxon"),
+        ("xmlXPathEval: evaluation failed", "libxml2"),
+    ])
+    def test_error_based_detects_each_engine(self, base_url, error_text, expected_engine):
+        """Each supported XPath engine signature, introduced only by a breaking payload, is tagged."""
+        from scanner.vulns.xpath_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                q = str(request.url)
+                if "%27" in q or "%22" in q or "'" in q or '"' in q or "%5D" in q or "]" in q:
+                    return httpx.Response(200, text=f"<html>{error_text}</html>")
+                return httpx.Response(200, text="<html>ok</html>")
+
+        hits = [f for f in run(self._eng(base_url, _T())) if f.raw.get("technique") == "error-based"]
+        assert hits and hits[0].raw["engine"] == expected_engine
+
+    def test_preexisting_xpath_error_text_is_not_false_positive(self, base_url):
+        """A page that always prints an XPath-error-like string is not injection."""
+        from scanner.vulns.xpath_detect import run
+
+        err = "<html>SimpleXMLElement::xpath(): Invalid predicate — see the manual</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text=err)  # identical for baseline AND injected
+
+        assert not any(f.raw.get("technique") == "error-based" for f in run(self._eng(base_url, _T())))
+
+    def test_generic_error_page_on_any_odd_input_is_not_xpath(self, base_url):
+        """An endpoint that errors for ANY odd input (benign control included) is not XPath injection."""
+        from scanner.vulns.xpath_detect import run
+
+        err = "<html>System.Xml.XPath.XPathException: something broke</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                q = str(request.url)
+                # The benign control value "hades9271control" also trips the error page.
+                if "name=bob" in q and "hades" not in q:
+                    return httpx.Response(200, text="<html>welcome bob</html>")
+                return httpx.Response(200, text=err)
+
+        assert not any(f.raw.get("technique") == "error-based" for f in run(self._eng(base_url, _T())))
+
+    def test_boolean_based_blind_detected(self, base_url):
+        """TRUE≈baseline and FALSE≠baseline (no error strings) is boolean-based blind XPath injection."""
+        from scanner.vulns.xpath_detect import run
+
+        long_page = "<html>" + "A" * 600 + "profile of bob</html>"
+        short_page = "<html>not found</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                val = parse_qs(urlparse(str(request.url)).query).get("name", [""])[0]
+                if "1'='2" in val or "1=2" in val or '1"="2' in val:  # FALSE condition
+                    return httpx.Response(200, text=short_page)
+                return httpx.Response(200, text=long_page)  # baseline & TRUE
+
+        hits = [f for f in run(self._eng(base_url, _T())) if f.raw.get("technique") == "boolean-based blind"]
+        assert hits and hits[0].severity == Severity.HIGH
+        assert hits[0].raw["verified"] is True
+
+    def test_waf_block_on_false_payload_is_not_boolean_xpath(self, base_url):
+        """A WAF 403 block on only the FALSE payload must not fake a boolean split."""
+        from scanner.vulns.xpath_detect import run
+
+        baseline = "<html>" + "A" * 600 + " profile of bob</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                val = parse_qs(urlparse(str(request.url)).query).get("name", [""])[0]
+                if "1'='2" in val or "1=2" in val or '1"="2' in val:
+                    return httpx.Response(403, text="<html>Request blocked. Generated by cloudfront</html>")
+                return httpx.Response(200, text=baseline)
+
+        assert not any(f.raw.get("technique") == "boolean-based blind"
+                       for f in run(self._eng(base_url, _T())))
+
+    def test_dynamic_page_is_not_boolean_xpath(self, base_url):
+        """A page whose two clean fetches already differ (dynamic) must skip the boolean stage."""
+        from scanner.vulns.xpath_detect import run
+
+        class _T(httpx.BaseTransport):
+            _n = 0
+
+            def handle_request(self, request):
+                _T._n += 1
+                return httpx.Response(200, text=f"<html>token {_T._n} " + "A" * 200 + "</html>")
+
+        assert not any(f.raw.get("technique") == "boolean-based blind"
+                       for f in run(self._eng(base_url, _T())))
+
+    def test_no_params_returns_info(self, base_url):
+        """No parametrised URLs returns an Info finding, never High."""
+        from scanner.crawler import CrawlResult
+        from scanner.vulns.xpath_detect import run
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult())
+        assert all(f.severity == Severity.INFO for f in run(eng))
+
+    def test_safe_mode_skips_scan(self):
+        """Safe mode must skip active probing and return a single Info finding."""
+        from config import SAFE_MODE_RATE_DELAY
+        from scanner.vulns.xpath_detect import run
+
+        eng = ScanEngine("https://example.com", rate_delay=SAFE_MODE_RATE_DELAY)
+        findings = run(eng)
+        assert len(findings) == 1 and findings[0].severity == Severity.INFO
+        assert "safe mode" in findings[0].title.lower()
+
+    def test_clean_endpoint_reports_none(self, base_url):
+        """A well-behaved endpoint (no errors, stable, no split) reports an Info 'None Detected'."""
+        from scanner.vulns.xpath_detect import run
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<html><body>welcome bob</body></html>")
+
+        findings = run(self._eng(base_url, _T()))
+        assert findings and all(f.severity == Severity.INFO for f in findings)
+        assert any("none detected" in f.title.lower() for f in findings)
+
+    def test_taxonomy_tag_is_cwe_643(self, base_url):
+        """A finding inherits the CWE-643 / A03 taxonomy from config."""
+        from scanner.vulns.xpath_detect import _finding
+
+        f = _finding(f"{base_url}/s?name=bob", "name", "error-based", "'", "libxml2")
+        assert f.cwe == "CWE-643"
+        assert "A03" in f.owasp
+
+
 class TestNosqliDetect:
     def _eng(self, base_url, transport):
         from scanner.crawler import CrawlResult
