@@ -1494,6 +1494,34 @@ class TestXpathDetect:
         assert f.cwe == "CWE-643"
         assert "A03" in f.owasp
 
+    def test_evidence_indicator_only_line(self):
+        """_evidence with no response but an indicator string emits a 'matched:' line."""
+        from scanner.vulns.xpath_detect import _evidence
+
+        lines = _evidence("name", "'", None, indicator="xpath error")
+        assert any("matched:" in line for line in lines)
+
+    def test_boolean_split_that_does_not_reproduce_is_discarded(self, base_url):
+        """A one-off boolean split that fails to reproduce on the second round is not a finding."""
+        from scanner.vulns.xpath_detect import run
+
+        long_page = "<html>" + "A" * 600 + "profile of bob</html>"
+        short_page = "<html>not found</html>"
+        state = {"false_seen": 0}
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                val = parse_qs(urlparse(str(request.url)).query).get("name", [""])[0]
+                is_false = "1'='2" in val or "1=2" in val or '1"="2' in val
+                if is_false:
+                    state["false_seen"] += 1
+                    # First FALSE round diverges (split holds); later rounds match baseline (no reproduce).
+                    return httpx.Response(200, text=short_page if state["false_seen"] == 1 else long_page)
+                return httpx.Response(200, text=long_page)
+
+        assert not any(f.raw.get("technique") == "boolean-based blind"
+                       for f in run(self._eng(base_url, _T())))
+
 
 class TestLdapDetect:
     def _eng(self, base_url, transport):
@@ -1636,6 +1664,13 @@ class TestLdapDetect:
                            ["injected into URL parameter 'user': *)("])
         assert f.cwe == "CWE-90"
         assert "A03" in f.owasp
+
+    def test_evidence_indicator_only_line(self):
+        """_evidence with no response but an indicator string emits a 'matched:' line."""
+        from scanner.vulns.ldap_detect import _evidence
+
+        lines = _evidence("user", "*)(", None, indicator="ldap error")
+        assert any("matched:" in line for line in lines)
 
 
 class TestNosqliDetect:
