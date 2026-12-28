@@ -4,6 +4,54 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-28 (Hades apprend à repérer deux nouveaux types d'injection : XPath et LDAP)
+
+Tout a été testé avec de fausses réponses de serveur sur la machine ; rien n'a été lancé contre un vrai
+site. Hades reste un outil qui *détecte* — il ne vole aucune donnée.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Un nouveau module « injection XPath ».** Certains sites rangent leurs données (ou leurs comptes
+  utilisateurs) dans un fichier XML et posent des questions à ce fichier avec un petit langage appelé
+  XPath. Si le site colle directement ce que tape l'utilisateur dans sa question, un pirate peut la
+  détourner — par exemple pour se connecter sans mot de passe, ou pour lire les données des autres.
+  Hades sait maintenant repérer ça de deux façons : soit le serveur renvoie un message d'erreur
+  caractéristique (preuve très fiable), soit il réagit différemment à une condition « toujours vraie »
+  qu'à une condition « toujours fausse ».
+- **Un nouveau module « injection LDAP ».** Même idée, mais pour les annuaires d'entreprise (LDAP, ce qui
+  gère souvent les logins avec l'identifiant de la société). Hades repère les messages d'erreur des
+  annuaires les plus courants (Java, PHP, OpenLDAP, Microsoft .NET). Il signale aussi, plus prudemment, un
+  *indice* : quand on envoie une étoile `*` (qui en LDAP veut dire « tout le monde ») et que la page
+  répond différemment, c'est souvent le signe que l'entrée n'est pas protégée.
+- **J'ai fait très attention aux fausses alertes.** Les deux modules ne crient au loup que si l'erreur
+  apparaît *à cause* du caractère piégé — pas si la page affichait déjà cette erreur, et pas si une
+  valeur banale la déclenche aussi. Et pour la méthode « vrai/faux », Hades vérifie toujours deux fois
+  avant de conclure, pour éviter de se faire piéger par une page qui change toute seule.
+- **Hades compte maintenant 76 modules** (contre 74), et chaque nouveau module est relié proprement aux
+  classements du métier (CWE, OWASP, MITRE) et aux outils complémentaires (nuclei).
+- **J'ai écrit 29 petits tests** pour ces deux modules : ils sont couverts à 100 %, donc une modification
+  future qui casserait quelque chose serait repérée tout de suite.
+
+**Les mots nouveaux**
+
+- **XPath** : un petit langage pour poser des questions à un fichier XML (« donne-moi l'utilisateur dont le
+  nom est X »). L'« injection XPath » consiste à détourner cette question.
+- **LDAP** : la technologie des annuaires d'entreprise, souvent utilisée pour les connexions avec un compte
+  de société. L'« injection LDAP » détourne la recherche dans l'annuaire.
+- **Indice (vs preuve)** : un « indice » est un signe probable mais pas certain ; une « preuve » est une
+  confirmation solide. Hades distingue clairement les deux pour ne pas vous faire perdre du temps.
+
+**Pourquoi ça compte**
+
+Les injections XPath et LDAP sont deux grands classiques testés par tous les outils de pentest sérieux
+(elles sont dans le guide de référence OWASP). Hades les couvrait pas du tout : il les couvre maintenant,
+ce qui le rapproche d'un vrai scanner professionnel.
+
+**La suite**
+
+Soit étendre ces deux modules aux formulaires de connexion (et pas seulement aux liens), soit continuer à
+renforcer les tests des modules plus anciens.
+
 ## 2026-12-27 (Hades repère deux nouvelles familles de pièges dans le JavaScript des sites)
 
 Tout a été testé avec de faux morceaux de code sur la machine ; rien n'a été lancé contre un vrai site.

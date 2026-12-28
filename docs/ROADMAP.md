@@ -811,6 +811,28 @@ natively for Hades' Python CLI architecture — no code is copied.
   and JDBC `java.sql.SQL*Exception`, so a vulnerable page on those back-ends slipped through; added those
   signatures (baseline+control guards keep them low-FP). +7 regression tests.)*
 
+> **Fresh backlog (added 2026-12-28, force-de-proposition).** This session shipped two standard injection
+> classes that were genuinely absent — `xpath_detect` (CWE-643) and `ldap_detect` (CWE-90) — broadening the
+> Track-1 injection coverage toward WSTG parity (SQLi, NoSQLi, XSS, cmd, SSTI, XPath, LDAP, CRLF, SSI are now
+> all present). The two coverage-hardening `[ ]` items above remain the only older open items. Next
+> high-value, in-scope, detection-first gaps (verified absent on 2026-12-28), keeping the three-track rotation
+> and the detection-first / `--exploit`-gated discipline:
+
+- [ ] **Track-3 — `ldap_detect` boolean/true-false confirmation (gated or low-FP).** Today's LDAP module is
+  error-based (verified) + a wildcard-divergence *indicator* (unverified). A dedicated follow-up could add a
+  directory-aware true/false filter-injection split (e.g. a reproduced `)(objectClass=*` vs `)(objectClass=nonexistent`
+  divergence) to upgrade the indicator to a verified boolean-blind finding on authorised targets — careful design
+  needed to stay low-FP against plain-text search, so held for its own session like the HTTP/2 smuggling item.
+- [ ] **Track-1 — XPath/LDAP injection through POST login forms.** The new modules (like `sqli_detect`) test URL
+  query parameters only, yet directory/XML-backed authentication is the classic sink. Extend them to the crawl's
+  state-changing forms via the shared `input_points`/`iter_injectors` plumbing, with the CSRF-token refresh and
+  per-endpoint naming already in `_common`. Keep the baseline/control/reproduce guards; never submit a real
+  credential beyond the probe value.
+- [ ] **Track-1 — Server-Side Template Injection breadth (client-side CSTI).** `ssti_detect` covers server-side
+  engines; a reflected `{{7*7}}`→`49` (AngularJS) / `${7*7}` evaluation that executes in the *browser*
+  (client-side template injection, CWE-1336) is a distinct, standard sink an HTTP scanner can flag by reflection.
+  Detection-only, bounded arithmetic marker, low-FP (require the computed value, never the literal).
+
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
 - [x] **XXE detection** (`scanner/vulns/xxe_detect.py`): probe XML-accepting endpoints for external-
@@ -934,6 +956,18 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-28 — **Track-1: two new injection detection modules — `xpath_detect` (CWE-643) and `ldap_detect`
+  (CWE-90) — suite 2096 → 2125, 74 → 76 modules.** Two standard WSTG injection classes a credible scanner is
+  expected to cover were absent (only referenced in the intel playbooks). Both reuse `sqli_detect`'s
+  false-positive discipline — error-free baseline + benign-control guard, WAF-block rejection, page-stability
+  check, reproduce-before-trust. **`xpath_detect`** (WSTG-INPV-10): error-based detection against libxml2/PHP,
+  .NET, Java/JAXP, Saxon and MSXML XPath-engine signatures, plus boolean-based blind (`' or '1'='1` vs `'1'='2`);
+  HIGH, verified. **`ldap_detect`** (WSTG-INPV-06): error-based detection against Java/JNDI, PHP/libldap,
+  OpenLDAP, generic and .NET DirectoryServices signatures (HIGH, verified), plus a conservative reproduced
+  wildcard-divergence *indicator* (a bare `*` whose response differs from a non-matching control) reported
+  MEDIUM/unverified — deliberately an indicator, not proof, since a plain-text search can also treat `*`
+  specially. Both detection-only, skipped in safe mode, wired into the `full`/vulns profile, the taxonomy
+  (A03/T1190), the catalogue and the nuclei + ModSecurity-logging maps. 29 tests, both modules at 100% coverage.
 - 2026-12-27 — **Test-coverage hardening, output renderers (Track-3, ongoing) — suite 2082 → 2096.** Lifted the
   three remaining sub-95% output modules to 100%: `history.py` (fp fallback, `_first_seen_map` skip, load/save
   I/O-error branches, non-dict `raw` guard), `checkpoint.py` (corrupt-entry restore skip, `_flush`/`clear` OSError
