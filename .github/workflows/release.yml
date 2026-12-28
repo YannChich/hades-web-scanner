@@ -83,7 +83,7 @@ jobs:
       - name: Publish GitHub Release
         # Skipped on a manual dry run so the Actions tab can validate the build without publishing.
         if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: "Hades ${{ steps.tag.outputs.name }}"
           body_path: RELEASE_NOTES.md
