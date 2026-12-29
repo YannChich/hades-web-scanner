@@ -1694,19 +1694,55 @@ class TestLdapDetect:
         assert any("none detected" in f.title.lower() for f in findings)
 
     def test_taxonomy_tag_is_cwe_90(self, base_url):
+        from scanner.vulns._common import Injector
         from scanner.vulns.ldap_detect import _error_finding
 
-        f = _error_finding(f"{base_url}/u?user=bob", "user", "*)(", "Java/JNDI",
-                           ["injected into URL parameter 'user': *)("])
+        inj = Injector(label="URL parameter 'user' of /u", param="user",
+                       inject=lambda _p: None, proof=lambda p: f"{base_url}/u?user={p}",
+                       url=f"{base_url}/u?user=bob", title="user in /u")
+        f = _error_finding(inj, "*)(", "Java/JNDI", ["injected into URL parameter 'user': *)("])
         assert f.cwe == "CWE-90"
         assert "A03" in f.owasp
 
-    def test_evidence_indicator_only_line(self):
-        """_evidence with no response but an indicator string emits a 'matched:' line."""
-        from scanner.vulns.ldap_detect import _evidence
+    def test_form_wildcard_indicator_has_no_proof_url(self, base_url):
+        """A wildcard-divergence indicator on a POST form field carries no clickable proof URL."""
+        from scanner.vulns._common import Injector
+        from scanner.vulns.ldap_detect import _wildcard_finding
 
-        lines = _evidence("user", "*)(", None, indicator="ldap error")
-        assert any("matched:" in line for line in lines)
+        inj = Injector(label="form field 'user' (POST /login)", param="user",
+                       inject=lambda _p: None, proof=None, url=None, title="user in /login")
+        f = _wildcard_finding(inj, ["x"])
+        assert f.raw["proof_url"] is None
+        assert f.raw["verified"] is False
+
+    def test_error_based_through_post_login_form(self, base_url):
+        """LDAP injection is detected through a POST login form field — a directory-backed login
+        is the classic LDAP sink, not just a URL search parameter."""
+        from scanner.crawler import CrawlResult, Form
+        from scanner.vulns.ldap_detect import run
+
+        err = "<html>javax.naming.directory.InvalidSearchFilterException: bad filter</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                body = request.content.decode("utf-8", "replace") if request.method == "POST" else ""
+                # An unbalanced LDAP filter metacharacter in the submitted username raises.
+                if request.method == "POST" and ("(" in body or ")" in body or "%28" in body
+                                                 or "%29" in body):
+                    return httpx.Response(200, text=err)
+                return httpx.Response(200, text="<html><body>login</body></html>")
+
+        form = Form(action=f"{base_url}/login", method="post",
+                    fields={"user": "bob", "pass": "x"}, source_url=f"{base_url}/login")
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[], forms=[form]))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        hits = [f for f in run(eng) if f.raw.get("technique") == "error-based"]
+        assert hits and hits[0].severity == Severity.HIGH
+        assert hits[0].raw["engine"] == "Java/JNDI"
+        assert hits[0].raw["proof_url"] is None
+        assert "form field" in hits[0].raw["location"]
 
 
 class TestNosqliDetect:
