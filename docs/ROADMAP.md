@@ -823,11 +823,17 @@ natively for Hades' Python CLI architecture — no code is copied.
   directory-aware true/false filter-injection split (e.g. a reproduced `)(objectClass=*` vs `)(objectClass=nonexistent`
   divergence) to upgrade the indicator to a verified boolean-blind finding on authorised targets — careful design
   needed to stay low-FP against plain-text search, so held for its own session like the HTTP/2 smuggling item.
-- [ ] **Track-1 — XPath/LDAP injection through POST login forms.** The new modules (like `sqli_detect`) test URL
+- [x] **Track-1 — XPath/LDAP injection through POST login forms.** The new modules (like `sqli_detect`) test URL
   query parameters only, yet directory/XML-backed authentication is the classic sink. Extend them to the crawl's
   state-changing forms via the shared `input_points`/`iter_injectors` plumbing, with the CSRF-token refresh and
   per-endpoint naming already in `_common`. Keep the baseline/control/reproduce guards; never submit a real
-  credential beyond the probe value.
+  credential beyond the probe value. *(Shipped 2026-12-29: both modules now run over `iter_injectors` instead of
+  URL params only, so they probe the crawl's state-changing forms too. The shared `Injector` grew an `orig`
+  field carrying each point's benign baseline value — a URL param's current query value, or a form field's
+  crawl-time default — so the boolean/wildcard stages build their TRUE/FALSE pair around a value the backend
+  treats normally through forms as well. Form submits reuse `_form_inject`'s CSRF/framework-token refresh and
+  the probe value never exceeds the metacharacter payload; a form finding carries no clickable GET proof URL.
+  Every error/boolean/wildcard false-positive guard is unchanged. +5 tests.)*
 - [ ] **Track-1 — Server-Side Template Injection breadth (client-side CSTI).** `ssti_detect` covers server-side
   engines; a reflected `{{7*7}}`→`49` (AngularJS) / `${7*7}` evaluation that executes in the *browser*
   (client-side template injection, CWE-1336) is a distinct, standard sink an HTTP scanner can flag by reflection.
@@ -956,6 +962,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-29 — **Track-1: `xpath_detect` + `ldap_detect` now probe POST/GET forms, not just URL params.**
+  Both injection modules were refactored onto the shared `iter_injectors`/`Injector` plumbing so an XML- or
+  directory-backed login (the classic XPath/LDAP sink) is actually tested. Added `Injector.orig` (the point's
+  benign baseline value) so the boolean-blind and wildcard-divergence stages work through forms; CSRF/framework
+  tokens refresh before each submit, the probe value never exceeds the metacharacter payload, and all
+  false-positive guards are unchanged. Suite 2125 → 2128.
 - 2026-12-28 — **Track-1: two new injection detection modules — `xpath_detect` (CWE-643) and `ldap_detect`
   (CWE-90) — suite 2096 → 2125, 74 → 76 modules.** Two standard WSTG injection classes a credible scanner is
   expected to cover were absent (only referenced in the intel playbooks). Both reuse `sqli_detect`'s
