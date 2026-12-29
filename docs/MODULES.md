@@ -42,10 +42,12 @@ endpoints and routes) &middot; `cloud_buckets` (S3/GCS/Azure) &middot; `git_dump
 `xmlrpc_detect` (exposed XML-RPC endpoint across WordPress/Drupal/Ghost/generic stacks + high-risk pingback.ping / system.multicall methods and credential-method auth surface, with `--exploit`-gated pingback liveness confirmation, OOB SSRF proof, and system.multicall batched-array confirmation) &middot;
 `http2_check` (passive protocol-version posture &mdash; ALPN HTTP/2 vs HTTP/1.1-only + HTTP/3 availability read from the `Alt-Svc` header, plus a benign H2.TE front-end posture check behind `--exploit`; no QUIC handshake)
 
-## Vulnerability Detection (24)
+## Vulnerability Detection (25)
 
 `sqli_detect` &middot; `nosqli_detect` &middot; `xss_detect` &middot; `command_injection` &middot;
-`ssti_detect` &middot; `xpath_detect` (XPath/XQuery injection &mdash; error- and boolean-based, CWE-643) &middot;
+`ssti_detect` (server-side template injection) &middot;
+`csti_detect` (client-side template injection &mdash; browser-verified, CWE-1336) &middot;
+`xpath_detect` (XPath/XQuery injection &mdash; error- and boolean-based, CWE-643) &middot;
 `ldap_detect` (LDAP injection &mdash; error-based + wildcard-divergence indicator, CWE-90) &middot;
 `lfi_detect` &middot; `open_redirect` &middot;
 `crlf_detect` (CRLF injection / HTTP response-splitting) &middot;

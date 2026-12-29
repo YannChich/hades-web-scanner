@@ -1745,6 +1745,209 @@ class TestLdapDetect:
         assert "form field" in hits[0].raw["location"]
 
 
+class TestCstiDetect:
+    """Client-side template injection — pure core offline + the browser driver against a fake page."""
+
+    # ---- pure, browser-independent helpers ----
+    def test_marker_payload_builds_each_syntax(self):
+        from scanner.vulns import csti_detect as c
+
+        assert c._marker_payload("{{{{{e}}}}}", "1*2") == "{{1*2}}"
+        assert c._marker_payload("${{{e}}}", "1*2") == "${1*2}"
+
+    def test_evaluated_requires_product_and_absent_literal(self):
+        from scanner.vulns.csti_detect import evaluated
+
+        assert evaluated("result is 77503253 now", "77503253", "9787*7919") is True
+        # literal echoed back (not evaluated) → not a hit
+        assert evaluated("you typed {{9787*7919}} = 77503253", "77503253", "9787*7919") is False
+        # product absent → not a hit
+        assert evaluated("nothing here", "77503253", "9787*7919") is False
+        assert evaluated("", "77503253", "9787*7919") is False
+
+    def test_detect_framework_labels_known_signatures(self):
+        from scanner.vulns.csti_detect import detect_framework
+
+        assert detect_framework("<html ng-app='x'>") == "AngularJS"
+        assert detect_framework('<div v-model="q">') == "Vue"
+        assert detect_framework("<html><body>plain</body></html>") == ""
+
+    def test_reflects_pre_filter(self, base_url):
+        from scanner.crawler import CrawlResult
+        from scanner.vulns.csti_detect import _reflects
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                q = parse_qs(urlparse(str(request.url)).query).get("q", [""])[0]
+                # Reflects the value back into the HTML.
+                return httpx.Response(200, text=f"<html><body>you said {q}</body></html>")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/s?q=1"]))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert _reflects(eng, f"{base_url}/s?q=1", "q") is True
+
+        class _NoReflect(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<html><body>static</body></html>")
+
+        eng._client = httpx.Client(transport=_NoReflect(), follow_redirects=False, verify=False)
+        assert _reflects(eng, f"{base_url}/s?q=1", "q") is False
+
+    # ---- browser driver against a fake page (mirrors dom_xss's offline browser tests) ----
+    def _fake_context(self, evaluate: bool, baseline_has_product: bool = False):
+        """A fake Playwright context whose pages 'render' an injected param: when *evaluate* is set,
+        a {{a*b}} / ${a*b} marker is replaced by its product (as a real client framework would)."""
+        import re as _re
+
+        class _Page:
+            def __init__(self):
+                self._body = ""
+
+            def goto(self, url, timeout=None, wait_until=None):
+                q = parse_qs(urlparse(url).query).get("q", [""])[0]
+                rendered = q
+                if evaluate:
+                    rendered = _re.sub(r"[{$]{1,2}(\d+)\*(\d+)}{1,2}",
+                                       lambda m: str(int(m.group(1)) * int(m.group(2))), q)
+                if baseline_has_product and "base" in q:
+                    rendered = "77503253"      # product present independent of our payload
+                self._body = f"<html><body>{rendered}</body></html>"
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def inner_text(self, selector):
+                # crude body-text extraction for the fake
+                return self._body.split("<body>")[1].split("</body>")[0]
+
+            def content(self):
+                return self._body
+
+            def close(self):
+                pass
+
+        class _Ctx:
+            def new_page(self):
+                return _Page()
+
+        return _Ctx()
+
+    def test_verify_param_confirms_evaluation(self, base_url):
+        from scanner.vulns.csti_detect import _verify_param
+
+        hit = _verify_param(self._fake_context(evaluate=True), f"{base_url}/s?q=1", "q", "AngularJS")
+        assert hit is not None
+        assert hit.param == "q"
+        assert hit.framework == "AngularJS"
+        assert "{{9787*7919}}" == hit.payload or hit.payload.startswith("{{")
+
+    def test_verify_param_literal_echo_is_not_a_hit(self, base_url):
+        from scanner.vulns.csti_detect import _verify_param
+
+        # evaluate=False → the marker is echoed literally, never computed → no CSTI.
+        assert _verify_param(self._fake_context(evaluate=False), f"{base_url}/s?q=1", "q", "") is None
+
+    def test_verify_param_baseline_product_suppresses(self, base_url):
+        from scanner.vulns.csti_detect import _verify_param
+
+        # The product already appears for a benign baseline value → not attributable to our payload.
+        ctx = self._fake_context(evaluate=True, baseline_has_product=True)
+        assert _verify_param(ctx, f"{base_url}/s?q=1", "q", "") is None
+
+    def test_to_finding_is_high_verified(self, base_url):
+        from scanner.vulns.csti_detect import CstiHit, to_finding
+
+        f = to_finding(CstiHit(url=f"{base_url}/s?q=1", param="q", payload="{{9787*7919}}",
+                               framework="AngularJS", rendered_snippet="77503253"))
+        assert f.severity == Severity.HIGH
+        assert f.raw["verified"] is True
+        assert f.cwe == "CWE-1336"
+        assert f.raw["proof_url"].count("q=") == 1
+
+    # ---- run() orchestration paths ----
+    def _eng(self, base_url, parametrised=None):
+        from scanner.crawler import CrawlResult
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(
+            return_value=CrawlResult(parametrised_urls=parametrised or [f"{base_url}/s?q=1"]))
+        eng._client = httpx.Client(
+            transport=self._support_reflect(), follow_redirects=False, verify=False)
+        return eng
+
+    def _support_reflect(self):
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                q = parse_qs(urlparse(str(request.url)).query).get("q", [""])[0]
+                return httpx.Response(200, text=f"<html ng-app><body>{q}</body></html>")
+        return _T()
+
+    def test_run_safe_mode_skips(self, base_url):
+        from scanner.vulns.csti_detect import run
+
+        eng = self._eng(base_url)
+        eng.is_safe_mode = MagicMock(return_value=True)
+        findings = run(eng)
+        assert findings and findings[0].raw["reason"] == "safe_mode"
+
+    def test_run_no_browser_reports_info(self, base_url, monkeypatch):
+        from scanner.vulns import csti_detect as c
+
+        monkeypatch.setattr(c.br, "chromium_available", lambda: False)
+        findings = c.run(self._eng(base_url))
+        assert findings and findings[0].raw["reason"] == "no_browser"
+
+    def test_run_no_reflected_params_reports_info(self, base_url, monkeypatch):
+        from scanner.crawler import CrawlResult
+        from scanner.vulns import csti_detect as c
+
+        monkeypatch.setattr(c.br, "chromium_available", lambda: True)
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[f"{base_url}/s?q=1"]))
+
+        class _NoReflect(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<html><body>static</body></html>")
+
+        eng._client = httpx.Client(transport=_NoReflect(), follow_redirects=False, verify=False)
+        findings = c.run(eng)
+        assert findings and "No Reflected Parameters" in findings[0].title
+
+    def test_run_reports_confirmed_hit(self, base_url, monkeypatch):
+        from scanner.vulns import csti_detect as c
+
+        monkeypatch.setattr(c.br, "chromium_available", lambda: True)
+        hit = c.CstiHit(url=f"{base_url}/s?q=1", param="q", payload="{{9787*7919}}",
+                        framework="AngularJS", rendered_snippet="77503253")
+        monkeypatch.setattr(c, "verify", lambda eng, cands: [hit])
+        findings = c.run(self._eng(base_url))
+        assert any(f.raw.get("verified") and f.severity == Severity.HIGH for f in findings)
+
+    def test_run_none_detected_reports_info(self, base_url, monkeypatch):
+        from scanner.vulns import csti_detect as c
+
+        monkeypatch.setattr(c.br, "chromium_available", lambda: True)
+        monkeypatch.setattr(c, "verify", lambda eng, cands: [])
+        findings = c.run(self._eng(base_url))
+        assert findings and "None Detected" in findings[0].title
+
+    def test_verify_returns_empty_without_playwright(self, base_url, monkeypatch):
+        """verify() swallows a missing Playwright and returns no hits (never raises)."""
+        import builtins
+
+        from scanner.vulns import csti_detect as c
+
+        real_import = builtins.__import__
+
+        def _blocked(name, *a, **k):
+            if name == "playwright.sync_api":
+                raise ImportError("no playwright")
+            return real_import(name, *a, **k)
+
+        monkeypatch.setattr(builtins, "__import__", _blocked)
+        assert c.verify(self._eng(base_url), [(f"{base_url}/s?q=1", "q")]) == []
+
+
 class TestNosqliDetect:
     def _eng(self, base_url, transport):
         from scanner.crawler import CrawlResult
