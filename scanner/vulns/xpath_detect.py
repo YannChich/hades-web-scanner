@@ -10,6 +10,11 @@ the same way SQL is. Hades detects — never extracts — with two techniques, i
   2. Boolean-based — compare a TRUE condition (``' or '1'='1``) against a FALSE one
                      (``' or '1'='2``); a reproduced response split is blind XPath injection.
 
+Both run over every injectable input the crawl found — URL query parameters **and** the
+state-changing forms (an XML-backed login is the classic XPath sink) — through the shared
+``iter_injectors`` plumbing, which refreshes CSRF/framework tokens before each form submit and
+never sends a real credential beyond the probe value.
+
 Detection-only, mirroring ``sqli_detect``'s false-positive discipline (baseline + control +
 reproduce guards, WAF-block rejection, page-stability check). Active probing is skipped in safe
 mode. Confirm hits on an authorised target.
@@ -17,8 +22,7 @@ mode. Confirm hits on an authorised target.
 from __future__ import annotations
 
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import parse_qs, urlparse
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 from loguru import logger
@@ -26,11 +30,10 @@ from loguru import logger
 from scanner import evidence as ev
 from scanner.engine import Finding, ScanEngine, Severity
 from scanner.vulns._common import (
-    InputPoint,
-    get,
-    inject_param,
-    param_urls,
-    select_points,
+    Injector,
+    evidence,
+    is_safe_mode,
+    iter_injectors,
     similar,
 )
 
@@ -88,15 +91,15 @@ def _detect_error(text: str) -> str | None:
     return None
 
 
-def _boolean_split_once(engine: ScanEngine, url: str, param: str, orig: str,
-                        base: httpx.Response, true_t: str, false_t: str) -> httpx.Response | None:
+def _boolean_split_once(inj: Injector, orig: str, base: httpx.Response,
+                        true_t: str, false_t: str) -> httpx.Response | None:
     """One round of the boolean-blind test. Returns the TRUE response when the split holds.
 
     The split holds when the TRUE condition reproduces the clean baseline while the FALSE condition
     diverges from BOTH the baseline and the TRUE response. A WAF/CDN block page on either side is
     rejected (a block on only one side manufactures a fake divergence)."""
-    rt = get(engine, inject_param(url, param, true_t.format(v=orig)))
-    rf = get(engine, inject_param(url, param, false_t.format(v=orig)))
+    rt = inj.inject(true_t.format(v=orig))
+    rf = inj.inject(false_t.format(v=orig))
     if rt is None or rf is None or ev.is_block_page(rt) or ev.is_block_page(rf):
         return None
     if similar(rt.text, base.text) and not similar(rf.text, base.text) \
@@ -111,33 +114,25 @@ _VERIFY_NOTE = {
 }
 
 
-def _evidence(param: str, payload: str, resp: httpx.Response | None = None,
-              indicator: str = "") -> list[str]:
-    lines = [f"injected into URL parameter '{param}': {ev.note(payload)[:80]}"]
-    if resp is not None:
-        lines += ev.from_response(resp, indicator=indicator)
-    elif indicator:
-        lines.append(f"matched: {ev.note(indicator)}")
-    return lines
-
-
-def _finding(url: str, param: str, technique: str, payload: str, engine_name: str,
-             evidence: list[str] | None = None) -> Finding:
-    proof_url = inject_param(url, param, payload)
+def _finding(inj: Injector, technique: str, payload: str, engine_name: str,
+             evidence_lines: list[str]) -> Finding:
+    proof_url = inj.proof(payload) if inj.proof else None
+    proof_hint = (" The clickable proof link replays the exact injected request."
+                  if proof_url else
+                  " The payload above reproduces the injection against this input.")
     return Finding(
         module=MODULE,
-        title=f"XPath Injection ({technique}): {InputPoint(param, url).title}"
+        title=f"XPath Injection ({technique}): {inj.title}"
               + (f" ({engine_name})" if engine_name else ""),
-        description=(f"The '{param}' parameter of {url} is injectable into an XPath/XQuery "
-                     f"expression: user input reaches an XPath query unsanitised. Confirmed by "
-                     f"{technique} detection"
+        description=(f"Input to {inj.label} is injectable into an XPath/XQuery expression: user "
+                     f"input reaches an XPath query unsanitised. Confirmed by {technique} detection"
                      + (f" against a {engine_name} XML engine" if engine_name else "")
                      + f" with the payload {payload!r} — {_VERIFY_NOTE.get(technique, 'actively confirmed')}. "
                      "Impact: XPath has no access control, so an attacker can craft predicates that "
                      "return every node of the backing XML document — bypassing an XML-backed login "
                      "(``' or '1'='1``) or walking the whole store to read other users' data. Blind "
-                     "boolean/true-false extraction can reconstruct the document node by node. The "
-                     "clickable proof link replays the exact injected request."),
+                     "boolean/true-false extraction can reconstruct the document node by node."
+                     + proof_hint),
         severity=Severity.HIGH,
         recommendation=("Never build an XPath expression by concatenating user input. Use a "
                         "pre-compiled parameterised XPath with variable binding (e.g. "
@@ -146,60 +141,60 @@ def _finding(url: str, param: str, technique: str, payload: str, engine_name: st
                         "external variables). As defence in depth, validate and escape input, keep "
                         "XML parser errors out of HTTP responses, and apply an allowlist for any "
                         "value that becomes part of the query structure."),
-        raw={"url": url, "parameter": param, "technique": technique, "payload": payload,
-             "engine": engine_name, "proof_url": proof_url, "confidence": "high",
-             "verified": True,
+        raw={"url": inj.url, "location": inj.label, "parameter": inj.param, "technique": technique,
+             "payload": payload, "engine": engine_name, "proof_url": proof_url,
+             "confidence": "high", "verified": True,
              "verification": _VERIFY_NOTE.get(technique, "active XPath injection confirmed"),
-             "evidence": evidence or _evidence(param, payload)},
+             "evidence": evidence_lines},
     )
 
 
 # ---------------------------------------------------------------------------
-# Per-parameter test (error → boolean)
+# Per-input test (error → boolean)
 # ---------------------------------------------------------------------------
 
-def _test_param(engine: ScanEngine, url: str, param: str) -> Finding | None:
-    orig = (parse_qs(urlparse(url).query, keep_blank_values=True).get(param) or ["1"])[0] or "1"
+def _test(inj: Injector) -> Finding | None:
+    orig = inj.orig
 
-    base = get(engine, url)
+    base = inj.inject(orig)
     base_has_error = base is not None and _detect_error(base.text) is not None
 
-    # Page-stability probe: a second clean fetch. If the two clean responses already differ
+    # Page-stability probe: a second clean request. If the two clean responses already differ
     # (per-request tokens, timestamps, rotating content), the page is DYNAMIC and a boolean-blind
     # length comparison would manufacture a false positive — so the boolean stage is skipped.
-    base2 = get(engine, url)
+    base2 = inj.inject(orig)
     page_stable = base is not None and base2 is not None and similar(base.text, base2.text)
 
     # 1. Error-based — the XPath error must be INTRODUCED specifically by a metacharacter, not by any
     # odd input. Two guards: (a) the clean baseline is error-free, and (b) a benign, unusual but
     # non-breaking control value must NOT trigger the error either — otherwise the endpoint simply
     # returns a generic error page for anything it can't parse, which is not XPath injection.
-    control = get(engine, inject_param(url, param, "hades9271control"))
+    control = inj.inject("hades9271control")
     control_has_error = control is not None and _detect_error(control.text) is not None
     if not base_has_error and not control_has_error:
         for _name, payload in _ERROR_PAYLOADS:
-            resp = get(engine, inject_param(url, param, payload))
+            resp = inj.inject(payload)
             if resp and (eng_name := _detect_error(resp.text)):
-                return _finding(url, param, "error-based", payload, eng_name,
-                                _evidence(param, payload, resp,
-                                          f"{eng_name} XPath error signature appeared for an XPath "
-                                          f"metacharacter but not for a benign control value "
-                                          f"(absent in baseline)"))
+                return _finding(inj, "error-based", payload, eng_name,
+                                evidence(inj, payload, resp,
+                                         indicator=f"{eng_name} XPath error signature appeared for an "
+                                                   f"XPath metacharacter but not for a benign control "
+                                                   f"value (absent in baseline)"))
 
     # 2. Boolean-based blind — only on a stable page, and the split must REPRODUCE (two independent
     #    rounds) before we trust it. A one-off divergence from a flaky/dynamic page is discarded.
     if base is not None and page_stable and not ev.is_block_page(base):
         for true_t, false_t in _BOOL_PAIRS:
-            rt = _boolean_split_once(engine, url, param, orig, base, true_t, false_t)
+            rt = _boolean_split_once(inj, orig, base, true_t, false_t)
             if rt is None:
                 continue
-            if _boolean_split_once(engine, url, param, orig, base, true_t, false_t) is None:
+            if _boolean_split_once(inj, orig, base, true_t, false_t) is None:
                 continue  # did not reproduce → treat as noise, not a finding
             return _finding(
-                url, param, "boolean-based blind", true_t.format(v=orig), "",
-                _evidence(param, true_t.format(v=orig), rt,
-                          f"TRUE≈baseline ({len(rt.text)}B≈{len(base.text)}B) while FALSE differs "
-                          f"— blind boolean split reproduced across two rounds"))
+                inj, "boolean-based blind", true_t.format(v=orig), "",
+                evidence(inj, true_t.format(v=orig), rt,
+                         indicator=f"TRUE≈baseline ({len(rt.text)}B≈{len(base.text)}B) while FALSE "
+                                   f"differs — blind boolean split reproduced across two rounds"))
     return None
 
 
@@ -208,32 +203,28 @@ def _test_param(engine: ScanEngine, url: str, param: str) -> Finding | None:
 # ---------------------------------------------------------------------------
 
 def run(engine: ScanEngine) -> list[Finding]:
-    if engine.is_safe_mode():
+    if is_safe_mode(engine):
         logger.info("xpath_detect: safe mode — skipping active injection")
         return [Finding(MODULE, "XPath Injection Scan Skipped (Safe Mode)",
                         "Active XPath probing was skipped because safe mode is enabled.",
                         Severity.INFO, "Re-run without safe mode on an authorised target.",
                         {"reason": "safe_mode", "confidence": "high"})]
 
-    candidate_urls = param_urls(engine)
-    if not candidate_urls:
-        return [Finding(MODULE, "XPath Injection: No Parametrised URLs Found",
-                        "No URLs with query parameters were discovered to test.",
+    injectors = iter_injectors(engine)
+    if not injectors:
+        return [Finding(MODULE, "XPath Injection: No Injectable Inputs Found",
+                        "No URL parameters or form fields were discovered to test.",
                         Severity.INFO, "", {"scanned_url": engine.url, "confidence": "high"})]
-
-    work = [(point.url, point.name) for point in select_points(candidate_urls)[0]]
 
     findings: list[Finding] = []
     with ThreadPoolExecutor(max_workers=engine.threads) as pool:
-        futures = {pool.submit(_test_param, engine, url, param): (url, param) for url, param in work}
-        for future in as_completed(futures):
-            result = future.result()
+        for result in pool.map(_test, injectors):
             if result:
                 findings.append(result)
 
     if not findings:
         return [Finding(MODULE, "XPath Injection: None Detected",
-                        f"Tested {len(work)} parameter(s) with error- and boolean-based techniques. "
+                        f"Tested {len(injectors)} input(s) with error- and boolean-based techniques. "
                         "No injection was detected.",
-                        Severity.INFO, "", {"params_tested": len(work), "confidence": "high"})]
+                        Severity.INFO, "", {"inputs_tested": len(injectors), "confidence": "high"})]
     return findings

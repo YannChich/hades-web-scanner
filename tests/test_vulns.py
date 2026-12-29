@@ -1488,18 +1488,26 @@ class TestXpathDetect:
 
     def test_taxonomy_tag_is_cwe_643(self, base_url):
         """A finding inherits the CWE-643 / A03 taxonomy from config."""
+        from scanner.vulns._common import Injector
         from scanner.vulns.xpath_detect import _finding
 
-        f = _finding(f"{base_url}/s?name=bob", "name", "error-based", "'", "libxml2")
+        inj = Injector(label="URL parameter 'name' of /s", param="name",
+                       inject=lambda _p: None, proof=lambda p: f"{base_url}/s?name={p}",
+                       url=f"{base_url}/s?name=bob", title="name in /s")
+        f = _finding(inj, "error-based", "'", "libxml2", ["x"])
         assert f.cwe == "CWE-643"
         assert "A03" in f.owasp
 
-    def test_evidence_indicator_only_line(self):
-        """_evidence with no response but an indicator string emits a 'matched:' line."""
-        from scanner.vulns.xpath_detect import _evidence
+    def test_form_injection_has_no_proof_url(self, base_url):
+        """A finding on a POST form field carries no clickable proof URL (proof is None)."""
+        from scanner.vulns._common import Injector
+        from scanner.vulns.xpath_detect import _finding
 
-        lines = _evidence("name", "'", None, indicator="xpath error")
-        assert any("matched:" in line for line in lines)
+        inj = Injector(label="form field 'user' (POST /login)", param="user",
+                       inject=lambda _p: None, proof=None, url=None, title="user in /login")
+        f = _finding(inj, "error-based", "'", "libxml2", ["x"])
+        assert f.raw["proof_url"] is None
+        assert "reproduces the injection" in f.description
 
     def test_boolean_split_that_does_not_reproduce_is_discarded(self, base_url):
         """A one-off boolean split that fails to reproduce on the second round is not a finding."""
@@ -1521,6 +1529,34 @@ class TestXpathDetect:
 
         assert not any(f.raw.get("technique") == "boolean-based blind"
                        for f in run(self._eng(base_url, _T())))
+
+    def test_error_based_through_post_login_form(self, base_url):
+        """XPath injection is detected through a POST login form field, not just URL params —
+        an XML-backed login is the classic XPath sink."""
+        from scanner.crawler import CrawlResult, Form
+        from scanner.vulns.xpath_detect import run
+
+        err = "<html>Warning: SimpleXMLElement::xpath(): Invalid predicate in /var/www/login.php</html>"
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                body = request.content.decode("utf-8", "replace") if request.method == "POST" else ""
+                # A broken XPath metacharacter in the submitted username triggers the engine error.
+                if request.method == "POST" and ("%27" in body or "'" in body
+                                                 or "%22" in body or '"' in body or "%5D" in body):
+                    return httpx.Response(200, text=err)
+                return httpx.Response(200, text="<html><body>login</body></html>")
+
+        form = Form(action=f"{base_url}/login", method="post",
+                    fields={"user": "bob", "pass": "x"}, source_url=f"{base_url}/login")
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(parametrised_urls=[], forms=[form]))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        hits = [f for f in run(eng) if f.raw.get("technique") == "error-based"]
+        assert hits and hits[0].severity == Severity.HIGH
+        assert hits[0].raw["proof_url"] is None          # POST form → no clickable GET link
+        assert "form field" in hits[0].raw["location"]
 
 
 class TestLdapDetect:
