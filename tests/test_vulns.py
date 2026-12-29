@@ -1855,6 +1855,101 @@ class TestCstiDetect:
         ctx = self._fake_context(evaluate=True, baseline_has_product=True)
         assert _verify_param(ctx, f"{base_url}/s?q=1", "q", "") is None
 
+    def test_render_swallows_inner_text_and_content_errors(self):
+        """_render falls back to empty text/HTML when the page accessors raise, and never raises."""
+        from scanner.vulns.csti_detect import _render
+
+        class _Page:
+            def goto(self, url, timeout=None, wait_until=None):
+                pass
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def inner_text(self, sel):
+                raise RuntimeError("no body")
+
+            def content(self):
+                raise RuntimeError("no content")
+
+            def close(self):
+                raise RuntimeError("close failed")  # even a close error is swallowed
+
+        class _Ctx:
+            def new_page(self):
+                return _Page()
+
+        assert _render(_Ctx(), "http://t/p?q=1") == "\n"   # empty text + empty html
+
+    def test_verify_param_first_syntax_skipped_second_confirms(self, base_url):
+        """When the first template syntax isn't evaluated the loop advances to the next one."""
+        import re as _re
+
+        from scanner.vulns.csti_detect import _verify_param
+
+        class _Page:
+            def __init__(self):
+                self._body = ""
+
+            def goto(self, url, timeout=None, wait_until=None):
+                q = parse_qs(urlparse(url).query).get("q", [""])[0]
+                # Only evaluate the ${...} syntax; leave {{...}} echoed literally.
+                rendered = q
+                if q.startswith("${"):
+                    rendered = _re.sub(r"\$\{(\d+)\*(\d+)}",
+                                       lambda m: str(int(m.group(1)) * int(m.group(2))), q)
+                self._body = rendered
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def inner_text(self, sel):
+                return self._body
+
+            def content(self):
+                return ""
+
+            def close(self):
+                pass
+
+        class _Ctx:
+            def new_page(self):
+                return _Page()
+
+        hit = _verify_param(_Ctx(), f"{base_url}/s?q=1", "q", "")
+        assert hit is not None and hit.payload.startswith("${")
+
+    def test_verify_param_confirm_expression_must_also_compute(self, base_url):
+        """A first-product hit whose SECOND independent expression does not compute is discarded."""
+        from scanner.vulns.csti_detect import _PRODUCT, _verify_param
+
+        class _Page:
+            def __init__(self):
+                self._body = ""
+
+            def goto(self, url, timeout=None, wait_until=None):
+                q = parse_qs(urlparse(url).query).get("q", [""])[0]
+                # Return the first product for ANY marker, but never the second → confirm fails.
+                self._body = _PRODUCT if ("{{" in q or "${" in q) else q
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def inner_text(self, sel):
+                return self._body
+
+            def content(self):
+                return ""
+
+            def close(self):
+                pass
+
+        class _Ctx:
+            def new_page(self):
+                return _Page()
+
+        assert _verify_param(_Ctx(), f"{base_url}/s?q=1", "q", "") is None
+
     def test_to_finding_is_high_verified(self, base_url):
         from scanner.vulns.csti_detect import CstiHit, to_finding
 
@@ -1946,6 +2041,12 @@ class TestCstiDetect:
 
         monkeypatch.setattr(builtins, "__import__", _blocked)
         assert c.verify(self._eng(base_url), [(f"{base_url}/s?q=1", "q")]) == []
+
+    def test_verify_no_candidates_returns_empty(self, base_url):
+        """verify() with no candidates returns [] before touching the browser."""
+        from scanner.vulns import csti_detect as c
+
+        assert c.verify(self._eng(base_url), []) == []
 
 
 class TestNosqliDetect:
