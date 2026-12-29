@@ -3798,6 +3798,27 @@ class TestJwtAndInjectorCoverage:
         form_inj = [i for i in iter_injectors(eng) if i.param == "comment"][0]
         assert form_inj.proof is None
 
+    def test_injector_orig_carries_baseline_value(self, base_url):
+        """An injector exposes the point's benign/baseline value: a URL param's current query value
+        and a form field's crawl-time default, falling back to '1' when empty."""
+        from scanner.crawler import CrawlResult, Form
+        from scanner.vulns._common import iter_injectors
+
+        form = Form(
+            action=f"{base_url}/login",
+            method="post",
+            fields={"user": "alice", "blank": ""},
+            source_url=f"{base_url}/login",
+        )
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng.get_crawl = MagicMock(
+            return_value=CrawlResult(parametrised_urls=[f"{base_url}/s?name=bob"], forms=[form])
+        )
+        by_name = {i.param: i for i in iter_injectors(eng)}
+        assert by_name["name"].orig == "bob"      # URL param current value
+        assert by_name["user"].orig == "alice"    # form field crawl-time default
+        assert by_name["blank"].orig == "1"       # empty field falls back to '1'
+
 
 class TestDomXssPureHelpers:
     """dom_xss's browser-independent logic (payload builders, candidate selection, finding mapping)."""

@@ -55,6 +55,10 @@ class Injector:
     proof: ProofFn | None      # build the proof URL for a payload (None for POST forms)
     url: str | None = None     # base URL carrying the param (for sqlmap -u); None for forms
     title: str = ""            # how finding titles name the input, e.g. "id in /product"
+    orig: str = "1"            # the benign/baseline value this point already carries, so a
+                               # boolean-blind module can build a TRUE/FALSE pair around a value
+                               # the backend would otherwise treat normally (a URL param's current
+                               # query value, or a form field's crawl-time default)
 
     def __post_init__(self) -> None:
         self.title = self.title or self.param
@@ -226,11 +230,13 @@ def make_injector(engine: ScanEngine, point: InputPoint) -> Injector:
     if point.form is not None:
         return Injector(
             label=f"form field '{point.name}' ({point.form.method.upper()} {point.form.action})",
-            param=point.name, inject=_form_inject(engine, point.form, point.name), proof=None, title=point.title)
+            param=point.name, inject=_form_inject(engine, point.form, point.name), proof=None,
+            title=point.title, orig=(point.form.fields.get(point.name) or "1"))
+    orig = (parse_qs(urlparse(point.url).query, keep_blank_values=True).get(point.name) or ["1"])[0] or "1"
     return Injector(
         label=f"URL parameter '{point.name}' of {point.endpoint}", param=point.name,
         inject=partial(_url_inject, engine, point.url, point.name),
-        proof=partial(inject_param, point.url, point.name), url=point.url, title=point.title)
+        proof=partial(inject_param, point.url, point.name), url=point.url, title=point.title, orig=orig)
 
 
 def iter_injectors(engine: ScanEngine) -> list[Injector]:
