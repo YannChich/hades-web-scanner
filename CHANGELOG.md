@@ -7,6 +7,16 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **Client-side template injection detection** (`csti_detect`, CWE-1336). Server-side template injection is caught
+  by `ssti_detect`; this new module catches a reflected `{{7*7}}`/`${7*7}` that a client-side framework
+  (AngularJS/Vue) evaluates to `49` **in the browser**, where an HTTP-only scanner is blind. It drives headless
+  Chromium and confirms the computed product (two independent prime expressions) appears in the rendered DOM while
+  the literal does not, with a benign-baseline guard. Detection-only, skipped in safe mode and when no browser is
+  available. Added to the `full` vulnerability profile (77 modules).
+- **XPath and LDAP injection now test forms, not just URL parameters.** `xpath_detect` and `ldap_detect` run over
+  the shared injector plumbing, so an XML- or directory-backed login form (the classic sink) is probed as well as
+  query parameters. CSRF/framework tokens refresh before each submit and the probe value never exceeds the
+  metacharacter payload.
 - **Request bodies read from JavaScript.** `js_endpoints` now extracts the fields each request's body sends —
   object literals (including nested `address.city` and `items[].id`), `JSON.stringify(...)`,
   `new URLSearchParams(...)`, `FormData.append(...)`, `"a="+e+"&b="`-style query strings, and a body written in a
