@@ -4,6 +4,60 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-29 (Hades teste aussi les formulaires de connexion, et attrape un piège qui ne se déclenche que dans le navigateur)
+
+Comme toujours : tout a été testé avec de fausses réponses de serveur sur la machine (et, pour le navigateur,
+avec une mini-page de test locale). Rien n'a été lancé contre un vrai site. Hades reste un outil qui *détecte*.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Les modules XPath et LDAP testent maintenant les formulaires, pas seulement les liens.** Hier, ces deux
+  modules ne vérifiaient que les adresses web avec des paramètres (le `?nom=bob` à la fin d'un lien). Or une
+  page de connexion range son identifiant et son mot de passe dans un *formulaire* — et c'est justement là que
+  vit le vrai danger (un login branché sur un fichier XML ou un annuaire d'entreprise). Hades remplit désormais
+  ces formulaires avec ses tests, en rafraîchissant au passage les « jetons anti-triche » (CSRF) que beaucoup de
+  sites exigent pour accepter un envoi.
+- **Un garde-fou partagé pour que ça marche proprement sur les formulaires.** J'ai ajouté une petite brique
+  commune qui retient la valeur « normale » de chaque champ, pour que les tests « vrai / faux » se construisent
+  autour d'une valeur que le site traite habituellement — aussi bien dans un formulaire que dans un lien.
+- **Un tout nouveau module : l'injection de template « côté navigateur » (CSTI).** Certains sites modernes
+  (faits avec AngularJS ou Vue) complètent la page *dans le navigateur de chaque visiteur*. Si le site réaffiche
+  bêtement ce que tape l'utilisateur, un pirate peut écrire une petite formule — par exemple `{{7*7}}` — que le
+  site va *calculer* et transformer en `49` une fois la page chargée. Un scanner classique qui ne lit que la
+  réponse du serveur ne voit jamais le `49` : il faut ouvrir un vrai navigateur pour l'attraper. C'est
+  exactement ce que fait ce module : il ouvre un navigateur invisible, envoie une formule mathématique, et ne
+  crie au loup que s'il voit le *résultat calculé* apparaître à l'écran (vérifié deux fois avec deux calculs
+  différents, pour éliminer tout hasard).
+- **Ce module reste prudent.** Il ne se déclenche qu'en mode actif (jamais en « safe mode »), uniquement si un
+  navigateur est disponible, et il attrape toutes les erreurs du navigateur pour ne jamais faire planter le reste
+  du scan. J'ai même fait un test grandeur nature avec un vrai navigateur et une mini-page piégée, pour prouver
+  que la détection fonctionne vraiment.
+- **Hades compte maintenant 77 modules** (contre 76), tous reliés proprement aux classements du métier (CWE,
+  OWASP, MITRE). J'ai ajouté une vingtaine de tests ; la suite complète passe de 2125 à 2146 tests, tous au vert.
+
+**Les mots nouveaux**
+
+- **Formulaire (vs paramètre d'URL)** : un paramètre d'URL, c'est le `?nom=bob` visible dans un lien ; un
+  formulaire, ce sont les cases à remplir (identifiant, mot de passe…) envoyées quand on clique sur « Se
+  connecter ». Les deux peuvent être piégés, mais les formulaires de login sont la cible la plus classique.
+- **Jeton CSRF** : un code secret glissé dans un formulaire pour prouver que l'envoi vient bien du vrai site.
+  Hades le récupère avant chaque test pour que ses envois soient acceptés.
+- **CSTI (Client-Side Template Injection)** : une injection où la formule piégée n'est pas calculée par le
+  serveur, mais par le navigateur du visiteur. Cousine de la « SSTI » (côté serveur) que Hades savait déjà
+  repérer.
+- **AngularJS / Vue** : des technologies qui construisent une partie de la page directement dans le navigateur.
+
+**Pourquoi ça compte**
+
+Un pentester teste en priorité les pages de connexion — les couvrir sur XPath et LDAP comble un vrai manque.
+Et la CSTI est un angle mort des scanners qui ne lisent que le serveur : en ouvrant un vrai navigateur, Hades
+voit ce qu'un attaquant verrait réellement. Les deux rapprochent l'outil du niveau d'un scanner professionnel.
+
+**La suite**
+
+Compléter la CSTI avec une détection « statique » (lire directement le code du site, par ex. `v-html`), l'étendre
+aux en-têtes et aux morceaux d'URL, ou poursuivre le renforcement des tests des modules plus anciens.
+
 ## 2026-12-28 (Hades apprend à repérer deux nouveaux types d'injection : XPath et LDAP)
 
 Tout a été testé avec de fausses réponses de serveur sur la machine ; rien n'a été lancé contre un vrai
