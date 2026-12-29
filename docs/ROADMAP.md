@@ -834,10 +834,40 @@ natively for Hades' Python CLI architecture — no code is copied.
   treats normally through forms as well. Form submits reuse `_form_inject`'s CSRF/framework-token refresh and
   the probe value never exceeds the metacharacter payload; a form finding carries no clickable GET proof URL.
   Every error/boolean/wildcard false-positive guard is unchanged. +5 tests.)*
-- [ ] **Track-1 — Server-Side Template Injection breadth (client-side CSTI).** `ssti_detect` covers server-side
+- [x] **Track-1 — Server-Side Template Injection breadth (client-side CSTI).** `ssti_detect` covers server-side
   engines; a reflected `{{7*7}}`→`49` (AngularJS) / `${7*7}` evaluation that executes in the *browser*
   (client-side template injection, CWE-1336) is a distinct, standard sink an HTTP scanner can flag by reflection.
   Detection-only, bounded arithmetic marker, low-FP (require the computed value, never the literal).
+  *(Shipped 2026-12-29 as a new browser-verified module `scanner/vulns/csti_detect.py`. A pure httpx reflection
+  pre-filter picks the reflected URL params; headless Chromium then injects a prime-product arithmetic marker in
+  `{{…}}`/`${…}` client-side template syntaxes and confirms the **rendered DOM** carries the computed product while
+  the literal expression does not — two independent products must both compute, with a benign-baseline guard — so
+  "require the computed value, never the literal" is enforced the only sound way, in the browser. Structured like
+  `dom_xss`: pure testable core + thin driver that swallows every browser error; safe-mode- and
+  browser-availability-gated. Registered in the full profile, CWE-1336/A03. 14 offline tests + a real-Chromium
+  end-to-end check against an inline mustache evaluator. Suite 2128 → 2142, 76 → 77 modules.)*
+
+> **Fresh backlog (added 2026-12-29, force-de-proposition).** Both concrete Track-1 items from 2026-12-28 are
+> shipped (XPath/LDAP-through-forms, client-side CSTI); the LDAP boolean-blind item above stays held for its own
+> session and the two ongoing Track-3 coverage passes remain. These are the next high-value, in-scope,
+> detection-first gaps (verified absent on 2026-12-29), keeping the three-track rotation and the detection-first /
+> `--exploit`-gated discipline:
+
+- [ ] **Track-1 — CSTI breadth: Angular (2+) and Vue double-brace siblings + `[innerHTML]` / `v-html` static
+  companion.** `csti_detect` confirms `{{…}}`/`${…}` interpolation in the browser; a static `js_sinks`-style
+  companion could flag a first-party `[innerHTML]="…userdata…"` (Angular) or `v-html="…"` (Vue) binding fed an
+  attacker-influenced source with no sanitiser, the framework-template analogue of the DOM-XSS sink pass. Read
+  statically from the site's own templates/scripts, LOW, CWE-79/-1336, low-FP (only an explicit tainted source).
+- [ ] **Track-3 — `csti_detect` reflected-parameter breadth (headers / path segments).** The first cut tests
+  reflected *query* parameters only. A reflected `Referer`/custom header or a path segment that lands in a
+  framework-compiled region is the same sink; extend the reflection pre-filter and the browser driver to those
+  input classes, keeping the two-product + baseline guard. Accuracy/coverage win on the module shipped today.
+- [ ] **Track-1 — Mass-assignment / HTTP Parameter Pollution *verification* for the client-mined candidates.**
+  `js_recon` already lists request bodies that set a `role`/`amount`/`owner` (mass-assignment candidates, CWE-915)
+  and `hpp_detect` flags pollution surfaces. A detection-first follow-up could, behind `--exploit` on authorised
+  targets, add the flagged field to a benign request and report only a *verified* privilege/field reflection
+  divergence (never a state change) — upgrading the current indicator to proof. Careful low-FP design; held for
+  its own session like the other active-verification items.
 
 ### Track 1 — New detection modules (detection-first, no flag needed)
 
@@ -962,6 +992,12 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-29 — **Track-1: client-side template injection — new browser-verified `csti_detect` (CWE-1336).**
+  `ssti_detect` catches server-side evaluation; this catches a reflected `{{7*7}}` that a client-side framework
+  (AngularJS/Vue) computes to `49` only in the browser, where an HTTP-only scanner is blind. httpx reflection
+  pre-filter → headless-Chromium render → confirm the computed product (two independent primes) is in the rendered
+  DOM while the literal is not. Detection-only, safe-mode/browser gated, errors swallowed. 76 → 77 modules,
+  suite 2128 → 2142.
 - 2026-12-29 — **Track-1: `xpath_detect` + `ldap_detect` now probe POST/GET forms, not just URL params.**
   Both injection modules were refactored onto the shared `iter_injectors`/`Injector` plumbing so an XML- or
   directory-backed login (the classic XPath/LDAP sink) is actually tested. Added `Injector.orig` (the point's
