@@ -2868,6 +2868,34 @@ class TestJsRecon:
         eng = _FakeCrawlEngine({"https://t/": f"<script>{code}</script>"})
         assert not any(f.title.startswith("Potential DOM XSS") for f in js_recon.run(eng))
 
+    def test_framework_html_vue_vhtml_flagged(self):
+        from scanner.recon import js_recon
+
+        html = '<html><body><div v-html="$route.query.msg"></div></body></html>'
+        eng = _FakeCrawlEngine({"https://t/": html})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("Framework HTML-Binding"))
+        assert finding.severity.value == "low" and finding.cwe == "CWE-79"
+        assert finding.owasp.startswith("A03") and finding.mitre == ["T1059.007"]
+        assert finding.raw["count"] == 1 and finding.raw["cwe_secondary"] == "CWE-1336"
+        sink = finding.raw["sinks"][0]
+        assert sink["framework"] == "Vue" and sink["sink"] == "v-html" and sink["bypass"] is False
+
+    def test_framework_html_angular_bypass_noted(self):
+        from scanner.recon import js_recon
+
+        html = '<div [innerHTML]="s.bypassSecurityTrustHtml(location.hash)"></div>'
+        eng = _FakeCrawlEngine({"https://t/": html})
+        finding = next(f for f in js_recon.run(eng) if f.title.startswith("Framework HTML-Binding"))
+        assert finding.raw["sinks"][0]["bypass"] is True
+        assert "present here" in finding.description
+
+    def test_framework_html_sanitized_not_flagged(self):
+        from scanner.recon import js_recon
+
+        html = '<div v-html="DOMPurify.sanitize(location.hash)"></div>'
+        eng = _FakeCrawlEngine({"https://t/": html})
+        assert not any(f.title.startswith("Framework HTML-Binding") for f in js_recon.run(eng))
+
     def test_code_injection_sink_from_hash(self):
         from scanner.recon import js_recon
 

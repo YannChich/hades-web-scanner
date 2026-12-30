@@ -28,6 +28,7 @@ from scanner.js_sinks import (
     find_code_injection_sinks,
     find_document_domain_writes,
     find_dom_xss_sinks,
+    find_framework_html_sinks,
     find_open_redirect_sinks,
     find_sensitive_storage_writes,
     find_unsafe_message_handlers,
@@ -407,6 +408,55 @@ def _scan_dom_xss(sources: dict[str, str]) -> list[Finding]:
     )]
 
 
+def _scan_framework_html(sources: dict[str, str]) -> list[Finding]:
+    """Angular [innerHTML] / Vue v-html bindings fed an attacker-influenced source, read statically."""
+    lines: list[str] = []
+    hits: list[dict[str, object]] = []
+    seen: set[tuple[str, str, str]] = set()
+    any_bypass = False
+    for label, code in sources.items():
+        for sink in find_framework_html_sinks(code):
+            dedup = (sink.sink, sink.source, label)
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            any_bypass = any_bypass or sink.bypass
+            note = " [sanitizer bypassed]" if sink.bypass else ""
+            hits.append({"framework": sink.framework, "sink": sink.sink, "source": sink.source,
+                         "bypass": sink.bypass, "where": label, "snippet": sink.snippet})
+            lines.append(f"{sink.framework} {sink.sink} ← {sink.source}{note}  ({label}): {sink.snippet}")
+    if not hits:
+        return []
+    evidence = [ev.note(line) for line in lines[:_MAX_EVIDENCE]]
+    if len(lines) > _MAX_EVIDENCE:
+        evidence.append(ev.note(f"… and {len(lines) - _MAX_EVIDENCE} more"))
+    return [Finding(
+        module=MODULE,
+        title=f"Framework HTML-Binding Sink in Template ({len(hits)})",
+        description=(
+            "The site's own framework templates bind an attacker-influenced value (a URL fragment or query "
+            "string, document.referrer, window.name, or a router query/param) straight into the page as raw "
+            "HTML through Angular's [innerHTML]/bind-innerHTML or Vue's v-html. These escape hatches skip the "
+            "framework's normal text escaping, so a reachable tainted value runs attacker script in the "
+            "victim's browser (DOM-based XSS / client-side template-injection sink). Note: Angular normally "
+            "sanitises [innerHTML] automatically, so a DomSanitizer.bypassSecurityTrust… call in the "
+            "expression" + (" — present here —" if any_bypass else "") + " is what makes it exploitable; Vue's "
+            "v-html never sanitises. This is a static lead read from the templates, not confirmed execution: "
+            + "; ".join(lines[:15]) + (" …" if len(lines) > 15 else "")),
+        severity=Severity.LOW,
+        recommendation=(
+            "Prefer text interpolation ({{ }}) so the framework escapes the value. When raw HTML is "
+            "unavoidable, sanitise it with a vetted library (DOMPurify, or Angular's DomSanitizer.sanitize — "
+            "never bypassSecurityTrustHtml on untrusted input) before binding, and add a strict "
+            "Content-Security-Policy with Trusted Types."),
+        cwe="CWE-79",
+        owasp="A03:2021 Injection",
+        mitre=["T1059.007"],
+        raw={"sinks": hits[:_MAX_LISTED], "count": len(hits), "confidence": "medium",
+             "cwe_secondary": "CWE-1336", "attack": "T1059.007 JavaScript", "evidence": evidence},
+    )]
+
+
 def _scan_code_injection(sources: dict[str, str]) -> list[Finding]:
     """DOM code injection: an attacker-influenced URL reaching eval/Function/string-timer, read statically."""
     lines: list[str] = []
@@ -602,6 +652,7 @@ def run(engine: ScanEngine) -> list[Finding]:
     own = _first_party_sources(engine)
     findings.extend(_scan_open_redirect(own))
     findings.extend(_scan_dom_xss(own))
+    findings.extend(_scan_framework_html(own))
     findings.extend(_scan_code_injection(own))
     findings.extend(_scan_postmessage(own))
     findings.extend(_scan_client_storage(own))
