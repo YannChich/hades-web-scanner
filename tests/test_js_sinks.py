@@ -11,6 +11,7 @@ from scanner.js_sinks import (  # noqa: E402
     find_code_injection_sinks,
     find_document_domain_writes,
     find_dom_xss_sinks,
+    find_framework_html_sinks,
     find_open_redirect_sinks,
     find_sensitive_storage_writes,
     find_unsafe_message_handlers,
@@ -362,3 +363,73 @@ class TestDocumentDomain:
 
     def test_dedup_identical_writes(self):
         assert len(find_document_domain_writes('document.domain="x";document.domain="x";')) == 1
+
+
+def _fw(code):
+    return [(s.framework, s.sink, s.source, s.bypass) for s in find_framework_html_sinks(code)]
+
+
+class TestFrameworkHtmlSink:
+    # --- Vue v-html (never auto-sanitised) ---
+    def test_vue_vhtml_from_route_query(self):
+        assert _fw('<div v-html="$route.query.msg"></div>') == [("Vue", "v-html", "$route.query", False)]
+
+    def test_vue_vhtml_from_location_hash(self):
+        assert _fw('<div v-html="location.hash"></div>') == [("Vue", "v-html", "location.hash", False)]
+
+    def test_vue_vhtml_from_window_name(self):
+        assert _fw('<div v-html="window.name"></div>') == [("Vue", "v-html", "window.name", False)]
+
+    def test_vue_vhtml_single_quoted(self):
+        assert _fw("<div v-html='document.referrer'></div>") == \
+            [("Vue", "v-html", "document.referrer", False)]
+
+    # --- Angular [innerHTML] / bind-innerHTML ---
+    def test_angular_innerhtml_from_location(self):
+        assert _fw('<p [innerHTML]="location.search"></p>') == [("Angular", "[innerHTML]", "location.search", False)]
+
+    def test_angular_bind_innerhtml_with_bypass(self):
+        # bypassSecurityTrustHtml disables Angular's built-in sanitiser → bypass flag set.
+        assert _fw('<p bind-innerHTML="san.bypassSecurityTrustHtml(location.search)"></p>') == \
+            [("Angular", "[innerHTML]", "location.search", True)]
+
+    def test_angular_innerhtml_whitespace_in_brackets(self):
+        assert _fw('<p [ innerHTML ]="location.href"></p>') == [("Angular", "[innerHTML]", "location.href", False)]
+
+    def test_angular_innerhtml_from_router_queryparammap(self):
+        assert _fw('<div [innerHTML]="route.snapshot.queryParamMap.get(1)"></div>') == \
+            [("Angular", "[innerHTML]", "route.queryParamMap", False)]
+
+    def test_angular_bypass_not_suppressed_by_domsanitizer_name(self):
+        # "DomSanitizer" contains "Sanitiz" but bypassSecurityTrust is NOT a sanitiser — must still flag.
+        code = '<p [innerHTML]="this.sanitizer.bypassSecurityTrustHtml(route.queryParams.q)"></p>'
+        assert _fw(code) == [("Angular", "[innerHTML]", "route.queryParams", True)]
+
+    # --- low-FP: no explicit tainted source ---
+    def test_component_field_not_flagged(self):
+        assert _fw('<div v-html="userBio"></div>') == []
+
+    def test_angular_static_field_not_flagged(self):
+        assert _fw('<p [innerHTML]="article.body"></p>') == []
+
+    # --- low-FP: visible sanitiser suppresses ---
+    def test_dompurify_suppresses(self):
+        assert _fw('<div v-html="DOMPurify.sanitize(location.hash)"></div>') == []
+
+    def test_angular_sanitize_call_suppresses(self):
+        assert _fw('<p [innerHTML]="sanitizer.sanitize(1, location.hash)"></p>') == []
+
+    def test_vue_pipe_sanitize_suppresses(self):
+        assert _fw('<div v-html="location.hash | sanitize"></div>') == []
+
+    # --- plain text binding is not a raw-HTML sink ---
+    def test_text_interpolation_not_flagged(self):
+        assert _fw('<div>{{ location.hash }}</div>') == []
+
+    def test_plain_title_attr_not_flagged(self):
+        assert _fw('<div title="location.hash"></div>') == []
+
+    # --- dedup ---
+    def test_dedup_identical_bindings(self):
+        code = '<div v-html="location.hash"></div>\n<div v-html="location.hash"></div>'
+        assert len(find_framework_html_sinks(code)) == 1
