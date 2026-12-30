@@ -1408,3 +1408,103 @@ class TestRedTeamArsenal:
         import main
 
         assert main.build_parser().parse_args(["--arsenal"]).arsenal is True
+
+
+class TestCpeParser:
+    def _doc(self):
+        return {"products": [
+            {"cpe": {
+                "cpeName": "cpe:2.3:a:acme:widget:1.2.3:*:*:*:*:*:*:*",
+                "titles": [{"lang": "fr", "title": "Widget FR"}, {"lang": "en", "title": "Acme Widget"}],
+                "deprecated": False,
+            }},
+            {"cpe": {
+                "cpeName": "cpe:2.3:a:acme:gadget:2.0:*:*:*:*:*:*:*",
+                "titles": [], "deprecated": True,
+            }},
+            {"cpe": {"cpeName": ""}},          # no URI → skipped
+            {"cpe": {"cpeName": "cpe:2.3:a"}},  # short URI → empty vendor/product/version
+        ]}
+
+    def test_parse_rows(self):
+        from scanner.cve.cpe_parser import parse
+
+        rows = parse(self._doc())
+        assert len(rows) == 3  # the empty-URI item is skipped
+        first = rows[0]
+        assert first["vendor"] == "acme" and first["product"] == "widget" and first["version"] == "1.2.3"
+        assert first["title"] == "Acme Widget" and first["deprecated"] == 0
+        assert rows[1]["title"] == "" and rows[1]["deprecated"] == 1
+        # a too-short URI leaves the split fields empty, not an IndexError
+        assert rows[2]["vendor"] == "" and rows[2]["product"] == "" and rows[2]["version"] == ""
+
+    def test_parse_empty(self):
+        from scanner.cve.cpe_parser import parse
+
+        assert parse({}) == []
+
+    def test_ingest_upsert(self, tmp_path):
+        from scanner.cve import cpe_parser
+        from scanner.cve.db import get_conn
+
+        conn = get_conn(tmp_path / "v.sqlite")
+        assert cpe_parser.ingest(conn, self._doc()) == 3
+        row = conn.execute(
+            "SELECT vendor, product, deprecated FROM cpe_dictionary "
+            "WHERE cpe_uri='cpe:2.3:a:acme:widget:1.2.3:*:*:*:*:*:*:*'").fetchone()
+        assert row["vendor"] == "acme" and row["product"] == "widget" and row["deprecated"] == 0
+        # Re-ingesting with a changed value updates the existing row (ON CONFLICT upsert).
+        doc = self._doc()
+        doc["products"][0]["cpe"]["deprecated"] = True
+        cpe_parser.ingest(conn, doc)
+        again = conn.execute(
+            "SELECT deprecated FROM cpe_dictionary "
+            "WHERE cpe_uri='cpe:2.3:a:acme:widget:1.2.3:*:*:*:*:*:*:*'").fetchone()
+        assert again["deprecated"] == 1
+        assert conn.execute("SELECT COUNT(*) c FROM cpe_dictionary").fetchone()["c"] == 3
+        conn.close()
+
+
+class TestCvelistParser:
+    def _record(self):
+        return {
+            "cveMetadata": {"cveId": "CVE-2024-12345", "datePublished": "2024-06-01T00:00:00",
+                            "dateUpdated": "2024-06-02T00:00:00"},
+            "containers": {"cna": {
+                "descriptions": [{"lang": "es", "value": "hola"}, {"lang": "en-US", "value": "A flaw."}],
+                "metrics": [{"cvssV3_1": {"baseScore": 9.8, "vectorString": "AV:N/...",
+                                          "baseSeverity": "CRITICAL"}}],
+                "problemTypes": [{"descriptions": [{"cweId": "CWE-79"}]}],
+                "references": [{"url": "https://x/1"}, {"note": "no url"}, {"url": "https://x/2"}],
+            }},
+        }
+
+    def test_parse_full_record(self):
+        from scanner.cve.cvelist_parser import parse_record
+
+        row = parse_record(self._record())
+        assert row["cve_id"] == "CVE-2024-12345" and row["source"] == "cvelistv5"
+        assert row["description"] == "A flaw." and row["cvss_score"] == 9.8
+        assert row["severity"] == "critical" and row["cwe"] == "CWE-79"
+        assert row["references"] == ["https://x/1", "https://x/2"]
+        assert row["published"] == "2024-06-01T00:00:00"
+
+    def test_missing_cve_id_returns_none(self):
+        from scanner.cve.cvelist_parser import parse_record
+
+        assert parse_record({"cveMetadata": {}}) is None
+
+    def test_sparse_record_defaults(self):
+        from scanner.cve.cvelist_parser import parse_record
+
+        row = parse_record({"cveMetadata": {"cveId": "CVE-2024-1"}, "containers": {"cna": {}}})
+        assert row["cve_id"] == "CVE-2024-1"
+        assert row["description"] == "" and row["cvss_score"] is None
+        assert row["cwe"] == "" and row["severity"] == "" and row["references"] == []
+
+    def test_v4_and_v30_metric_fallbacks(self):
+        from scanner.cve.cvelist_parser import parse_record
+
+        rec = self._record()
+        rec["containers"]["cna"]["metrics"] = [{"cvssV4_0": {"baseScore": 7.1, "baseSeverity": "High"}}]
+        assert parse_record(rec)["cvss_score"] == 7.1 and parse_record(rec)["severity"] == "high"
