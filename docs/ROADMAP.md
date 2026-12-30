@@ -853,11 +853,21 @@ natively for Hades' Python CLI architecture — no code is copied.
 > detection-first gaps (verified absent on 2026-12-29), keeping the three-track rotation and the detection-first /
 > `--exploit`-gated discipline:
 
-- [ ] **Track-1 — CSTI breadth: Angular (2+) and Vue double-brace siblings + `[innerHTML]` / `v-html` static
+- [x] **Track-1 — CSTI breadth: Angular (2+) and Vue double-brace siblings + `[innerHTML]` / `v-html` static
   companion.** `csti_detect` confirms `{{…}}`/`${…}` interpolation in the browser; a static `js_sinks`-style
   companion could flag a first-party `[innerHTML]="…userdata…"` (Angular) or `v-html="…"` (Vue) binding fed an
   attacker-influenced source with no sanitiser, the framework-template analogue of the DOM-XSS sink pass. Read
   statically from the site's own templates/scripts, LOW, CWE-79/-1336, low-FP (only an explicit tainted source).
+  *(Shipped 2026-12-30 as `find_framework_html_sinks` in `scanner/js_sinks.py`, reported by `js_recon`. Flags an
+  Angular `[innerHTML]`/`bind-innerHTML` or Vue `v-html` binding whose bound expression explicitly references a
+  tainted source — a URL member, `document.referrer`/`window.name`, or a router query/param accessor
+  (`$route.query`, `queryParamMap`, …) — with no visible sanitiser (DOMPurify/`.sanitize()`/`| sanitize`). Low-FP:
+  a plain component field, text interpolation or a guarded value is never flagged. An Angular
+  `DomSanitizer.bypassSecurityTrust…` call is recorded on a `bypass` flag (it disables Angular's built-in HTML
+  sanitiser; the `DomSanitizer` class name is deliberately not read as a guard), and the lead notes Vue's `v-html`
+  never sanitises. LOW, CWE-79 / secondary CWE-1336, A03. 20 new tests; suite 2142 → 2166. The double-brace
+  "breadth" angle is already covered end-to-end by the browser-driven `csti_detect`, so this ships the static
+  `[innerHTML]`/`v-html` companion the item describes.)*
 - [ ] **Track-3 — `csti_detect` reflected-parameter breadth (headers / path segments).** The first cut tests
   reflected *query* parameters only. A reflected `Referer`/custom header or a path segment that lands in a
   framework-compiled region is the same sink; extend the reflection pre-filter and the browser driver to those
@@ -992,6 +1002,13 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-30 — **Track-1: static Angular `[innerHTML]` / Vue `v-html` template-binding sink detector.** New
+  `find_framework_html_sinks` in `scanner/js_sinks.py` (reported by `js_recon`) reads the site's own templates/
+  scripts and flags a framework raw-HTML binding whose expression references an explicit attacker-influenced
+  source (URL member, `document.referrer`/`window.name`, router query/param) with no visible sanitiser — the
+  framework-template analogue of the static DOM-XSS sink pass. Low-FP (plain fields/text interpolation/guarded
+  values ignored); an Angular `bypassSecurityTrust…` call is recorded as disabling the built-in sanitiser. LOW,
+  CWE-79 / CWE-1336, A03. 20 tests; suite 2142 → 2166.
 - 2026-12-29 — **Track-1: client-side template injection — new browser-verified `csti_detect` (CWE-1336).**
   `ssti_detect` catches server-side evaluation; this catches a reflected `{{7*7}}` that a client-side framework
   (AngularJS/Vue) computes to `49` only in the browser, where an HTTP-only scanner is blind. httpx reflection

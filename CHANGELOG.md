@@ -7,6 +7,14 @@ JSON report backward-compatible.
 ## [Unreleased]
 
 ### Added
+- **Framework HTML-binding sink detection** (`js_recon` / `js_sinks`, CWE-79 / CWE-1336). A static companion to
+  the browser-driven DOM-XSS and `csti_detect` passes: it reads the site's own templates/scripts and flags an
+  Angular `[innerHTML]`/`bind-innerHTML` or Vue `v-html` binding whose expression references an explicit
+  attacker-influenced source (a URL member, `document.referrer`/`window.name`, or a router query/param accessor)
+  with no visible sanitiser. Low-false-positive by design — a plain component field, text interpolation or a
+  guarded value (DOMPurify, `.sanitize()`, a `| sanitize` pipe) is never flagged. An Angular
+  `DomSanitizer.bypassSecurityTrust…` call is noted as disabling Angular's built-in HTML sanitiser (Vue's
+  `v-html` never sanitises). Detection-only; reported LOW.
 - **Client-side template injection detection** (`csti_detect`, CWE-1336). Server-side template injection is caught
   by `ssti_detect`; this new module catches a reflected `{{7*7}}`/`${7*7}` that a client-side framework
   (AngularJS/Vue) evaluates to `49` **in the browser**, where an HTTP-only scanner is blind. It drives headless

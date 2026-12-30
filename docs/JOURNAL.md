@@ -4,6 +4,56 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-30 (Hades repère les sites qui affichent du HTML « brut » venant du visiteur — sans même ouvrir de navigateur)
+
+Comme toujours : tout a été testé avec de faux fichiers sur la machine. Rien n'a été lancé contre un vrai site.
+Hades lit simplement le code que le site envoie déjà à tout le monde. Il reste un outil qui *détecte*.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Un nouveau détecteur pour les sites modernes (Angular et Vue).** Ces sites sont construits avec des
+  « gabarits » (des modèles de page). En temps normal, quand le site affiche un texte venant du visiteur, il
+  l'affiche de façon sûre (le code tapé par le visiteur est traité comme du simple texte, pas comme des
+  instructions). Mais il existe deux « portes dérobées » qui, elles, affichent le contenu comme du *vrai HTML* :
+  `[innerHTML]` chez Angular et `v-html` chez Vue. Si on fait passer par cette porte quelque chose que le visiteur
+  contrôle (un bout d'adresse web, l'adresse de la page précédente…), un pirate peut y glisser du code qui
+  s'exécute dans le navigateur de la victime. Hades sait maintenant repérer ces portes dans le code du site.
+- **Hades ne crie au loup que quand c'est vraiment suspect.** Le détecteur ne se déclenche *que* si la valeur
+  affichée vient clairement d'une source contrôlable par un attaquant (un morceau de l'adresse, un paramètre de
+  recherche, l'adresse précédente, etc.). Un affichage tout à fait normal — par exemple le texte d'un article —
+  est ignoré. Et si le site nettoie déjà le contenu avant de l'afficher (avec un outil reconnu comme DOMPurify),
+  Hades se tait : pas de fausse alerte.
+- **Un cas spécial expliqué clairement pour Angular.** Angular *nettoie automatiquement* ce qui passe par
+  `[innerHTML]`, donc ce n'est pas dangereux en soi. Le vrai danger, c'est quand le code du site utilise une
+  commande spéciale (`bypassSecurityTrustHtml`) qui *désactive* ce nettoyage. Hades repère ce cas précis et le
+  signale en toutes lettres dans son rapport, pour que le testeur sache où regarder en priorité.
+- **Pas besoin d'ouvrir de navigateur, ni d'envoyer la moindre requête.** Ce détecteur lit juste le code déjà
+  fourni par le site. C'est le « petit frère statique » du module navigateur CSTI d'hier : plus rapide, et il
+  fonctionne même sur les pages qu'on n'a pas pu charger dans un vrai navigateur.
+- **20 nouveaux tests, tous au vert.** La suite complète passe de 2142 à 2166 tests. Rien d'existant n'a été cassé.
+
+**Les mots nouveaux**
+
+- **Gabarit (template)** : le modèle de page d'un site moderne, un peu comme un formulaire à trous que le site
+  remplit avec les données du moment.
+- **HTML brut** : afficher un texte en le traitant comme des instructions de mise en page (et donc,
+  potentiellement, comme du code), au lieu de le traiter comme du simple texte inoffensif.
+- **`[innerHTML]` / `v-html`** : les deux commandes qui demandent explicitement d'afficher du HTML brut, chez
+  Angular et chez Vue respectivement.
+- **Analyse statique** : examiner le code sans l'exécuter (par opposition à l'ouvrir dans un navigateur pour voir
+  ce qui se passe). C'est plus rapide et sans aucun risque.
+
+**Pourquoi ça compte**
+
+C'est une faille classique et répandue sur les sites modernes, que les scanners sérieux savent repérer. Hades
+peut maintenant la pointer du doigt rapidement, sans navigateur, tout en restant très prudent pour ne pas noyer
+le testeur sous de fausses alertes.
+
+**La suite**
+
+Prochaine étape prévue : élargir le module navigateur CSTI d'hier pour qu'il teste aussi les en-têtes HTTP et les
+morceaux d'adresse (pas seulement les paramètres de recherche).
+
 ## 2026-12-29 (Hades teste aussi les formulaires de connexion, et attrape un piège qui ne se déclenche que dans le navigateur)
 
 Comme toujours : tout a été testé avec de fausses réponses de serveur sur la machine (et, pour le navigateur,
