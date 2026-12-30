@@ -18,6 +18,11 @@ the aim is a low-false-positive lead for a human tester, not a proof):
   (``innerHTML``/``outerHTML``, ``insertAdjacentHTML``, ``document.write``, jQuery ``.html(…)`` and the
   jQuery DOM-insertion helpers ``append``/``prepend``/``before``/``after``/``replaceWith``) with no
   visible sanitiser between — a static companion to the browser-driven ``dom_xss`` pass.
+* **Framework HTML binding** (CWE-79/-1336): an Angular ``[innerHTML]``/``bind-innerHTML`` or Vue
+  ``v-html`` template binding whose bound expression references an attacker-influenced source, with no
+  visible sanitiser — the framework-template analogue of the DOM-XSS sink above, read out of the site's
+  own templates/scripts. An Angular ``bypassSecurityTrust…`` call in the expression is noted, since it
+  disables Angular's built-in HTML sanitiser (Vue's ``v-html`` never sanitises).
 * **DOM code injection** (CWE-95): a tainted URL source reaching a code-execution sink — ``eval(…)``,
   ``new Function(…)`` or a ``setTimeout``/``setInterval`` whose *first argument is a string* — with the
   same one-hop / visible-guard discipline. Kept separate from the HTML sinks because it is a distinct
@@ -305,6 +310,122 @@ def find_dom_xss_sinks(code: str) -> list[XssSink]:
         if sink.key not in seen:
             seen.add(sink.key)
             out.append(sink)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Framework template HTML binding (Angular [innerHTML] / Vue v-html)
+# ---------------------------------------------------------------------------
+#
+# Single-page-app frameworks escape text bindings by default, but expose one escape hatch each that
+# writes raw HTML: Angular's ``[innerHTML]`` (canonical form ``bind-innerHTML``) and Vue's ``v-html``.
+# When the bound expression carries an attacker-influenced value this is the framework-template form of
+# DOM-XSS (CWE-79; client-side template injection sinks, CWE-1336). This reads the binding straight out
+# of the site's own templates/scripts — a static companion to the browser-driven ``dom_xss``/``csti``
+# passes — and, like the sinks above, stays low-FP: it fires only when the expression *explicitly*
+# references a tainted source (a URL member, ``document.referrer``/``window.name``, a router query/param
+# accessor) and no visible sanitiser sits between.
+#
+# A nuance worth stating in the lead: Angular runs ``[innerHTML]`` values through its built-in HTML
+# sanitiser automatically, so the dangerous Angular shape is one that *defeats* that sanitiser with a
+# ``DomSanitizer.bypassSecurityTrust…`` call — recorded here on the ``bypass`` flag. Vue's ``v-html`` has
+# no such protection, so a tainted expression is directly exploitable.
+
+# An Angular ``[innerHTML]``/``bind-innerHTML`` or Vue ``v-html`` binding, capturing the quoted
+# expression. The quote char is back-referenced so the value ends at its matching quote; ``.`` excludes
+# newlines so a binding stays within its own attribute. ``innerHTML`` is matched case-insensitively
+# because HTML attribute names are case-insensitive once parsed.
+_FRAMEWORK_HTML_SINK_RE = re.compile(
+    r"(?P<ng>\[\s*innerHTML\s*\]|bind-innerHTML)\s*=\s*(?P<ngq>[\"'])(?P<ngexpr>[^\n]*?)(?P=ngq)"
+    r"|(?P<vue>v-html)\s*=\s*(?P<vueq>[\"'])(?P<vueexpr>[^\n]*?)(?P=vueq)",
+    re.IGNORECASE,
+)
+
+# A tainted source *inside a template expression*. Reuses the URL sources from ``_URL_SOURCE_RE`` (whose
+# accessors read the same whether in plain JS or a bound expression) and adds the framework router
+# accessors that carry URL-derived input into a component (Angular ``ActivatedRoute`` query/param maps,
+# Vue Router's ``$route`` members).
+_TEMPLATE_TAINT_RE = re.compile(
+    r"(?<![\w$.])(?:window\.|self\.|top\.|parent\.|document\.)?location\s*\.\s*(?P<loc>hash|search|href|pathname)"
+    r"|(?<![\w$.])document\s*\.\s*(?P<doc>URL|documentURI|referrer)"
+    r"|(?<![\w$.])window\s*\.\s*(?P<name>name)\b"
+    r"|(?P<usp>new\s+URLSearchParams\s*\()"
+    r"|\.\s*searchParams\s*\.\s*get\s*\("
+    r"|\.\s*(?P<ngroute>queryParamMap|queryParams|paramMap)\b"
+    r"|\$route\s*\.\s*(?P<vueroute>query|params|hash|fullPath)\b"
+)
+
+# A real output sanitiser / safe transform in the expression suppresses the finding. Deliberately NOT a
+# bare ``sanitiz`` fragment: Angular's ``DomSanitizer`` class name contains "Sanitiz" yet the dangerous
+# ``bypassSecurityTrust…`` method *disables* sanitising, so a method-call shape (``sanitize(``) and the
+# common library names are required instead.
+_FRAMEWORK_HTML_GUARD_RE = re.compile(
+    r"(?i:dompurify|\bpurify\b|\.sanitize\s*\(|escape[_-]?html|\bencodehtml\b|\bhtmlescape\b"
+    r"|\|\s*sanitize\b)")
+
+# An Angular call that turns off the built-in sanitiser for a value — the opposite of a guard.
+_BYPASS_RE = re.compile(r"(?<![\w$])bypassSecurityTrust(?:Html|Script|Style|Url|ResourceUrl)?\s*\(")
+
+
+@dataclass(frozen=True)
+class FrameworkHtmlSink:
+    """One Angular ``[innerHTML]`` / Vue ``v-html`` binding fed an attacker-influenced source, read statically."""
+    framework: str  # "Angular" | "Vue"
+    sink: str       # "[innerHTML]" | "v-html"
+    source: str     # the tainted source label, e.g. "location.hash" | "route.queryParams"
+    bypass: bool    # an Angular bypassSecurityTrust… call disables the built-in sanitiser for this value
+    snippet: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.sink, self.source, self.snippet)
+
+
+def _template_taint(expr: str) -> str:
+    """A readable label for the first tainted source in a bound expression *expr*, or ''."""
+    match = _TEMPLATE_TAINT_RE.search(expr)
+    if not match:
+        return ""
+    if match.group("loc"):
+        return f"location.{match.group('loc')}"
+    if match.group("doc"):
+        return f"document.{match.group('doc')}"
+    if match.group("name"):
+        return "window.name"
+    if match.group("usp"):
+        return "URLSearchParams"
+    if match.group("ngroute"):
+        return f"route.{match.group('ngroute')}"
+    if match.group("vueroute"):
+        return f"$route.{match.group('vueroute')}"
+    return "location.searchParams"
+
+
+def find_framework_html_sinks(code: str) -> list[FrameworkHtmlSink]:
+    """Every Angular ``[innerHTML]`` / Vue ``v-html`` binding in *code* fed an explicit tainted source.
+
+    Low-FP by design: fires only when the bound expression references a recognised attacker-influenced
+    source and shows no visible sanitiser. The Angular built-in sanitiser is noted as bypassed when a
+    ``bypassSecurityTrust…`` call appears in the expression.
+    """
+    out: list[FrameworkHtmlSink] = []
+    seen: set[tuple[str, str, str]] = set()
+    for match in _FRAMEWORK_HTML_SINK_RE.finditer(code):
+        if match.group("ng") is not None:
+            framework, sink, expr = "Angular", "[innerHTML]", match.group("ngexpr")
+        else:
+            framework, sink, expr = "Vue", "v-html", match.group("vueexpr")
+        source = _template_taint(expr)
+        if not source:
+            continue
+        if _FRAMEWORK_HTML_GUARD_RE.search(expr):
+            continue
+        bypass = bool(_BYPASS_RE.search(expr))
+        found = FrameworkHtmlSink(framework, sink, source, bypass,
+                                  _snippet(code, match.start(), match.end()))
+        if found.key not in seen:
+            seen.add(found.key)
+            out.append(found)
     return out
 
 
