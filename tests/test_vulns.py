@@ -2006,7 +2006,7 @@ class TestCstiDetect:
 
         eng._client = httpx.Client(transport=_NoReflect(), follow_redirects=False, verify=False)
         findings = c.run(eng)
-        assert findings and "No Reflected Parameters" in findings[0].title
+        assert findings and "No Reflected Inputs" in findings[0].title
 
     def test_run_reports_confirmed_hit(self, base_url, monkeypatch):
         from scanner.vulns import csti_detect as c
@@ -2047,6 +2047,139 @@ class TestCstiDetect:
         from scanner.vulns import csti_detect as c
 
         assert c.verify(self._eng(base_url), []) == []
+
+    # ---- path-segment and header input classes ----
+    def test_inject_path_segment(self, base_url):
+        from scanner.vulns.csti_detect import inject_path_segment
+
+        out = inject_path_segment(f"{base_url}/shop/cat/42", 2, "{{9787*7919}}")
+        assert "/shop/%7B%7B9787%2A7919%7D%7D/42" in out
+        # an out-of-range index leaves the path unchanged
+        assert inject_path_segment(f"{base_url}/a/b", 9, "X") == f"{base_url}/a/b"
+
+    def test_place_each_kind(self, base_url):
+        from scanner.vulns.csti_detect import CstiTarget, place
+
+        q_url, q_h = place(CstiTarget("query", f"{base_url}/s?q=1", "q"), "P")
+        assert "q=P" in q_url and q_h == {}
+        p_url, p_h = place(CstiTarget("path", f"{base_url}/a/b", "", 2), "P")
+        assert p_url.endswith("/a/P") and p_h == {}
+        h_url, h_h = place(CstiTarget("header", f"{base_url}/", "Referer"), "P")
+        assert h_url == f"{base_url}/" and h_h == {"Referer": "P"}
+
+    def test_reflects_target_header(self, base_url):
+        from scanner.vulns.csti_detect import CstiTarget, _reflects_target
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                ref = request.headers.get("referer", "")
+                return httpx.Response(200, text=f"<html><body>from {ref}</body></html>")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert _reflects_target(eng, CstiTarget("header", f"{base_url}/", "Referer")) is True
+        assert _reflects_target(eng, CstiTarget("header", f"{base_url}/", "X-Forwarded-Host")) is False
+
+    def test_reflects_target_path(self, base_url):
+        from urllib.parse import unquote, urlparse
+
+        from scanner.vulns.csti_detect import CstiTarget, _reflects_target
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                seg = unquote(urlparse(str(request.url)).path.split("/")[-1])
+                return httpx.Response(200, text=f"<html><body>seg {seg}</body></html>")
+
+        eng = ScanEngine(base_url, rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert _reflects_target(eng, CstiTarget("path", f"{base_url}/a/b", "", 2)) is True
+
+    def _fake_header_context(self):
+        """A fake context whose page reflects the Referer header (evaluating {{a*b}} markers)."""
+        import re as _re
+
+        class _Page:
+            def __init__(self):
+                self._body = ""
+                self._extra = {}
+
+            def set_extra_http_headers(self, h):
+                self._extra = {k.lower(): v for k, v in h.items()}
+
+            def goto(self, url, timeout=None, wait_until=None, referer=None):
+                val = referer if referer is not None else self._extra.get("referer", "")
+                rendered = _re.sub(r"[{$]{1,2}(\d+)\*(\d+)}{1,2}",
+                                   lambda m: str(int(m.group(1)) * int(m.group(2))), val)
+                self._body = f"<html><body>{rendered}</body></html>"
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def inner_text(self, selector):
+                return self._body.split("<body>")[1].split("</body>")[0]
+
+            def content(self):
+                return self._body
+
+            def close(self):
+                pass
+
+        class _Ctx:
+            def new_page(self):
+                return _Page()
+
+        return _Ctx()
+
+    def test_verify_target_header_confirms(self, base_url):
+        from scanner.vulns.csti_detect import CstiTarget, _verify_target
+
+        target = CstiTarget("header", f"{base_url}/", "Referer")
+        hit = _verify_target(self._fake_header_context(), target, "AngularJS")
+        assert hit is not None
+        assert hit.kind == "header" and hit.param == "Referer"
+        assert hit.headers == {"Referer": hit.payload}
+
+    def test_to_finding_header_kind(self, base_url):
+        from scanner.vulns.csti_detect import CstiHit, to_finding
+
+        hit = CstiHit(url=f"{base_url}/", param="Referer", payload="{{9787*7919}}",
+                      framework="AngularJS", rendered_snippet="77503253", kind="header",
+                      headers={"Referer": "{{9787*7919}}"})
+        f = to_finding(hit)
+        assert "Referer header" in f.title
+        assert f.raw["input_kind"] == "header" and f.raw["proof_url"] == f"{base_url}/"
+        assert f.raw["headers"] == {"Referer": "{{9787*7919}}"}
+        assert "sending the header Referer" in f.description
+
+    def test_to_finding_path_kind(self, base_url):
+        from scanner.vulns.csti_detect import CstiHit, to_finding
+
+        hit = CstiHit(url=f"{base_url}/shop/x/42", param="", payload="{{9787*7919}}",
+                      framework="", rendered_snippet="77503253", kind="path", seg_index=2)
+        f = to_finding(hit)
+        assert "path segment #2" in f.title
+        assert "%7B%7B9787%2A7919%7D%7D" in f.raw["proof_url"]
+
+    def test_candidates_cover_path_and_header(self, base_url):
+        from urllib.parse import unquote, urlparse
+
+        from scanner.crawler import CrawlResult
+        from scanner.vulns import csti_detect as c
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                u = str(request.url)
+                seg = unquote(urlparse(u).path.split("/")[-1])
+                ref = request.headers.get("referer", "")
+                q = parse_qs(urlparse(u).query).get("q", [""])[0]
+                return httpx.Response(200, text=f"<html>q={q} seg={seg} ref={ref}</html>")
+
+        eng = ScanEngine(f"{base_url}/app/home", rate_delay=0)
+        eng.get_crawl = MagicMock(
+            return_value=CrawlResult(parametrised_urls=[f"{base_url}/app/home?q=1"]))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        kinds = {t.kind for t in c._candidates(eng)}
+        assert {"query", "path", "header"} <= kinds
 
 
 class TestNosqliDetect:
