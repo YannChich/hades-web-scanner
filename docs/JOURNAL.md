@@ -4,7 +4,7 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
-## 2026-12-30 (Hades repère les sites qui affichent du HTML « brut » venant du visiteur — sans même ouvrir de navigateur)
+## 2026-12-30 (Hades repère les sites qui affichent du HTML « brut » venant du visiteur, et élargit son détecteur de pièges « côté navigateur »)
 
 Comme toujours : tout a été testé avec de faux fichiers sur la machine. Rien n'a été lancé contre un vrai site.
 Hades lit simplement le code que le site envoie déjà à tout le monde. Il reste un outil qui *détecte*.
@@ -30,7 +30,15 @@ Hades lit simplement le code que le site envoie déjà à tout le monde. Il rest
 - **Pas besoin d'ouvrir de navigateur, ni d'envoyer la moindre requête.** Ce détecteur lit juste le code déjà
   fourni par le site. C'est le « petit frère statique » du module navigateur CSTI d'hier : plus rapide, et il
   fonctionne même sur les pages qu'on n'a pas pu charger dans un vrai navigateur.
-- **20 nouveaux tests, tous au vert.** La suite complète passe de 2142 à 2166 tests. Rien d'existant n'a été cassé.
+- **Le module CSTI d'hier (le « grand frère navigateur ») regarde maintenant trois sortes d'entrées, au lieu
+  d'une seule.** Hier, il ne testait que les paramètres de recherche (le `?q=...` d'un lien). Mais un site peut
+  aussi réafficher un *bout d'adresse* (par exemple `/boutique/RECHERCHE/42`) ou une *information envoyée en
+  coulisses par le navigateur* (comme l'en-tête « Referer », qui dit d'où vient le visiteur). Si l'une de ces
+  entrées atterrit dans une zone que le site recalcule, c'est le même piège. Hades les teste désormais toutes les
+  trois, avec exactement les mêmes garde-fous (deux calculs indépendants + une mesure « à blanc » pour éviter les
+  fausses alertes).
+- **28 nouveaux tests en tout aujourd'hui, tous au vert.** La suite complète passe de 2142 à 2174 tests. Rien
+  d'existant n'a été cassé.
 
 **Les mots nouveaux**
 
@@ -42,17 +50,24 @@ Hades lit simplement le code que le site envoie déjà à tout le monde. Il rest
   Angular et chez Vue respectivement.
 - **Analyse statique** : examiner le code sans l'exécuter (par opposition à l'ouvrir dans un navigateur pour voir
   ce qui se passe). C'est plus rapide et sans aucun risque.
+- **En-tête HTTP (« header »)** : des informations que le navigateur envoie discrètement avec chaque demande de
+  page, en plus de l'adresse. Par exemple « Referer » indique la page d'où vient le visiteur. Certains sites les
+  réaffichent, ce qui peut devenir une porte d'entrée.
+- **Segment de chemin** : un morceau de l'adresse séparé par des `/` (dans `/boutique/chaussures/42`, les
+  segments sont `boutique`, `chaussures` et `42`).
 
 **Pourquoi ça compte**
 
-C'est une faille classique et répandue sur les sites modernes, que les scanners sérieux savent repérer. Hades
-peut maintenant la pointer du doigt rapidement, sans navigateur, tout en restant très prudent pour ne pas noyer
-le testeur sous de fausses alertes.
+L'affichage de HTML brut est une faille classique et répandue sur les sites modernes, que les scanners sérieux
+savent repérer — Hades peut maintenant la pointer du doigt rapidement et sans navigateur. Et en élargissant le
+module CSTI aux en-têtes et aux morceaux d'adresse, Hades couvre les trois endroits par lesquels le même piège
+peut passer, au lieu d'un seul : moins de failles ratées, sans plus de fausses alertes.
 
 **La suite**
 
-Prochaine étape prévue : élargir le module navigateur CSTI d'hier pour qu'il teste aussi les en-têtes HTTP et les
-morceaux d'adresse (pas seulement les paramètres de recherche).
+Prochaine étape prévue : la « vérification d'assignation de masse » (mass assignment) — confirmer, uniquement en
+mode actif et sur cible autorisée, qu'un champ sensible envoyé par le site (comme `role` ou `amount`) est bien
+pris en compte par le serveur, sans jamais rien modifier.
 
 ## 2026-12-29 (Hades teste aussi les formulaires de connexion, et attrape un piège qui ne se déclenche que dans le navigateur)
 

@@ -868,10 +868,17 @@ natively for Hades' Python CLI architecture — no code is copied.
   never sanitises. LOW, CWE-79 / secondary CWE-1336, A03. 20 new tests; suite 2142 → 2166. The double-brace
   "breadth" angle is already covered end-to-end by the browser-driven `csti_detect`, so this ships the static
   `[innerHTML]`/`v-html` companion the item describes.)*
-- [ ] **Track-3 — `csti_detect` reflected-parameter breadth (headers / path segments).** The first cut tests
+- [x] **Track-3 — `csti_detect` reflected-parameter breadth (headers / path segments).** The first cut tests
   reflected *query* parameters only. A reflected `Referer`/custom header or a path segment that lands in a
   framework-compiled region is the same sink; extend the reflection pre-filter and the browser driver to those
   input classes, keeping the two-product + baseline guard. Accuracy/coverage win on the module shipped today.
+  *(Shipped 2026-12-30: a small `CstiTarget`/`place` abstraction maps each input — query param, path segment, or
+  `Referer`/`X-Forwarded-Host` header — to a (navigation URL, extra headers) pair, and both the reflection
+  pre-filter (`_reflects_target`) and the browser driver (`_verify_target`, `_render` passing `Referer` through
+  goto's dedicated arg and other headers via `set_extra_http_headers`) now run over all three. The two-product +
+  benign-baseline guard is untouched; findings name the input class and carry a replay hint for headers. Legacy
+  `_reflects`/`_verify_param` and `(url, param)`-tuple candidates keep working via thin wrappers. +8 tests; suite
+  2166 → 2174.)*
 - [ ] **Track-1 — Mass-assignment / HTTP Parameter Pollution *verification* for the client-mined candidates.**
   `js_recon` already lists request bodies that set a `role`/`amount`/`owner` (mass-assignment candidates, CWE-915)
   and `hpp_detect` flags pollution surfaces. A detection-first follow-up could, behind `--exploit` on authorised
@@ -1002,6 +1009,11 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2026-12-30 — **Track-3: `csti_detect` now verifies CSTI through path segments and reflected headers,**
+  not just query parameters. A `CstiTarget`/`place` abstraction feeds the reflection pre-filter and the browser
+  driver a (navigation URL, extra headers) pair for each input class (query, path segment,
+  `Referer`/`X-Forwarded-Host`), keeping the two-product + benign-baseline guard. Findings name the input class
+  and give a replay hint for headers. +8 tests; suite 2166 → 2174.
 - 2026-12-30 — **Track-1: static Angular `[innerHTML]` / Vue `v-html` template-binding sink detector.** New
   `find_framework_html_sinks` in `scanner/js_sinks.py` (reported by `js_recon`) reads the site's own templates/
   scripts and flags a framework raw-HTML binding whose expression references an explicit attacker-influenced

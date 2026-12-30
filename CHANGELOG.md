@@ -33,6 +33,11 @@ JSON report backward-compatible.
 - **Coverage** now reports how many data-changing requests were read in the site's JavaScript and never sent.
 
 ### Changed
+- **`csti_detect` now verifies client-side template injection through path segments and reflected headers**
+  (`Referer` / `X-Forwarded-Host`), not only query parameters. Any reflected input that lands in a region the
+  framework compiles is the same sink, so the reflection pre-filter and the headless-browser confirmation now
+  cover all three input classes (the two independent-product + benign-baseline guard is unchanged). Findings name
+  the input class and, for a header, carry a replay hint.
 - **Injection modules test each input per endpoint.** Inputs were deduped by name alone, so a parameter such as
   `id` was probed on one page and its finding title collided with the same name elsewhere. Inputs are now selected
   per endpoint (path ids normalised so `/users/1` and `/users/2` count once, spread bounded), and finding titles
