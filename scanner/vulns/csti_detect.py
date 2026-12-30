@@ -25,6 +25,7 @@ scan. Skipped in safe mode. Confirm on an authorised target.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote, urlparse, urlunparse
@@ -249,7 +250,7 @@ def _as_target(candidate: CstiTarget | tuple[str, str]) -> CstiTarget:
     return CstiTarget("query", url, param)
 
 
-def verify(engine: ScanEngine, candidates: list[CstiTarget | tuple[str, str]]) -> list[CstiHit]:
+def verify(engine: ScanEngine, candidates: Sequence[CstiTarget | tuple[str, str]]) -> list[CstiHit]:
     """Drive headless Chromium over the reflected *candidates* (query params, path segments or
     headers; bare ``(url, param)`` tuples are treated as query targets). Never raises."""
     hits: list[CstiHit] = []
