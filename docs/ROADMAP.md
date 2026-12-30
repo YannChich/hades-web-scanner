@@ -617,6 +617,10 @@ natively for Hades' Python CLI architecture — no code is copied.
   *(2026-12-24 session 3: covered the new GraphQL mining alongside shipping it — `js_endpoints` 91→93%, `js_recon`
   93→94%, `graphql_detect` 82→84% (parser string/fragment/directive edges, source-map/library handling, reporting
   truncation + best-effort paths). Next thin target: `graphql_detect`'s live-probe helpers and `dom_xss` verify()-loop.)*
+  *(2026-12-30: took the two 0%-covered CVE parsers to 100% — `cve/cpe_parser` and `cve/cvelist_parser` (pure NVD
+  CPE 2.0 / cvelistV5 record parsing, incl. the ON CONFLICT upsert against an in-memory db) — and lifted
+  `js_sinks` 97→99% (redirect/code/handler edge branches). Next thin targets: `oob/tunnel` 26%, `cve/report` 55%,
+  `cve/feed_downloader` 52%, and the still-open `graphql_detect` live-probe helpers / `dom_xss` verify()-loop.)*
 
 > **Fresh backlog (added 2026-12-22, force-de-proposition).** The lab-found robustness/accuracy bugs are
 > all shipped and the backlog's only older open item is the ongoing coverage pass. These are the next

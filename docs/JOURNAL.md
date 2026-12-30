@@ -37,8 +37,12 @@ Hades lit simplement le code que le site envoie déjà à tout le monde. Il rest
   entrées atterrit dans une zone que le site recalcule, c'est le même piège. Hades les teste désormais toutes les
   trois, avec exactement les mêmes garde-fous (deux calculs indépendants + une mesure « à blanc » pour éviter les
   fausses alertes).
-- **28 nouveaux tests en tout aujourd'hui, tous au vert.** La suite complète passe de 2142 à 2174 tests. Rien
-  d'existant n'a été cassé.
+- **J'ai aussi renforcé les « filets de sécurité » (tests) de modules peu couverts.** Deux petits modules qui
+  lisent les bases de failles publiques (CVE) n'avaient *aucun* test : ils en ont maintenant, à 100 %. Ces tests
+  attrapent automatiquement toute erreur future si on modifie ces modules. C'est de l'assurance, pas une nouvelle
+  fonctionnalité, mais c'est ce qui permet à Hades d'évoluer vite sans rien casser.
+- **Beaucoup de nouveaux tests en tout aujourd'hui, tous au vert.** La suite complète passe de 2142 à 2190 tests.
+  Rien d'existant n'a été cassé.
 
 **Les mots nouveaux**
 
