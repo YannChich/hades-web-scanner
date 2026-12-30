@@ -433,3 +433,43 @@ class TestFrameworkHtmlSink:
     def test_dedup_identical_bindings(self):
         code = '<div v-html="location.hash"></div>\n<div v-html="location.hash"></div>'
         assert len(find_framework_html_sinks(code)) == 1
+
+
+class TestJsSinkEdgeCases:
+    # open redirect
+    def test_redirect_searchparams_get_source(self):
+        assert _redirect("location.href = p.searchParams.get('n')") == \
+            [("location.href=", "location.searchParams")]
+
+    def test_redirect_untainted_value_not_flagged(self):
+        assert _redirect('location.href = "/static/x"') == []
+
+    def test_redirect_empty_argument_not_flagged(self):
+        assert _redirect("location.assign()") == []
+
+    # code injection
+    def test_eval_without_arguments_not_flagged(self):
+        assert _code("eval()") == []
+
+    # framework HTML binding taint-source labels
+    def test_framework_urlsearchparams_source(self):
+        assert _fw('<div v-html="new URLSearchParams(location.search).get(1)"></div>') == \
+            [("Vue", "v-html", "URLSearchParams", False)]
+
+    def test_framework_searchparams_get_source(self):
+        assert _fw('<div v-html="p.searchParams.get(1)"></div>') == \
+            [("Vue", "v-html", "location.searchParams", False)]
+
+    # postMessage handler resolved from a named definition
+    def test_named_function_handler_flagged(self):
+        code = 'window.addEventListener("message", handleMsg); function handleMsg(e){ use(e.data); }'
+        assert _handlers(code) == [("addEventListener", "e")]
+
+    def test_named_concise_arrow_handler_flagged(self):
+        code = "const h = e => use(e.data); window.onmessage = h;"
+        assert _handlers(code) == [("onmessage", "e")]
+
+    def test_named_handler_with_origin_check_not_flagged(self):
+        code = ('window.addEventListener("message", onMsg); '
+                'function onMsg(e){ if (e.origin !== "https://x") return; use(e.data); }')
+        assert _handlers(code) == []
