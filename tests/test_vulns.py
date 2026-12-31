@@ -1021,6 +1021,429 @@ class TestCVE:
         assert "attack.mitre.org/techniques/T1190/" in html_out
 
 
+class TestFeedDownloader:
+    """The free-feed / NVD sync helpers (scanner/cve/feed_downloader.py).
+
+    Fully offline: httpx is stubbed via a fake _client and NVD pages via _nvd_get,
+    and the sqlite DB lives under tmp_path.
+    """
+
+    class _FakeResp:
+        def __init__(self, *, status=200, json_data=None, content=b""):
+            self.status_code = status
+            self._json = json_data if json_data is not None else {}
+            self.content = content
+
+        def raise_for_status(self):
+            return self
+
+        def json(self):
+            return self._json
+
+    class _FakeClient:
+        """Context-manager stand-in for httpx.Client; routes get() through a handler."""
+
+        def __init__(self, handler):
+            self._handler = handler
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, params=None):
+            return self._handler(url, params)
+
+    def test_nvd_delay_and_client_headers_with_key(self, monkeypatch):
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setenv("NVD_API_KEY", "secret-key")
+        assert fd._nvd_delay() == fd._NVD_KEY_DELAY
+        c = fd._client()
+        try:
+            assert c.headers["apiKey"] == "secret-key"
+        finally:
+            c.close()
+
+    def test_nvd_delay_without_key(self, monkeypatch):
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.delenv("NVD_API_KEY", raising=False)
+        assert fd._nvd_delay() == fd._NVD_NOKEY_DELAY
+
+    def test_download_kev(self, monkeypatch):
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(
+            fd, "_client",
+            lambda: self._FakeClient(lambda u, p: self._FakeResp(json_data={"vulnerabilities": []})),
+        )
+        assert fd.download_kev() == {"vulnerabilities": []}
+
+    def test_download_epss_gzip_and_plain(self, monkeypatch):
+        import gzip
+
+        from scanner.cve import feed_downloader as fd
+
+        gz = gzip.compress(b"cve,epss,percentile\nCVE-1,0.5,0.9\n")
+        monkeypatch.setattr(
+            fd, "_client",
+            lambda: self._FakeClient(lambda u, p: self._FakeResp(content=gz)),
+        )
+        assert "CVE-1,0.5,0.9" in fd.download_epss()
+
+        # Already-plain CSV (not gzip) falls back to a straight decode.
+        monkeypatch.setattr(
+            fd, "_client",
+            lambda: self._FakeClient(lambda u, p: self._FakeResp(content=b"plain,csv\n")),
+        )
+        assert fd.download_epss() == "plain,csv\n"
+
+    def test_query_nvd_virtual_match_and_keyword_and_empty(self, monkeypatch):
+        from scanner.cve import feed_downloader as fd
+
+        seen = {}
+
+        def handler(url, params):
+            seen.update(params)
+            return self._FakeResp(json_data={"totalResults": 1})
+
+        monkeypatch.setattr(fd, "_client", lambda: self._FakeClient(handler))
+        assert fd.query_nvd(virtual_match="cpe:2.3:a:nginx:nginx")["totalResults"] == 1
+        assert seen["virtualMatchString"] == "cpe:2.3:a:nginx:nginx"
+        assert fd.query_nvd(keyword="nginx")["totalResults"] == 1
+        assert seen["keywordSearch"] == "nginx"
+        # Neither arg -> no request, empty dict.
+        assert fd.query_nvd() == {}
+
+    def test_query_nvd_non_200_and_exception(self, monkeypatch):
+        import httpx
+
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(
+            fd, "_client",
+            lambda: self._FakeClient(lambda u, p: self._FakeResp(status=500)),
+        )
+        assert fd.query_nvd(keyword="x") == {}
+
+        def _boom(u, p):
+            raise httpx.ConnectError("down")
+
+        monkeypatch.setattr(fd, "_client", lambda: self._FakeClient(_boom))
+        assert fd.query_nvd(keyword="x") == {}
+
+    def test_nvd_get_ok_nonretry_and_retry_fail(self, monkeypatch):
+        import httpx
+
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(fd.time, "sleep", lambda *_a: None)
+
+        # 200 -> parsed body immediately.
+        ok = self._FakeClient(lambda u, p: self._FakeResp(json_data={"ok": 1}))
+        assert fd._nvd_get(ok, {}) == {"ok": 1}
+
+        # A non-retryable status (404) returns {} without retrying.
+        calls = {"n": 0}
+
+        def _404(u, p):
+            calls["n"] += 1
+            return self._FakeResp(status=404)
+
+        assert fd._nvd_get(self._FakeClient(_404), {}) == {}
+        assert calls["n"] == 1
+
+        # A retryable error exhausts the retry budget and returns {}.
+        def _boom(u, p):
+            raise httpx.ReadTimeout("slow")
+
+        tries = {"n": 0}
+
+        def _counting(u, p):
+            tries["n"] += 1
+            return _boom(u, p)
+
+        assert fd._nvd_get(self._FakeClient(_counting), {}) == {}
+        assert tries["n"] == fd._NVD_MAX_RETRY
+
+    def test_has_full_nvd_and_corpus_size_no_db(self, tmp_path, monkeypatch):
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "missing.sqlite")
+        assert fd.has_full_nvd() is False
+        assert fd.nvd_corpus_size() == 0
+
+    def test_has_full_nvd_sqlite_error(self, tmp_path, monkeypatch):
+        import sqlite3
+
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        db_file = tmp_path / "v.sqlite"
+        monkeypatch.setattr(cvedb, "DB_PATH", db_file)
+        # db_exists gates both helpers; force it True so the sqlite-error branch runs.
+        monkeypatch.setattr(fd, "db_exists", lambda *a: True)
+
+        class _BadConn:
+            def execute(self, *a):
+                raise sqlite3.OperationalError("no such table")
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(fd, "get_conn", lambda *a, **k: _BadConn())
+        assert fd.has_full_nvd() is False
+        assert fd.nvd_corpus_size() == 0
+
+    def test_sync_aliases(self, tmp_path, monkeypatch):
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        db_file = tmp_path / "v.sqlite"
+        monkeypatch.setattr(cvedb, "DB_PATH", db_file)
+        conn = fd.get_conn(db_file)
+        try:
+            n = fd.sync_aliases(conn)
+            assert n > 0
+            stored = conn.execute("SELECT COUNT(*) FROM aliases").fetchone()[0]
+            assert stored == n
+            # Idempotent: a second sync upserts, not duplicates.
+            assert fd.sync_aliases(conn) == n
+            assert conn.execute("SELECT COUNT(*) FROM aliases").fetchone()[0] == n
+        finally:
+            conn.close()
+
+    def test_build_database_success_and_failure(self, tmp_path, monkeypatch):
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "v.sqlite")
+        monkeypatch.setattr(fd, "download_kev", lambda: {"vulnerabilities": []})
+        monkeypatch.setattr(fd, "download_epss", lambda: "cve,epss,percentile\n")
+        assert fd.build_database() is True
+
+        # A download failure is caught, reported, and returns False (never raises).
+        def _boom():
+            raise RuntimeError("network down")
+
+        monkeypatch.setattr(fd, "download_kev", _boom)
+        assert fd.build_database() is False
+
+    def test_update_vulndb_if_missing_present(self, tmp_path, monkeypatch):
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        db_file = tmp_path / "v.sqlite"
+        monkeypatch.setattr(cvedb, "DB_PATH", db_file)
+        fd.get_conn(db_file).close()        # db now exists
+        monkeypatch.setattr(fd, "db_exists", lambda *a: True)
+        # Present -> returns True without building.
+        monkeypatch.setattr(fd, "build_database", lambda: pytest.fail("should not build"))
+        assert fd.update_vulndb_if_missing() is True
+
+    def test_update_vulndb_if_stale_age_none_and_fresh(self, monkeypatch):
+        from scanner.cve import feed_downloader as fd
+
+        # age None -> delegate to if_missing.
+        monkeypatch.setattr(fd, "db_age_days", lambda *a: None)
+        monkeypatch.setattr(fd, "update_vulndb_if_missing", lambda: "delegated")
+        assert fd.update_vulndb_if_stale(7) == "delegated"
+
+        # Fresh DB (age below threshold) -> True, no rebuild.
+        monkeypatch.setattr(fd, "db_age_days", lambda *a: 2.0)
+        monkeypatch.setattr(fd, "build_database", lambda: pytest.fail("should not build"))
+        assert fd.update_vulndb_if_stale(7) is True
+
+    def test_update_vulndb_if_stale_triggers_incremental_nvd(self, monkeypatch):
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(fd, "db_age_days", lambda *a: 30.0)
+        monkeypatch.setattr(fd, "build_database", lambda: True)
+        monkeypatch.setattr(fd, "has_full_nvd", lambda: True)
+        called = {"sync": 0}
+        monkeypatch.setattr(fd, "sync_full_nvd", lambda: called.__setitem__("sync", 1))
+        assert fd.update_vulndb_if_stale(7) is True
+        assert called["sync"] == 1
+
+        # If the incremental refresh raises, it is swallowed (best-effort).
+        def _boom():
+            raise RuntimeError("nvd flaky")
+
+        monkeypatch.setattr(fd, "sync_full_nvd", _boom)
+        assert fd.update_vulndb_if_stale(7) is True
+
+    def test_sync_full_nvd_force_full_and_incremental(self, tmp_path, monkeypatch):
+        from datetime import datetime, timezone
+
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        db_file = tmp_path / "v.sqlite"
+        monkeypatch.setattr(cvedb, "DB_PATH", db_file)
+
+        seen = {"since": "unset"}
+
+        def fake_build(progress=None, since=None, max_pages=None):
+            seen["since"] = since
+            return 5
+
+        monkeypatch.setattr(fd, "build_full_nvd", fake_build)
+
+        # No prior sync state -> full build (since is None).
+        assert fd.sync_full_nvd() == 5
+        assert seen["since"] is None
+
+        # Seed a last_sync so the incremental branch fires.
+        conn = fd.get_conn(db_file)
+        fd.set_sync_state(conn, "nvd_full", 1)
+        conn.execute(
+            "UPDATE sync_state SET last_sync=? WHERE source='nvd_full'",
+            (datetime(2024, 1, 1, tzinfo=timezone.utc).isoformat(),),
+        )
+        conn.commit()
+        conn.close()
+        assert fd.sync_full_nvd() == 5
+        assert isinstance(seen["since"], datetime)  # incremental pull with a start date
+
+        # A naive last_sync (no tzinfo) is coerced to UTC before the delta.
+        conn = fd.get_conn(db_file)
+        conn.execute(
+            "UPDATE sync_state SET last_sync=? WHERE source='nvd_full'",
+            ("2024-01-01T00:00:00",),   # naive ISO string
+        )
+        conn.commit()
+        conn.close()
+        assert fd.sync_full_nvd() == 5
+        assert seen["since"].tzinfo is not None
+
+    def test_sync_full_nvd_sqlite_error_reading_state(self, tmp_path, monkeypatch):
+        import sqlite3
+
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        db_file = tmp_path / "v.sqlite"
+        monkeypatch.setattr(cvedb, "DB_PATH", db_file)
+        monkeypatch.setattr(fd, "db_exists", lambda *a: True)
+
+        class _BadConn:
+            def execute(self, *a):
+                raise sqlite3.OperationalError("no sync_state")
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(fd, "get_conn", lambda *a, **k: _BadConn())
+        monkeypatch.setattr(fd, "build_full_nvd", lambda **k: 7)
+        # last_iso stays None after the error -> full build branch.
+        assert fd.sync_full_nvd() == 7
+
+    def test_build_full_nvd_with_since_windows_and_pragma_guard(self, tmp_path, monkeypatch):
+        from datetime import datetime, timedelta, timezone
+
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "v.sqlite")
+        monkeypatch.setattr(fd, "_nvd_delay", lambda: 0)
+
+        corpus = [TestCVE._mk_nvd_vuln(i) for i in range(2)]
+
+        def fake_get(_client, params):
+            start = params["startIndex"]
+            page = corpus[start : start + 1]   # one per page -> exercises pagination loop
+            return {
+                "totalResults": len(corpus),
+                "resultsPerPage": len(page),
+                "startIndex": start,
+                "vulnerabilities": page,
+            }
+
+        monkeypatch.setattr(fd, "_nvd_get", fake_get)
+        prog = []
+        since = datetime.now(timezone.utc) - timedelta(days=5)
+        ingested = fd.build_full_nvd(progress=lambda d, t, i: prog.append((d, t, i)), since=since)
+        assert ingested == 2 and prog  # progress callback fired per page
+        assert fd.nvd_corpus_size() == 2
+
+    def test_build_full_nvd_respects_max_pages(self, tmp_path, monkeypatch):
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "v.sqlite")
+        monkeypatch.setattr(fd, "_nvd_delay", lambda: 0)
+
+        corpus = [TestCVE._mk_nvd_vuln(i) for i in range(10)]
+
+        def fake_get(_client, params):
+            start = params["startIndex"]
+            page = corpus[start : start + 1]
+            return {
+                "totalResults": len(corpus),
+                "resultsPerPage": len(page),
+                "startIndex": start,
+                "vulnerabilities": page,
+            }
+
+        monkeypatch.setattr(fd, "_nvd_get", fake_get)
+        ingested = fd.build_full_nvd(max_pages=2)
+        assert ingested == 2   # stopped after 2 pages despite 10 available
+
+    def test_build_full_nvd_empty_first_page(self, tmp_path, monkeypatch):
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "v.sqlite")
+        monkeypatch.setattr(fd, "_nvd_delay", lambda: 0)
+        monkeypatch.setattr(fd, "_nvd_get", lambda c, p: {})  # network returns nothing
+        assert fd.build_full_nvd() == 0
+
+    def test_build_full_nvd_pragma_failure_is_swallowed(self, tmp_path, monkeypatch):
+        """A DB that rejects the speed PRAGMAs still builds (lines 182-183)."""
+        import sqlite3
+
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        db_file = tmp_path / "v.sqlite"
+        monkeypatch.setattr(cvedb, "DB_PATH", db_file)
+        monkeypatch.setattr(fd, "_nvd_delay", lambda: 0)
+        monkeypatch.setattr(fd, "_nvd_get", lambda c, p: {})  # no pages -> breaks early
+
+        real = fd.get_conn(db_file)
+
+        class _PragmaRejectingConn:
+            def execute(self, sql, *a):
+                if sql.startswith("PRAGMA"):
+                    raise sqlite3.OperationalError("pragma not allowed")
+                return real.execute(sql, *a)
+
+            def commit(self):
+                return real.commit()
+
+            def close(self):
+                return real.close()
+
+        monkeypatch.setattr(fd, "get_conn", lambda *a, **k: _PragmaRejectingConn())
+        assert fd.build_full_nvd() == 0   # pragma error swallowed, build completes
+
+    def test_build_full_nvd_empty_vulns_breaks(self, tmp_path, monkeypatch):
+        """A page that parses but carries no vulnerabilities ends the pull cleanly (line 207)."""
+        from scanner.cve import db as cvedb
+        from scanner.cve import feed_downloader as fd
+
+        monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "v.sqlite")
+        monkeypatch.setattr(fd, "_nvd_delay", lambda: 0)
+        monkeypatch.setattr(
+            fd, "_nvd_get",
+            lambda c, p: {"totalResults": 5, "resultsPerPage": 0, "vulnerabilities": []},
+        )
+        assert fd.build_full_nvd() == 0
+
+
 class TestOOB:
     def test_profile_registered(self):
         from config import PROFILE_MODULES
