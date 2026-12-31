@@ -611,6 +611,53 @@ class TestCVE:
         assert in_affected_range("1.21.0", m) is False  # excluded upper bound
         assert in_affected_range("0.5", m) is False
 
+    def test_version_compare_prerelease_word_ordering(self):
+        from scanner.cve.version_matcher import version_compare
+
+        # Pre-release words sort by rank: alpha < beta < rc.
+        assert version_compare("1.0.0-alpha", "1.0.0-beta") < 0
+        assert version_compare("1.0.0-rc", "1.0.0-beta") > 0
+        # Equal ranks fall back to a lexical tie-break (unknown words rank the same).
+        assert version_compare("1.0.0-foo", "1.0.0-foo") == 0
+        assert version_compare("1.0.0-foo", "1.0.0-bar") > 0
+        # A numeric token at a slot beats a word at the same slot (both directions).
+        assert version_compare("1.0.0", "1.0.rc") > 0   # numeric '0' vs word 'rc'
+        assert version_compare("1.0.rc", "1.0.0") < 0
+
+    def test_in_affected_range_all_bound_branches(self):
+        from scanner.cve.version_matcher import in_affected_range
+
+        # Unknown version -> never in range.
+        assert in_affected_range("", {"version_end_excluding": "2.0"}) is False
+        # Exact-version match.
+        assert in_affected_range("1.2.3", {"exact_version": "1.2.3"}) is True
+        assert in_affected_range("1.2.4", {"exact_version": "1.2.3"}) is False
+        # Vulnerable but unbounded -> every version affected.
+        assert in_affected_range("9.9.9", {}) is True
+        # start_including lower bound (below -> excluded).
+        assert in_affected_range("1.0", {"version_start_including": "1.5"}) is False
+        # start_excluding (equal to the bound -> excluded).
+        assert in_affected_range("1.5", {"version_start_excluding": "1.5"}) is False
+        # end_including (above -> excluded; equal -> included).
+        assert in_affected_range("2.1", {"version_end_including": "2.0"}) is False
+        assert in_affected_range("2.0", {"version_end_including": "2.0"}) is True
+        # end_excluding (equal -> excluded).
+        assert in_affected_range("2.0", {"version_end_excluding": "2.0"}) is False
+
+    def test_affected_range_str_variants(self):
+        from scanner.cve.version_matcher import affected_range_str
+
+        assert affected_range_str({"exact_version": "1.2.3"}) == "= 1.2.3"
+        full = affected_range_str({
+            "version_start_including": "1.0",
+            "version_start_excluding": "0.9",
+            "version_end_including": "2.0",
+            "version_end_excluding": "2.1",
+        })
+        assert ">= 1.0" in full and "> 0.9" in full and "<= 2.0" in full and "< 2.1" in full
+        # No bounds at all -> the catch-all label.
+        assert affected_range_str({}) == "all versions"
+
     def test_classify_levels(self):
         from scanner.cve.version_matcher import classify
 
