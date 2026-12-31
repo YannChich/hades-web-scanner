@@ -4,6 +4,51 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2026-12-31 (Grand nettoyage des tests : tout le « cerveau CVE » de Hades est maintenant vérifié de bout en bout)
+
+Aujourd'hui, pas de nouvelle fonctionnalité visible : j'ai passé la session à **renforcer les tests** d'une
+partie entière de Hades, le « module CVE ». Aucun vrai site n'a été touché — tout tourne avec de faux fichiers
+et de fausses réponses réseau sur la machine.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **J'ai mis sous surveillance quasi complète tout le module CVE de Hades.** Le module CVE, c'est la partie qui
+  reconnaît les logiciels installés sur un site (par exemple « nginx 1.18 ») et qui les compare à la base des
+  failles connues pour dire « ce logiciel a telle vulnérabilité ». C'est un morceau important et je me suis
+  assuré que chaque petite brique fonctionne comme prévu. Le « taux de code vérifié » de cette partie est passé
+  d'environ 52–90 % selon les fichiers à **99 %**.
+- **Le téléchargement des bases de failles est maintenant testé.** Hades va chercher gratuitement deux listes
+  publiques : la liste CISA KEV (failles réellement exploitées par des attaquants) et les scores EPSS (la
+  probabilité qu'une faille soit exploitée). J'ai vérifié que Hades sait les télécharger, les décompresser, et
+  continuer sans planter même si le serveur répond mal ou renvoie du charabia.
+- **La comparaison des numéros de version est verrouillée.** C'est délicat : savoir que « 1.0.0 » est plus
+  récent que « 1.0.0-rc1 » (une version finale est plus récente que sa version de test), ou qu'une version
+  tombe bien dans la plage touchée par une faille (« entre 0.6 et 1.21 »). J'ai couvert tous les cas limites.
+- **Le petit « tunnel » qui aide les tests à distance est testé lui aussi**, entièrement en faux (sans lancer
+  de vrai programme réseau).
+- **Le « chef d'orchestre » du module CVE est mieux couvert** : la reconnaissance des logiciels à partir des
+  en-têtes du site et des bannières de services, et les messages affichés quand la base de données n'est pas
+  disponible ou quand aucun logiciel n'a pu être identifié.
+
+**Les mots nouveaux**
+
+- **Couverture de tests (« coverage ») :** le pourcentage de lignes de code qui sont réellement exécutées par au
+  moins un test. Plus c'est haut, moins il y a de recoins non vérifiés où un bug pourrait se cacher.
+- **CVE :** l'identifiant mondial unique d'une faille de sécurité connue (par exemple « CVE-2021-23017 »).
+- **CISA KEV :** une liste officielle des failles que des attaquants exploitent vraiment, en ce moment.
+- **EPSS :** un score (de 0 à 1) qui estime la probabilité qu'une faille donnée soit exploitée prochainement.
+
+**Pourquoi ça compte**
+
+Un scanner de sécurité doit être **fiable** : s'il se trompe ou plante au mauvais moment, on ne peut pas lui
+faire confiance. En vérifiant à fond cette partie, on réduit fortement le risque qu'une future modification
+casse discrètement la détection des failles sans que personne ne s'en aperçoive.
+
+**La suite**
+
+Continuer le même travail de fiabilité sur d'autres modules encore un peu légers (le détecteur de failles
+« dans le navigateur » et certains générateurs de rapports).
+
 ## 2026-12-30 (Hades repère les sites qui affichent du HTML « brut » venant du visiteur, et élargit son détecteur de pièges « côté navigateur »)
 
 Comme toujours : tout a été testé avec de faux fichiers sur la machine. Rien n'a été lancé contre un vrai site.

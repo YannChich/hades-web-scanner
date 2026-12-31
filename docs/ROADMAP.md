@@ -621,6 +621,17 @@ natively for Hades' Python CLI architecture — no code is copied.
   CPE 2.0 / cvelistV5 record parsing, incl. the ON CONFLICT upsert against an in-memory db) — and lifted
   `js_sinks` 97→99% (redirect/code/handler edge branches). Next thin targets: `oob/tunnel` 26%, `cve/report` 55%,
   `cve/feed_downloader` 52%, and the still-open `graphql_detect` live-probe helpers / `dom_xss` verify()-loop.)*
+  *(2026-12-31: a full CVE-subsystem coverage sweep — the whole `scanner/cve/` package plus `scanner/oob/tunnel` went
+  from a 52–90% mix to **99%**. 100%: `oob/tunnel` (cloudflared/ngrok start + stop, all offline via a fake Popen),
+  `cve/report` (`render_panel` + `to_finding` terse branches), `cve/feed_downloader` (KEV/EPSS download, `query_nvd`,
+  the `_nvd_get` backoff, full/incremental `sync_full_nvd`, `build_full_nvd` windows/max-pages/pragma-guard),
+  `cve/db` (`db_exists`/`db_age_days` incl. corrupt-file and naive-timestamp paths), `cve/version_matcher`
+  (pre-release word ordering, every affected-range bound, `affected_range_str` variants), `cve/alias_matcher`
+  (empty/unknown/whole-word fallback + bad-JSON load), `cve/epss_parser` (junk-line skips) and `cve/prioritizer`
+  (full severity ladder). `cve/detector` 84→95% (header/X-Powered-By/banner tech collection, the db-unavailable and
+  no-techs info paths, the on-demand NVD-fetch flow, the `run_cve_vulnerability_full` alias). Residual detector
+  lines are deep defensive branches (ingest-failure logging, regex-no-match guards, refs-JSON `ValueError`). Next
+  thin targets: the still-open `dom_xss` verify()-loop and any `scanner/output/*` renderer below ~90%.)*
 
 > **Fresh backlog (added 2026-12-22, force-de-proposition).** The lab-found robustness/accuracy bugs are
 > all shipped and the backlog's only older open item is the ongoing coverage pass. These are the next
