@@ -693,6 +693,78 @@ class TestCVE:
         assert f.raw["priority_score"] == 97 and f.cwe == "CWE-787"
         assert f.raw["confidence"] == "high"  # mapped for the scorer
 
+    def test_report_to_finding_no_version_no_epss_no_kev(self):
+        """A POSSIBLE finding with no version/epss/kev takes the terse description branches."""
+        from scanner.cve.models import CveFinding
+        from scanner.cve.report import to_finding
+
+        cf = CveFinding(
+            cve_id="CVE-2022-0001",
+            vendor="apache",
+            product="httpd",
+            detected_version="",
+            affected_range="all",
+            cvss_score=None,
+            cvss_vector="",
+            severity="medium",
+            cwe="",
+            epss=None,
+            epss_percentile=None,
+            kev=False,
+            confidence="POSSIBLE",
+            priority_score=30,
+            priority_severity="low",
+            evidence="",
+            impact="",
+            remediation="",
+            references=[],
+        )
+        f = to_finding(cf, "https://t")
+        assert "CVSS n/a" in f.description and "EPSS" not in f.description
+        assert "CISA KEV" not in f.description
+        assert f.raw["confidence"] == "low" and f.raw["proof_url"] == ""
+
+    def test_report_render_panel(self, capsys):
+        """render_panel reconstructs the CVE panel from each Finding's raw (lines 60-77)."""
+        from scanner.cve.models import CveFinding
+        from scanner.cve.report import render_panel, to_finding
+
+        crit = to_finding(CveFinding(
+            cve_id="CVE-2021-23017", vendor="nginx", product="nginx",
+            detected_version="1.18.0", affected_range="< 1.21.0", cvss_score=9.8,
+            cvss_vector="CVSS:3.1", severity="critical", cwe="CWE-787", epss=0.91,
+            epss_percentile=0.99, kev=True, confidence="CONFIRMED", priority_score=97,
+            priority_severity="critical", evidence="Server: nginx/1.18.0", impact="x",
+            remediation="upgrade", references=["https://nvd"]), "https://t")
+        # A second one with no epss/cvss/kev to drive the 'n/a'/'no' branches.
+        low = to_finding(CveFinding(
+            cve_id="CVE-2022-0002", vendor="apache", product="httpd",
+            detected_version="", affected_range="all", cvss_score=None,
+            cvss_vector="", severity="medium", cwe="", epss=None,
+            epss_percentile=None, kev=False, confidence="LIKELY", priority_score=40,
+            priority_severity="medium", evidence="", impact="", remediation="",
+            references=[]), "https://t")
+
+        render_panel([crit, low])
+        out = capsys.readouterr().out
+        assert "CVE Vulnerability Intelligence" in out
+        assert "CVE-2021-23017" in out
+        assert "1 critical" in out and "1 in CISA KEV" in out
+
+    def test_report_render_panel_noop_when_no_cve(self, capsys):
+        """No CVE findings (or only the info-category ones) renders nothing."""
+        from scanner.cve.report import render_panel
+        from scanner.engine import Finding, Severity
+
+        # An unrelated finding plus a cve 'info'-category one: both filtered out.
+        unrelated = Finding(module="headers_check", title="x", description="",
+                             severity=Severity.LOW, recommendation="")
+        info = Finding(module="cve_vulnerability", title="i", description="",
+                       severity=Severity.INFO, recommendation="",
+                       raw={"cve_category": "info", "cve_id": "CVE-0000-0000"})
+        render_panel([unrelated, info])
+        assert capsys.readouterr().out == ""
+
     def test_update_if_missing_and_stale(self, tmp_path, monkeypatch):
         from scanner.cve import db as cvedb
         from scanner.cve import feed_downloader as fd
