@@ -1126,6 +1126,140 @@ class TestCVE:
         assert "attack.mitre.org/techniques/T1190/" in html_out
 
 
+class TestCveDetector:
+    """Orchestration edge paths in scanner/cve/detector.py (offline)."""
+
+    def test_collect_tech_headers_and_banner(self, monkeypatch):
+        import importlib
+
+        from scanner.cve import detector
+        from scanner.engine import Finding, ScanEngine, Severity
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, request):
+                return httpx.Response(200, text="<html></html>", headers={
+                    "server": "nginx/1.18.0",
+                    "x-powered-by": "PHP/7.4.3",
+                    "content-type": "text/html",
+                })
+
+        eng = ScanEngine("https://target.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=True, verify=False)
+
+        # tech_stack / cms_detect contribute a named technology with a version.
+        real_import = importlib.import_module
+
+        def fake_import(path):
+            if path == "scanner.recon.tech_stack":
+                class _M:
+                    @staticmethod
+                    def run(engine):
+                        return [Finding(module="tech_stack", title="WordPress 6.4",
+                                        description="", severity=Severity.INFO, recommendation="",
+                                        raw={"technology": "WordPress", "version": "6.4",
+                                             "category": "cms", "source": "generator"})]
+                return _M
+            if path == "scanner.web.cms_detect":
+                class _M2:
+                    @staticmethod
+                    def run(engine):
+                        return []
+                return _M2
+            if path == "scanner.recon.port_scan":
+                class _M3:
+                    @staticmethod
+                    def run(engine):
+                        return [Finding(module="port_scan", title="ssh", description="",
+                                        severity=Severity.INFO, recommendation="",
+                                        raw={"banner": "SSH-2.0-OpenSSH_8.2p1", "port": 22,
+                                             "service": "ssh"})]
+                return _M3
+            return real_import(path)
+
+        monkeypatch.setattr(detector.importlib, "import_module", fake_import)
+        techs = detector._collect_tech(eng)
+        names = {t.name.lower() for t in techs}
+        assert "nginx" in names        # Server header
+        assert "php" in names          # X-Powered-By header
+        assert "wordpress" in names    # tech_stack module
+        assert any("openssh" in t.name.lower() for t in techs)  # port banner
+
+    def test_collect_tech_swallows_header_error(self, monkeypatch):
+        from scanner.cve import detector
+        from scanner.engine import ScanEngine
+
+        eng = ScanEngine("https://target.test", rate_delay=0)
+
+        def _boom():
+            raise RuntimeError("network down")
+
+        monkeypatch.setattr(eng, "get", _boom)
+        # Every sub-collector import also fails -> empty, but no exception escapes.
+        monkeypatch.setattr(detector.importlib, "import_module",
+                            lambda p: (_ for _ in ()).throw(ImportError(p)))
+        assert detector._collect_tech(eng) == []
+
+    def test_run_db_unavailable(self, monkeypatch):
+        from scanner.cve import detector
+        from scanner.cve import feed_downloader as fd
+        from scanner.engine import ScanEngine
+
+        monkeypatch.setattr(fd, "update_vulndb_if_stale", lambda *a, **k: False)
+        monkeypatch.setattr(detector, "db_exists", lambda *a: False)
+        findings = detector.run(ScanEngine("https://target.test", rate_delay=0))
+        assert len(findings) == 1 and "Database Unavailable" in findings[0].title
+
+    def test_run_no_techs(self, tmp_path, monkeypatch):
+        from scanner.cve import db as cvedb
+        from scanner.cve import detector
+        from scanner.cve import feed_downloader as fd
+        from scanner.engine import ScanEngine
+
+        monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "v.sqlite")
+        monkeypatch.setattr(fd, "update_vulndb_if_stale", lambda *a, **k: True)
+        monkeypatch.setattr(fd, "has_full_nvd", lambda: True)   # offline, no network
+        monkeypatch.setattr(detector, "_collect_tech", lambda eng: [])
+        findings = detector.run(ScanEngine("https://target.test", rate_delay=0))
+        assert len(findings) == 1 and "No Technologies Identified" in findings[0].title
+
+    def test_run_cve_vulnerability_full_delegates(self, monkeypatch):
+        from scanner.cve import detector
+
+        sentinel = ["x"]
+        monkeypatch.setattr(detector, "run", lambda engine: sentinel)
+        assert detector.run_cve_vulnerability_full(object()) is sentinel
+
+    def test_run_on_demand_nvd_fetch(self, tmp_path, monkeypatch):
+        """offline=False: run() fetches NVD per candidate, ingests, and matches (lines 239-242)."""
+        from scanner.cve import db as cvedb
+        from scanner.cve import detector
+        from scanner.cve import feed_downloader as fd
+        from scanner.cve.models import DetectedTech
+        from scanner.engine import ScanEngine
+
+        monkeypatch.setattr(cvedb, "DB_PATH", tmp_path / "v.sqlite")
+        monkeypatch.setattr(fd, "update_vulndb_if_stale", lambda *a, **k: True)
+        monkeypatch.setattr(fd, "has_full_nvd", lambda: False)   # on-demand mode
+        monkeypatch.setattr(detector, "_NVD_DELAY", 0)
+        queries = {"n": 0}
+
+        def fake_query_nvd(virtual_match="", keyword="", results=2000):
+            queries["n"] += 1
+            return _MOCK_NVD   # the nginx CVE payload
+
+        monkeypatch.setattr(fd, "query_nvd", fake_query_nvd)
+        monkeypatch.setattr(
+            detector, "_collect_tech",
+            lambda eng: [DetectedTech(name="nginx", version="1.18.0", type="web_server",
+                                      source="Server header", confidence=0.9,
+                                      evidence="Server: nginx/1.18.0")],
+        )
+        findings = detector.run(ScanEngine("https://target.test", rate_delay=0))
+        assert queries["n"] >= 1   # NVD was queried on demand
+        cves = [f for f in findings if f.raw.get("cve_id") == "CVE-2021-23017"]
+        assert cves and cves[0].raw["detected_version"] == "1.18.0"
+
+
 class TestCveDb:
     """The local SQLite CVE database helpers (scanner/cve/db.py)."""
 
