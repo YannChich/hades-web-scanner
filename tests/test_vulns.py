@@ -1021,6 +1021,74 @@ class TestCVE:
         assert "attack.mitre.org/techniques/T1190/" in html_out
 
 
+class TestCveDb:
+    """The local SQLite CVE database helpers (scanner/cve/db.py)."""
+
+    def test_db_exists_missing_and_unsynced_and_synced(self, tmp_path):
+        from scanner.cve.db import db_exists, get_conn, set_sync_state
+
+        db_file = tmp_path / "v.sqlite"
+        assert db_exists(db_file) is False       # file not created yet
+
+        conn = get_conn(db_file)                 # created, but no sync_state rows
+        try:
+            assert db_exists(db_file) is False
+            set_sync_state(conn, "cisa_kev", 5)  # now a recognised feed is synced
+        finally:
+            conn.close()
+        assert db_exists(db_file) is True
+
+    def test_db_exists_corrupt_file(self, tmp_path):
+        from scanner.cve.db import db_exists
+
+        bad = tmp_path / "corrupt.sqlite"
+        bad.write_bytes(b"not a sqlite database at all")
+        assert db_exists(bad) is False           # sqlite error -> False
+
+    def test_db_age_days_missing_and_unsynced(self, tmp_path):
+        from scanner.cve.db import db_age_days, get_conn
+
+        db_file = tmp_path / "v.sqlite"
+        assert db_age_days(db_file) is None       # no file
+
+        get_conn(db_file).close()                 # file but no sync rows
+        assert db_age_days(db_file) is None
+
+    def test_db_age_days_recent_and_naive(self, tmp_path):
+        from datetime import datetime
+
+        from scanner.cve.db import db_age_days, get_conn, set_sync_state
+
+        db_file = tmp_path / "v.sqlite"
+        conn = get_conn(db_file)
+        try:
+            set_sync_state(conn, "cisa_kev", 1)   # last_sync = now (tz-aware)
+        finally:
+            conn.close()
+        age = db_age_days(db_file)
+        assert age is not None and 0 <= age < 1
+
+        # A naive stored timestamp is coerced to UTC, not crashed on.
+        conn = get_conn(db_file)
+        try:
+            conn.execute(
+                "UPDATE sync_state SET last_sync=? WHERE source='cisa_kev'",
+                (datetime(2024, 1, 1, 0, 0, 0).isoformat(),),  # naive
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        naive_age = db_age_days(db_file)
+        assert naive_age is not None and naive_age > 100  # well over a year old
+
+    def test_db_age_days_corrupt_file(self, tmp_path):
+        from scanner.cve.db import db_age_days
+
+        bad = tmp_path / "corrupt.sqlite"
+        bad.write_bytes(b"\x00\x01garbage")
+        assert db_age_days(bad) is None           # sqlite error -> None
+
+
 class TestFeedDownloader:
     """The free-feed / NVD sync helpers (scanner/cve/feed_downloader.py).
 
