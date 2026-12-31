@@ -542,6 +542,19 @@ class TestCVE:
         assert conn.execute("SELECT epss FROM exploit_intel WHERE cve_id='CVE-2021-23017'").fetchone()["epss"] == 0.91
         conn.close()
 
+    def test_epss_parser_skips_junk_lines(self):
+        from scanner.cve import epss_parser
+
+        csv_text = (
+            "#model_version:v2025.03.14\n"       # comment line, skipped
+            "cve,epss,percentile\n"               # header, skipped
+            "\n"                                   # blank line, skipped
+            "CVE-1,notanumber,0.5\n"              # bad float -> ValueError, skipped
+            "CVE-2,0.3\n"                          # too few columns, skipped
+            "CVE-3,0.42,0.88\n"                   # the one good row
+        )
+        assert epss_parser.parse(csv_text) == [("CVE-3", 0.42, 0.88)]
+
     def test_nvd_parser(self, tmp_path):
         from scanner.cve import nvd_parser
         from scanner.cve.db import get_conn
@@ -713,6 +726,13 @@ class TestCVE:
         assert hi >= 90 and severity_from_score(hi) == "critical"
         assert lo < hi  # confidence multiplier bites
         assert severity_from_score(5) == "info" and severity_from_score(45) == "medium"
+        # The full severity ladder, including the high/low bands.
+        assert severity_from_score(95) == "critical"
+        assert severity_from_score(70) == "high"
+        assert severity_from_score(10) == "low"
+        # A missing CVSS/EPSS contributes nothing but never crashes.
+        assert priority_score(None, None, kev=False, internet_exposed=False,
+                              confidence="INFO") == 0
 
     def test_unknown_version_top10_noise_control(self):
         from scanner.cve.detector import _finalize
