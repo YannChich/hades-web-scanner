@@ -28,11 +28,9 @@ CATEGORIES: list[dict] = [
         ("Xerosploit", "MITM toolkit for LAN attacks (sniffing, injection, DoS).", "https://github.com/LionSec/xerosploit", False),
         ("RED HAWK", "All-in-one web recon: WHOIS, headers, CMS, geo-IP, subdomains.", "https://github.com/Tuhinshubhra/RED_HAWK", False),
         ("ReconSpider", "Advanced OSINT crawler aggregating data from many sources.", "https://github.com/bhavsec/reconspider", False),
-        ("Infoga", "Gather e-mail accounts and breach info from public sources.", "https://github.com/m4ll0k/Infoga", False),
         ("ReconDog", "Recon Swiss-army knife pulling from many recon APIs.", "https://github.com/s0md3v/ReconDog", False),
         ("Striker", "Offensive information-and-vulnerability recon scanner.", "https://github.com/s0md3v/Striker", False),
         ("SecretFinder", "Find API keys, tokens and secrets in JavaScript files.", "https://github.com/m4ll0k/SecretFinder", False),
-        ("Shodanfy", "Query Shodan for ports, banners and vulns of an IP.", "https://github.com/m4ll0k/Shodanfy.py", False),
         ("rang3r", "Multithreaded IP-range / open-port scanner.", "https://github.com/floriankunushevci/rang3r", False),
         ("Breacher", "Brute-force hidden admin panels and login paths.", "https://github.com/s0md3v/Breacher", False),
         ("theHarvester", "Harvest emails, subdomains, hosts and names from public sources.", "https://github.com/laramies/theHarvester", True),
@@ -179,7 +177,6 @@ CATEGORIES: list[dict] = [
     {"icon": "⚡", "name": "DDOS Attack", "attack": "Denial-of-service (stress testing)", "tools": [
         ("DDoS Script", "Simple script for flooding a target (stress test).", "https://github.com/the-deepnet/ddos", False),
         ("SlowLoris", "Low-bandwidth DoS that holds many connections open.", "https://github.com/gkbrk/slowloris", False),
-        ("Asyncrone", "Multifunction SYN-flood DoS weapon.", "https://github.com/fatihsnsy/aSYNcrone", False),
         ("UFOnet", "Botnet-style DDoS via open-redirect abuse.", "https://github.com/epsylon/ufonet", False),
         ("GoldenEye", "HTTP/S layer-7 DoS testing tool.", "https://github.com/jseidl/GoldenEye", False),
     ]},
@@ -192,7 +189,6 @@ CATEGORIES: list[dict] = [
         ("DalFox", "Fast, powerful parameter-analysis XSS scanner.", "https://github.com/hahwul/dalfox", False),
         ("XSS Payload Generator", "Generate context-specific XSS payloads (XSS-LOADER).", "https://github.com/capture0x/XSS-LOADER", False),
         ("Extended XSS Searcher", "Search reflected parameters for XSS at scale.", "https://github.com/Damian89/extended-xss-search", False),
-        ("XSS-Freak", "Crawls and tests a site for reflected XSS.", "https://github.com/PR0PH3CY33/XSS-Freak", False),
         ("XSpear", "Ruby-based XSS scanner and parameter analyser.", "https://github.com/hahwul/XSpear", False),
         ("XSSCon", "Simple, smart XSS scanner.", "https://github.com/menkrep1337/XSSCon", False),
         ("XanXSS", "Reflected-XSS finder that mutates payloads.", "https://github.com/Ekultek/XanXSS", False),
@@ -202,7 +198,6 @@ CATEGORIES: list[dict] = [
 
     {"icon": "🖼", "name": "Steganography", "attack": "Steganography (hiding data)", "tools": [
         ("StegoCracker", "Hide data in files and brute-force stego passwords.", "https://github.com/W1LDN16H7/StegoCracker", False),
-        ("Whitespace", "Encode hidden messages using whitespace characters (snow10).", "https://github.com/beardog108/snow10", False),
     ]},
 
     {"icon": "🏢", "name": "Active Directory", "attack": "Active Directory attacks", "tools": [
@@ -239,7 +234,6 @@ CATEGORIES: list[dict] = [
         ("IDN Homograph Attack (EvilURL)", "Generate lookalike Unicode domains for phishing.", "https://github.com/UndeadSec/EvilURL", False),
         ("Knockmail (Email Verify)", "Verify whether an email address exists.", "https://github.com/heywoodlh/KnockMail", False),
         ("Hash Buster (Hash Cracking)", "Crack hashes using online lookup services.", "https://github.com/s0md3v/Hash-Buster", False),
-        ("WifiJammer-NG (Deauth)", "Continuously deauthenticate clients from Wi-Fi.", "https://github.com/MisterBianco/wifijammer-ng", False),
         ("KawaiiDeauther", "Mass Wi-Fi deauthentication / beacon flooding.", "https://github.com/aryanrtm/KawaiiDeauther", False),
         ("Sherlock (SocialMedia Finder)", "Hunt a username across 400+ social networks.", "https://github.com/sherlock-project/sherlock", False),
         ("SocialScan", "Check email/username availability on online platforms.", "https://github.com/iojw/socialscan", False),
