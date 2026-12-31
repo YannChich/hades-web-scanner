@@ -598,6 +598,44 @@ class TestCVE:
         # bare 'apache' whose evidence mentions tomcat must NOT be matched as http_server
         ambiguous = candidates(DetectedTech(name="Apache", source="Server: Apache-Coyote tomcat"))
         assert ambiguous == []
+        # 'apache' with no web/server/http evidence at all is too ambiguous to match.
+        assert candidates(DetectedTech(name="Apache", source="banner", evidence="foo")) == []
+
+    def test_normalize_edge_cases(self, monkeypatch, tmp_path):
+        from scanner.cve import alias_matcher as am
+
+        # Empty name -> None; unknown name -> None.
+        assert am.normalize("") is None
+        assert am.normalize("  ") is None
+        assert am.normalize("definitely-not-a-product-xyz") is None
+
+        # Whole-word fallback: a known alias appearing as one word in a longer name resolves.
+        entry = am.normalize("nginx server")
+        assert entry and entry["cpe_prefix"].startswith("cpe:2.3:a:nginx")
+
+        # load_aliases tolerates a missing/garbage file (OSError/ValueError -> {}).
+        am.load_aliases.cache_clear()
+        monkeypatch.setattr(am, "ALIASES_PATH", tmp_path / "does-not-exist.json")
+        assert am.load_aliases() == {}
+        am.load_aliases.cache_clear()
+        bad = tmp_path / "bad.json"
+        bad.write_text("{ not valid json", encoding="utf-8")
+        monkeypatch.setattr(am, "ALIASES_PATH", bad)
+        assert am.load_aliases() == {}
+        am.load_aliases.cache_clear()   # restore the real table for later tests
+
+    def test_cpe_candidates_java_javascript_and_node_guards(self):
+        from scanner.cve.cpe_matcher import candidates
+        from scanner.cve.models import DetectedTech
+
+        # 'java' with JavaScript-ish evidence must NOT resolve (no Java CVEs for JS).
+        assert candidates(DetectedTech(name="java", type="js_library",
+                                       source="x", evidence="javascript")) == []
+        # 'javascript'/'js' never resolve to a product.
+        assert candidates(DetectedTech(name="javascript", source="x")) == []
+        assert candidates(DetectedTech(name="js", source="x")) == []
+        # A Node.js runtime alias must not be matched from a generic JS-library detection.
+        assert candidates(DetectedTech(name="node.js", type="js_library", source="x")) == []
 
     def test_version_compare_and_range(self):
         from scanner.cve.version_matcher import in_affected_range, version_compare, version_known
