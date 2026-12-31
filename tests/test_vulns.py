@@ -1006,6 +1006,174 @@ class TestOOB:
         assert ssrf[0].raw.get("source_ip")
 
 
+class TestTunnel:
+    """The best-effort public-tunnel helper (scanner/oob/tunnel.py).
+
+    Entirely offline: subprocess.Popen and shutil.which are stubbed so no real
+    cloudflared/ngrok binary is launched and no network is touched.
+    """
+
+    @staticmethod
+    def _fake_popen_factory(lines, *, poll_after=None, raise_oserror=False):
+        """Build a stand-in for subprocess.Popen.
+
+        `lines` is the sequence of raw byte lines the process "prints" on its
+        combined stdout. `poll_after` makes poll() report the given exit code
+        after the reader has drained stdout (process ended). `raise_oserror`
+        makes construction raise, simulating a missing/unlaunchable binary.
+        """
+
+        class _FakeStdout:
+            def __init__(self, data):
+                self._it = iter(data)
+
+            def __iter__(self):
+                return self._it
+
+        class _FakePopen:
+            def __init__(self, argv, **kwargs):
+                if raise_oserror:
+                    raise OSError("cannot launch")
+                self.argv = argv
+                self.stdout = _FakeStdout(lines)
+                self._terminated = False
+                self._polls = 0
+
+            def poll(self):
+                self._polls += 1
+                if poll_after is not None and self._polls > 1:
+                    return poll_after
+                return None
+
+            def terminate(self):
+                self._terminated = True
+
+        return _FakePopen
+
+    def test_start_prefers_cloudflared(self, monkeypatch):
+        from scanner.oob import tunnel as tmod
+
+        monkeypatch.setattr(tmod.shutil, "which", lambda name: name == "cloudflared")
+        lines = [
+            b"some startup log\n",
+            b"your quick tunnel: https://nice-fox-123.trycloudflare.com\n",
+            b"INF Registered tunnel connection connIndex=0\n",
+        ]
+        monkeypatch.setattr(tmod.subprocess, "Popen", self._fake_popen_factory(lines))
+        t = tmod.Tunnel()
+        url = t.start(8080, timeout=3.0)
+        assert url == "https://nice-fox-123.trycloudflare.com"
+        assert t.tool == "cloudflared"
+        t.stop()
+
+    def test_cloudflared_url_without_ready_line_still_returns(self, monkeypatch):
+        from scanner.oob import tunnel as tmod
+
+        monkeypatch.setattr(tmod.shutil, "which", lambda name: name == "cloudflared")
+        # URL printed but the edge-registration line never arrives; the reader
+        # drains and the loop exits once the (fake) process ends.
+        lines = [b"https://edge-not-ready.trycloudflare.com\n"]
+        monkeypatch.setattr(
+            tmod.subprocess, "Popen",
+            self._fake_popen_factory(lines, poll_after=0),
+        )
+        t = tmod.Tunnel()
+        url = t.start(8080, timeout=3.0)
+        assert url == "https://edge-not-ready.trycloudflare.com"
+        assert t.tool == "cloudflared"
+
+    def test_cloudflared_no_url_falls_back_to_none(self, monkeypatch):
+        from scanner.oob import tunnel as tmod
+
+        monkeypatch.setattr(tmod.shutil, "which", lambda name: name == "cloudflared")
+        lines = [b"an error occurred, no url here\n"]
+        monkeypatch.setattr(
+            tmod.subprocess, "Popen",
+            self._fake_popen_factory(lines, poll_after=1),
+        )
+        t = tmod.Tunnel()
+        assert t.start(8080, timeout=2.0) is None
+        assert t.url is None
+
+    def test_cloudflared_launch_oserror(self, monkeypatch):
+        from scanner.oob import tunnel as tmod
+
+        monkeypatch.setattr(tmod.shutil, "which", lambda name: name == "cloudflared")
+        monkeypatch.setattr(
+            tmod.subprocess, "Popen",
+            self._fake_popen_factory([], raise_oserror=True),
+        )
+        t = tmod.Tunnel()
+        assert t.start(8080, timeout=2.0) is None
+
+    def test_ngrok_success(self, monkeypatch):
+        from scanner.oob import tunnel as tmod
+
+        monkeypatch.setattr(tmod.shutil, "which", lambda name: name == "ngrok")
+        monkeypatch.setattr(
+            tmod.subprocess, "Popen",
+            self._fake_popen_factory([]),
+        )
+
+        class _Resp:
+            def json(self):
+                return {"tunnels": [
+                    {"public_url": "http://skip-me.ngrok.io"},
+                    {"public_url": "https://good-one.ngrok.io"},
+                ]}
+
+        import httpx as _httpx
+        monkeypatch.setattr(_httpx, "get", lambda *a, **k: _Resp())
+        t = tmod.Tunnel()
+        url = t.start(8080, timeout=3.0)
+        assert url == "https://good-one.ngrok.io"
+        assert t.tool == "ngrok"
+        t.stop()
+
+    def test_ngrok_agent_not_ready_then_none(self, monkeypatch):
+        from scanner.oob import tunnel as tmod
+
+        monkeypatch.setattr(tmod.shutil, "which", lambda name: name == "ngrok")
+        # Process ends immediately (poll returns 0 after first check) so the
+        # wait loop exits and start() returns None.
+        monkeypatch.setattr(
+            tmod.subprocess, "Popen",
+            self._fake_popen_factory([], poll_after=0),
+        )
+
+        def _boom(*a, **k):
+            raise RuntimeError("agent API not up")
+
+        import httpx as _httpx
+        monkeypatch.setattr(_httpx, "get", _boom)
+        t = tmod.Tunnel()
+        assert t.start(8080, timeout=1.0) is None
+
+    def test_ngrok_launch_oserror(self, monkeypatch):
+        from scanner.oob import tunnel as tmod
+
+        monkeypatch.setattr(tmod.shutil, "which", lambda name: name == "ngrok")
+        monkeypatch.setattr(
+            tmod.subprocess, "Popen",
+            self._fake_popen_factory([], raise_oserror=True),
+        )
+        t = tmod.Tunnel()
+        assert t.start(8080, timeout=2.0) is None
+
+    def test_stop_is_idempotent_and_swallows_errors(self, monkeypatch):
+        from scanner.oob import tunnel as tmod
+
+        class _BadProc:
+            def terminate(self):
+                raise RuntimeError("already gone")
+
+        t = tmod.Tunnel()
+        t._proc = _BadProc()
+        t.stop()               # swallows the terminate() error
+        assert t._proc is None
+        t.stop()               # no-op second call
+
+
 class TestOOBConfirm:
     """The shared OOB-confirmation helper used by the in-band SSRF/XXE modules."""
 
