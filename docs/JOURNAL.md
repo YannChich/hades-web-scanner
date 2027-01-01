@@ -4,6 +4,53 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2027-01-01 (Deux nouveaux types de failles détectés, des chemins sensibles mieux repérés, et des rapports plus clairs)
+
+Aujourd'hui, un mélange équilibré : j'ai **ajouté de vraies nouvelles détections**, **amélioré la précision** de
+modules existants, et **renforcé les tests**. Toujours en mode détection (aucun vrai site attaqué).
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **Hades repère maintenant deux nouveaux types de "colis piégés".** Certains sites transforment des données en
+  un format compact pour les stocker (un cookie, un champ caché…) puis les "rouvrent" côté serveur. Si un
+  attaquant peut glisser son propre colis, il peut parfois faire exécuter son code. Hades reconnaissait déjà les
+  formats Java, PHP, Python et .NET ViewState ; il sait désormais aussi reconnaître **Node.js (node-serialize)**
+  grâce à une signature très caractéristique, et **.NET BinaryFormatter**. Comme ces signatures ne se trouvent
+  jamais par hasard, il y a quasiment zéro fausse alerte.
+- **Hades fouille mieux l'historique public d'un site.** Il interroge la "Wayback Machine" (une archive publique
+  qui garde de vieilles versions des sites) pour retrouver d'anciennes pages oubliées. J'ai élargi la liste des
+  fichiers "intéressants" qu'il signale : fichiers de configuration (`.yml`, `.ini`, `.conf`), clés et
+  certificats (`.pem`, `.key`, `.crt`), vieilles archives (`.tgz`, `.war`, `.jar`…), bases de données, dossiers
+  `.svn`/`.ssh`, et surfaces techniques (Swagger/OpenAPI, Jenkins, phpMyAdmin…). J'ai pris soin qu'une URL
+  banale (`?key=1`, `logo.png`) ne déclenche pas d'alerte.
+- **Les rapports sont plus clairs : chaque alerte porte maintenant une "étiquette standard".** Quatre modules
+  (lecture du `robots.txt`, du plan de site, détection du CMS, empreinte du favicon) produisaient des alertes
+  sans code de classification. Je leur ai ajouté l'étiquette standard du métier (CWE-200 "fuite d'information" +
+  la catégorie OWASP correspondante), pour qu'un pentester range et priorise les résultats comme pour les autres.
+- **J'ai renforcé les tests d'une grande partie "hors-bande" et de plusieurs modules de reconnaissance.** Sans
+  changer leur comportement, j'ai vérifié chaque petit chemin du code pour éviter qu'une modification future les
+  casse en silence (la part de code vérifiée de ces fichiers est passée de 80–88 % à quasiment 100 %).
+
+**Les mots nouveaux**
+
+- **Désérialisation (insecure deserialization)** : quand un serveur "rouvre" des données fabriquées par le
+  client ; mal faite, cela peut laisser exécuter du code de l'attaquant.
+- **CWE / OWASP** : des catalogues standards qui donnent un numéro à chaque type de faiblesse (ex. CWE-200 =
+  "fuite d'information"). Cela aide à trier et comparer les résultats entre outils.
+- **Wayback Machine** : une archive publique du web qui conserve d'anciennes versions des sites.
+
+**Pourquoi ça compte**
+
+Hades détecte plus de cas réels (deux formats de failles en plus), fouille mieux le passé d'un site pour trouver
+des fichiers oubliés, et rend ses rapports plus professionnels et plus faciles à trier — tout en restant fiable
+grâce à des tests plus complets.
+
+**La suite**
+
+Continuer à renforcer les tests des derniers modules encore un peu "fins" (le moteur de DOM-XSS piloté par
+navigateur, le module `llm_recon`, le module `engage`), et envisager d'ajouter une nouvelle détection côté
+injection sur cible autorisée.
+
 ## 2026-12-31 (Grand nettoyage des tests : tout le « cerveau CVE » de Hades est maintenant vérifié de bout en bout)
 
 Aujourd'hui, pas de nouvelle fonctionnalité visible : j'ai passé la session à **renforcer les tests** d'une
