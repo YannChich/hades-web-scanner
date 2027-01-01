@@ -2037,6 +2037,280 @@ class TestOOBConfirm:
             assert interaction is not None
             assert interaction.source_ip == "127.0.0.1"
 
+    def test_missing_is_safe_mode_treated_as_not_safe(self):
+        """An engine stub without is_safe_mode() must not crash the gate (AttributeError path)."""
+        from types import SimpleNamespace
+
+        from scanner.oob.oob_confirm import oob_confirmation_enabled
+
+        eng = SimpleNamespace(exploit=True, oob_host="1.2.3.4", oob_port=0)
+        assert oob_confirmation_enabled(eng) is True
+
+    def test_invalid_oob_port_falls_back_to_zero(self):
+        """A non-numeric oob_port is tolerated (the confirmer binds an ephemeral port)."""
+        from scanner.oob.oob_confirm import OOBConfirmer
+
+        eng = self._Eng(exploit=True, oob_host="127.0.0.1")
+        eng.oob_port = "not-a-port"
+        oob = OOBConfirmer(eng)
+        assert oob._port == 0
+
+    def test_invalid_oob_wait_falls_back_to_default(self):
+        """A non-numeric oob_wait is tolerated and falls back to the default grace period."""
+        from scanner.oob.oob_confirm import _GRACE, OOBConfirmer
+
+        eng = self._Eng(exploit=True, oob_host="127.0.0.1")
+        eng.oob_wait = "soon"
+        oob = OOBConfirmer(eng)
+        assert oob._wait == _GRACE
+
+    def test_listener_bind_failure_leaves_confirmer_disabled(self, monkeypatch):
+        """If the listener can't bind, the confirmer degrades to a safe no-op, never raising."""
+        from scanner.oob import oob_confirm
+        from scanner.oob.oob_confirm import OOBConfirmer
+
+        def _boom(self):
+            raise OSError("address in use")
+
+        monkeypatch.setattr(oob_confirm.OOBListener, "start", _boom)
+        eng = self._Eng(exploit=True, oob_host="127.0.0.1")
+        with OOBConfirmer(eng) as oob:
+            assert oob.enabled is False  # bind failed → disabled, no exception
+            assert oob.hit("tok") is None
+
+    def test_mint_while_disabled_raises(self):
+        from scanner.oob.oob_confirm import OOBConfirmer
+
+        oob = OOBConfirmer(self._Eng())  # gate not met → disabled
+        with pytest.raises(RuntimeError):
+            oob.mint()
+
+
+class TestOOBListener:
+    """The self-hosted OAST callback server (scanner/oob/listener.py)."""
+
+    def test_primary_ip_success(self, monkeypatch):
+        from scanner.oob import listener as lmod
+
+        class _FakeSock:
+            def connect(self, addr):
+                self.addr = addr
+
+            def getsockname(self):
+                return ("10.1.2.3", 54321)
+
+            def close(self):
+                self.closed = True
+
+        monkeypatch.setattr(lmod.socket, "socket", lambda *a, **k: _FakeSock())
+        assert lmod.primary_ip() == "10.1.2.3"
+
+    def test_primary_ip_oserror_falls_back_to_loopback(self, monkeypatch):
+        from scanner.oob import listener as lmod
+
+        class _FakeSock:
+            def connect(self, addr):
+                raise OSError("no route to host")
+
+            def getsockname(self):  # pragma: no cover - not reached
+                return ("x", 0)
+
+            def close(self):
+                self.closed = True
+
+        monkeypatch.setattr(lmod.socket, "socket", lambda *a, **k: _FakeSock())
+        assert lmod.primary_ip() == "127.0.0.1"
+
+    def test_external_base_overrides_host_port(self):
+        from scanner.oob.listener import OOBListener
+
+        lis = OOBListener(public_host="10.0.0.1", port=9, external_base="https://tunnel.example.com/")
+        assert lis.base_url == "https://tunnel.example.com"
+        assert lis.url_for("tok") == "https://tunnel.example.com/tok"
+
+    def test_context_manager_binds_and_records(self):
+        import time
+
+        from scanner.oob.listener import OOBListener
+
+        with OOBListener(public_host="127.0.0.1", bind="127.0.0.1") as lis:
+            tok = lis.new_token()
+            httpx.get(lis.url_for(tok), timeout=2)
+            time.sleep(0.2)
+            assert lis.hits_for(tok)
+
+    def test_stop_swallows_shutdown_errors(self):
+        from scanner.oob.listener import OOBListener
+
+        class _BadServer:
+            def shutdown(self):
+                raise OSError("already closed")
+
+            def server_close(self):  # pragma: no cover - not reached after shutdown raises
+                pass
+
+        lis = OOBListener(public_host="127.0.0.1")
+        lis._server = _BadServer()
+        lis.stop()  # must swallow the OSError
+
+    def test_unique_tokens(self):
+        from scanner.oob.listener import OOBListener
+
+        lis = OOBListener(public_host="127.0.0.1")
+        assert lis.new_token() != lis.new_token()
+
+
+class TestOOBDetectBranches:
+    """Non-callback branches of the oob_detect profile (offline, no real target)."""
+
+    class _FakeInj:
+        def __init__(self, label="q", param="q", boom=False, fetch=False):
+            self.label = label
+            self.param = param
+            self._boom = boom
+            self._fetch = fetch
+
+        def inject(self, payload):
+            if self._boom:
+                raise RuntimeError("inject failed")
+            if self._fetch and str(payload).startswith("http"):
+                try:
+                    httpx.get(payload, timeout=2)
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _engine():
+        from scanner.engine import ScanEngine
+
+        eng = ScanEngine("http://target.test/", rate_delay=0)
+        eng.oob_wait = 0.2
+        return eng
+
+    def test_payloads_for_unknown_class_is_empty(self):
+        from scanner.oob import oob_detect
+
+        assert oob_detect._payloads_for("nope", "http://x/") == []
+
+    def test_resolve_oob_invalid_port(self):
+        from scanner.oob import oob_detect
+
+        eng = self._engine()
+        eng.oob_port = "not-a-number"
+        assert oob_detect._resolve_oob(eng) == (None, 0)
+
+    def test_safe_mode_skips_with_info(self, monkeypatch):
+        from scanner.oob import oob_detect
+
+        monkeypatch.setattr(oob_detect, "is_safe_mode", lambda eng: True)
+        findings = oob_detect.run(self._engine())
+        assert len(findings) == 1
+        assert "Safe Mode" in findings[0].title
+
+    def test_no_injectors_info(self, monkeypatch):
+        from scanner.oob import oob_detect
+
+        monkeypatch.setattr(oob_detect, "is_safe_mode", lambda eng: False)
+        monkeypatch.setattr(oob_detect, "iter_injectors", lambda eng: [])
+        findings = oob_detect.run(self._engine())
+        assert len(findings) == 1
+        assert "No Injectable Inputs" in findings[0].title
+
+    def test_listener_start_failure_info(self, monkeypatch):
+        from scanner.oob import oob_detect
+
+        monkeypatch.setattr(oob_detect, "is_safe_mode", lambda eng: False)
+        monkeypatch.setattr(oob_detect, "iter_injectors", lambda eng: [self._FakeInj()])
+
+        def _boom(self):
+            raise OSError("bind failed")
+
+        monkeypatch.setattr(oob_detect.OOBListener, "start", _boom)
+        eng = self._engine()
+        eng.oob_host = "127.0.0.1"
+        findings = oob_detect.run(eng)
+        assert len(findings) == 1
+        assert "Listener Failed to Start" in findings[0].title
+
+    def test_tunnel_path_sets_reach_and_stops(self, monkeypatch):
+        from scanner.oob import oob_detect
+
+        monkeypatch.setattr(oob_detect, "is_safe_mode", lambda eng: False)
+        monkeypatch.setattr(oob_detect, "iter_injectors", lambda eng: [self._FakeInj()])
+
+        stopped = {"v": False}
+
+        class _FakeTunnel:
+            tool = "cloudflared"
+
+            def start(self, port):
+                return "https://nice-fox.trycloudflare.com"
+
+            def stop(self):
+                stopped["v"] = True
+
+        monkeypatch.setattr("scanner.oob.listener.primary_ip", lambda: "127.0.0.1")
+        monkeypatch.setattr(oob_detect, "Tunnel", _FakeTunnel)
+        eng = self._engine()  # no oob_host → tunnel path
+        findings = oob_detect.run(eng)
+        active = [f for f in findings if "Listener Active" in f.title]
+        assert active and active[0].raw.get("tunnel") == "cloudflared"
+        assert "tunnel" in active[0].description
+        assert stopped["v"] is True
+
+    def test_no_host_no_tunnel_reach(self, monkeypatch):
+        from scanner.oob import oob_detect
+
+        monkeypatch.setattr(oob_detect, "is_safe_mode", lambda eng: False)
+        monkeypatch.setattr(oob_detect, "iter_injectors", lambda eng: [self._FakeInj()])
+
+        class _DeadTunnel:
+            tool = None
+
+            def start(self, port):
+                return None
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr("scanner.oob.listener.primary_ip", lambda: "127.0.0.1")
+        monkeypatch.setattr(oob_detect, "Tunnel", _DeadTunnel)
+        eng = self._engine()
+        findings = oob_detect.run(eng)
+        active = [f for f in findings if "Listener Active" in f.title]
+        assert active and "local network" in active[0].description
+
+    def test_inject_exception_is_swallowed(self, monkeypatch):
+        from scanner.oob import oob_detect
+
+        monkeypatch.setattr(oob_detect, "is_safe_mode", lambda eng: False)
+        monkeypatch.setattr(oob_detect, "iter_injectors", lambda eng: [self._FakeInj(boom=True)])
+        monkeypatch.setattr(oob_detect, "Tunnel", None)  # skip tunnel for speed
+        eng = self._engine()
+        eng.oob_host = "127.0.0.1"
+        eng.oob_tunnel = False
+        findings = oob_detect.run(eng)  # inject() raises per payload but run() survives
+        assert any("Listener Active" in f.title for f in findings)
+
+    def test_duplicate_label_callback_deduped(self, monkeypatch):
+        from scanner.oob import oob_detect
+
+        monkeypatch.setattr(oob_detect, "is_safe_mode", lambda eng: False)
+        # Two injectors share one label AND each actually fetches the SSRF callback URL, so both
+        # produce a hit for the same (vclass, label) key — the second must be deduped.
+        monkeypatch.setattr(
+            oob_detect, "iter_injectors",
+            lambda eng: [self._FakeInj(label="dup", fetch=True),
+                         self._FakeInj(label="dup", fetch=True)],
+        )
+        eng = self._engine()
+        eng.oob_host = "127.0.0.1"
+        eng.oob_tunnel = False
+        eng.oob_wait = 0.5
+        findings = oob_detect.run(eng)
+        ssrf = [f for f in findings if f.raw.get("oob_category") == "ssrf"]
+        assert len(ssrf) == 1  # deduped to a single finding despite two hits
+
 
 class TestSqliDetect:
     def test_sql_error_in_response_is_critical(self, base_url):
