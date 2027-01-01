@@ -3261,6 +3261,51 @@ class TestWaybackBranches:
         eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
         assert wayback.run(eng) == []
 
+    @pytest.mark.parametrize("url", [
+        "http://t.test/app.log",
+        "http://t.test/config/settings.yaml",
+        "http://t.test/deploy/docker-compose.yml",
+        "http://t.test/app.ini",
+        "http://t.test/nginx.conf",
+        "http://t.test/server.key",
+        "http://t.test/tls/site.pem",
+        "http://t.test/cert.crt",
+        "http://t.test/keystore.p12",
+        "http://t.test/release/app.war",
+        "http://t.test/lib/core.jar",
+        "http://t.test/backup/db.sqlite",
+        "http://t.test/archive.tgz",
+        "http://t.test/old.rar",
+        "http://t.test/.ssh/id_rsa",
+        "http://t.test/.htpasswd",
+        "http://t.test/api/swagger.json",
+        "http://t.test/v2/openapi.yaml",
+        "http://t.test/actuator/health",
+        "http://t.test/jenkins/login",
+        "http://t.test/phpmyadmin/",
+        "http://t.test/adminer.php",
+        "http://t.test/credentials",
+        "http://t.test/etc/passwd",
+        "http://t.test/db-dump/",
+    ])
+    def test_interesting_re_matches_sensitive_artifacts(self, url):
+        from scanner.recon.wayback import _INTERESTING_RE
+
+        assert _INTERESTING_RE.search(url), f"{url} should be flagged as interesting"
+
+    @pytest.mark.parametrize("url", [
+        "http://t.test/index.html",
+        "http://t.test/assets/logo.png",
+        "http://t.test/search?key=1",       # 'key' as a query NAME, not a .key file
+        "http://t.test/products/123",
+        "http://t.test/about-us",
+        "http://t.test/style.css",
+    ])
+    def test_interesting_re_ignores_ordinary_urls(self, url):
+        from scanner.recon.wayback import _INTERESTING_RE
+
+        assert not _INTERESTING_RE.search(url), f"{url} should NOT be flagged"
+
 
 class TestGitDumperBranches:
     """Binary-index parser edges and the request-error guard."""

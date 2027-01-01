@@ -20,9 +20,15 @@ from scanner.engine import Finding, ScanEngine, Severity
 MODULE = "wayback"
 
 _LIMIT = 1000
+# High-signal paths in archive history: forgotten admin/config areas, leftover backups/archives,
+# key/cert material, server-config files, and API/tooling surfaces. Extensions are dot-anchored and
+# word names are boundary-bounded so ordinary URLs (e.g. '?key=1', '/logo.png') do not match.
 _INTERESTING_RE = re.compile(
-    r"(admin|backup|\.bak|\.old|\.sql|\.env|\.git|\.zip|\.tar|config|secret|token|"
-    r"api[_/]|upload|private|internal|debug|phpinfo|wp-config|\.json\b|\.xml\b)", re.I)
+    r"(admin|backup|\.bak|\.old|\.sql\b|\.sqlite\b|\.db\b|\.env|\.git|\.svn|\.ssh|\.zip|\.tar|"
+    r"\.tgz\b|\.rar\b|\.7z\b|\.war\b|\.jar\b|config|secret|token|api[_/]|upload|private|internal|"
+    r"debug|phpinfo|wp-config|wp-admin|\.json\b|\.xml\b|\.log\b|\.ya?ml\b|\.ini\b|\.conf\b|\.cfg\b|"
+    r"\.pem\b|\.key\b|\.crt\b|\.p12\b|\.pfx\b|\.htpasswd|\.htaccess|swagger|openapi|graphql|"
+    r"actuator|jenkins|phpmyadmin|adminer|\bcredentials?\b|\bpasswd\b|id_rsa|\bdump\b)", re.I)
 
 
 def _fetch_cdx(engine: ScanEngine, host: str) -> list[str]:
