@@ -3218,6 +3218,206 @@ class TestWayback:
         assert wayback.run(eng) == []
 
 
+class TestWaybackBranches:
+    """Error/empty branches of the Wayback CDX fetch."""
+
+    def test_no_host_is_silent(self):
+        from scanner.recon import wayback
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng.url = "not a url with a host"
+        assert wayback.run(eng) == []
+
+    def test_cdx_http_error_is_silent(self):
+        from scanner.recon import wayback
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("archive unreachable")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert wayback.run(eng) == []
+
+    def test_cdx_non_200_is_silent(self):
+        from scanner.recon import wayback
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(503, text="busy")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert wayback.run(eng) == []
+
+    def test_cdx_bad_json_is_silent(self):
+        from scanner.recon import wayback
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(200, text="<<not json>>")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert wayback.run(eng) == []
+
+
+class TestGitDumperBranches:
+    """Binary-index parser edges and the request-error guard."""
+
+    def test_get_swallows_http_error(self):
+        from scanner.recon import git_dumper
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("down")
+
+        eng = ScanEngine("http://gd.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert git_dumper._get(eng, "/.git/HEAD") is None
+        assert git_dumper.run(eng) == []  # _git_exposed is False
+
+    def test_parse_index_rejects_non_dirc(self):
+        from scanner.recon import git_dumper
+
+        assert git_dumper._parse_index(b"") == []
+        assert git_dumper._parse_index(b"XXXXshort") == []
+
+    def test_parse_index_truncated_entry_stops(self):
+        import struct
+
+        from scanner.recon import git_dumper
+
+        data = b"DIRC" + struct.pack(">II", 2, 1)  # header claims 1 entry, but none follows
+        assert git_dumper._parse_index(data) == []
+
+    def test_parse_index_name_length_zero_reads_to_nul(self):
+        import struct
+
+        from scanner.recon import git_dumper
+
+        # name_len field = 0 → parser falls back to reading the NUL-terminated name.
+        entry = b"\x00" * 60 + b"\x00\x00" + b"app.py\x00"
+        data = b"DIRC" + struct.pack(">II", 2, 1) + entry
+        assert git_dumper._parse_index(data) == ["app.py"]
+
+    def test_parse_index_name_length_zero_no_nul_stops(self):
+        import struct
+
+        from scanner.recon import git_dumper
+
+        entry = b"\x00" * 60 + b"\x00\x00" + b"nonul"  # no terminating NUL after the name field
+        data = b"DIRC" + struct.pack(">II", 2, 1) + entry
+        assert git_dumper._parse_index(data) == []
+
+
+class TestCloudBucketsBranches:
+    """Helper-level and non-S3 provider branches of cloud_buckets."""
+
+    def test_domain_label_strips_www_prefix(self):
+        from scanner.recon import cloud_buckets
+
+        assert cloud_buckets._domain_label("www.example.com") == "example"
+        assert cloud_buckets._domain_label("shop.example.co.uk") == "shop"
+
+    def test_candidate_names_tolerates_source_blob_error(self, monkeypatch):
+        from scanner.recon import cloud_buckets
+
+        def _boom(engine):
+            raise RuntimeError("no source")
+
+        monkeypatch.setattr(cloud_buckets, "source_blob", _boom)
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        names = cloud_buckets._candidate_names(eng)
+        assert "buckettest" in names and names["buckettest"] == "guessed"
+
+    def test_get_swallows_http_error(self):
+        from scanner.recon import cloud_buckets
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("down")
+
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert cloud_buckets._get(eng, "https://x.s3.amazonaws.com/") is None
+
+    def test_referenced_bucket_overrides_guess(self, monkeypatch):
+        from scanner.recon import cloud_buckets
+
+        # A bucket URL in the site source is the target's for sure → origin "referenced".
+        monkeypatch.setattr(
+            cloud_buckets, "source_blob",
+            lambda engine: 'var cdn = "https://acmeassets.s3.us-east-1.amazonaws.com/logo.png";',
+        )
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        names = cloud_buckets._candidate_names(eng)
+        assert names.get("acmeassets") == "referenced"
+
+    def test_open_gcs_bucket_is_critical(self):
+        from scanner.recon import cloud_buckets
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.host == "storage.googleapis.com" and req.url.path == "/buckettest":
+                    return httpx.Response(200, text="<ListBucketResult><Name>a.txt</Name></ListBucketResult>")
+                return httpx.Response(404, text="<Error><Code>NoSuchBucket</Code></Error>")
+
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = cloud_buckets.run(eng)
+        hit = [f for f in findings if f.severity == Severity.CRITICAL]
+        assert hit and hit[0].raw["provider"] == "Google Cloud Storage"
+
+    def test_private_gcs_bucket_is_low(self):
+        from scanner.recon import cloud_buckets
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.host == "storage.googleapis.com" and req.url.path == "/buckettest":
+                    return httpx.Response(403, text="AccessDenied: no permission")
+                return httpx.Response(404, text="<Error><Code>NoSuchBucket</Code></Error>")
+
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = cloud_buckets.run(eng)
+        assert any(f.severity == Severity.LOW and f.raw["provider"] == "Google Cloud Storage"
+                   for f in findings)
+
+    def test_open_azure_blob_is_critical(self):
+        from scanner.recon import cloud_buckets
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.host == "buckettest.blob.core.windows.net":
+                    return httpx.Response(200, text="<EnumerationResults><Name>x</Name></EnumerationResults>")
+                return httpx.Response(404, text="<Error><Code>NoSuchBucket</Code></Error>")
+
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = cloud_buckets.run(eng)
+        assert any(f.raw["provider"] == "Azure Blob" for f in findings)
+
+    def test_no_candidates_is_silent(self, monkeypatch):
+        from scanner.recon import cloud_buckets
+
+        monkeypatch.setattr(cloud_buckets, "_candidate_names", lambda eng: {})
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        assert cloud_buckets.run(eng) == []
+
+    def test_probe_exception_is_swallowed(self, monkeypatch):
+        from scanner.recon import cloud_buckets
+
+        monkeypatch.setattr(cloud_buckets, "_candidate_names", lambda eng: {"buckettest": "guessed"})
+
+        def _boom(engine, name, origin="guessed"):
+            raise RuntimeError("probe blew up")
+
+        monkeypatch.setattr(cloud_buckets, "_probe_bucket", _boom)
+        eng = ScanEngine("http://buckettest.com", rate_delay=0)
+        assert cloud_buckets.run(eng) == []  # exception caught, no findings
+
+
 class TestWafDetect:
     @staticmethod
     def _eng(home_status: int, headers: dict | None = None, probe_status: int | None = None):
