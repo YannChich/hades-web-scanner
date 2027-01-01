@@ -333,6 +333,15 @@ FINDING_TAXONOMY: dict[str, dict[str, object]] = {
     "cloud_buckets":     {"cwe": "CWE-732", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1530"]},
     "email_exposure":    {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1589.002"]},
     "secrets_scan":      {"cwe": "CWE-798", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1552.001"]},
+    # Recon / fingerprinting & published-path disclosure modules that previously carried no
+    # CWE/OWASP tag (their findings set no CWE of their own, so these module defaults apply). Each
+    # is information exposure (CWE-200) via misconfiguration: robots.txt/sitemap advertise paths and
+    # structure (T1083 File and Directory Discovery); CMS/favicon fingerprinting discloses the
+    # software stack (T1592.002 Gather Victim Host Information: Software).
+    "robots_txt":        {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1083"]},
+    "sitemap":           {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1083"]},
+    "cms_detect":        {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1592.002"]},
+    "favicon_hash":      {"cwe": "CWE-200", "owasp": "A05:2021 Security Misconfiguration",          "mitre": ["T1592.002"]},
     # ── Transport / crypto ──
     "ssl_check":         {"cwe": "CWE-326", "owasp": "A02:2021 Cryptographic Failures",             "mitre": []},
     "mixed_content":     {"cwe": "CWE-319", "owasp": "A02:2021 Cryptographic Failures",             "mitre": ["T1557"]},

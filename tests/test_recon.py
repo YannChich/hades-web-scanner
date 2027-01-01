@@ -3798,6 +3798,43 @@ class TestDnsCheckTaxonomy:
         assert f.owasp == "A05:2021 Security Misconfiguration"
 
 
+class TestReconTaxonomyDefaults:
+    """robots_txt / sitemap / cms_detect / favicon_hash used to carry no CWE/OWASP tag. Each now has
+    an information-exposure (CWE-200) module default; none of them sets a CWE of its own, so the
+    default applies to every finding."""
+
+    @pytest.mark.parametrize("module,mitre", [
+        ("robots_txt", ["T1083"]),
+        ("sitemap", ["T1083"]),
+        ("cms_detect", ["T1592.002"]),
+        ("favicon_hash", ["T1592.002"]),
+    ])
+    def test_module_default_tags(self, module, mitre):
+        from scanner.engine import Finding, Severity
+
+        f = Finding(module=module, title="t", description="d", severity=Severity.INFO,
+                    recommendation="", raw={})
+        assert f.cwe == "CWE-200"
+        assert f.owasp == "A05:2021 Security Misconfiguration"
+        assert f.mitre == mitre
+
+    def test_robots_findings_inherit_the_default(self):
+        """Run the real module and confirm its findings actually surface the new tag (no override)."""
+        from scanner.web import robots_txt
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/robots.txt":
+                    return httpx.Response(200, text="User-agent: *\nDisallow: /admin/\n")
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://rt.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        findings = robots_txt.run(eng)
+        assert findings
+        assert all(f.cwe == "CWE-200" and f.owasp.startswith("A05") for f in findings)
+
+
 class TestTechStack:
     """Offline unit tests for the Wappalyzer-style fingerprint passes (no live traffic)."""
 
