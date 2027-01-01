@@ -632,6 +632,14 @@ natively for Hades' Python CLI architecture — no code is copied.
   no-techs info paths, the on-demand NVD-fetch flow, the `run_cve_vulnerability_full` alias). Residual detector
   lines are deep defensive branches (ingest-failure logging, regex-no-match guards, refs-JSON `ValueError`). Next
   thin targets: the still-open `dom_xss` verify()-loop and any `scanner/output/*` renderer below ~90%.)*
+  *(2027-01-01: lifted the OOB subsystem and three recon modules — `oob/oob_detect` 80→100% and `oob/oob_confirm`
+  85→100% (safe-mode/no-injector/listener-bind-failure/tunnel-reach branches, the invalid-port/-wait fallbacks,
+  the unknown-payload-class guard, the duplicate-label callback dedup, and mint-while-disabled), `oob/listener`
+  83→98% (`primary_ip` success+OSError fallback, `external_base`, the context-manager and stop-error-swallow
+  paths), plus `recon/wayback` 83→100%, `recon/git_dumper` 88→98% (index-parser edges + request-error guard) and
+  `recon/cloud_buckets` 88→100% (GCS/Azure provider branches, www-prefix label, source-blob error tolerance,
+  referenced-bucket override, no-candidates + probe-exception). Offline, no scan-behaviour change. Next thin
+  targets: the still-open `dom_xss` verify()-loop, `ai/llm_recon` (73%) and `offensive/engage` (69%).)*
 
 > **Fresh backlog (added 2026-12-22, force-de-proposition).** The lab-found robustness/accuracy bugs are
 > all shipped and the backlog's only older open item is the ongoing coverage pass. These are the next
@@ -1024,6 +1032,27 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2027-01-01 — **Track-1: `deser_detect` now recognises Node.js node-serialize and .NET BinaryFormatter blobs.**
+  Two standard serialization formats the insecure-deserialization indicator missed: the node-serialize/funcster
+  RCE shape via the distinctive `_$$ND_FUNC$$_` function marker (plaintext and base64-wrapped — the literal token
+  is never benign, so near-zero FP), and .NET `BinaryFormatter` via its SerializationHeaderRecord base64 magic
+  (`00 01 00 00 00 FF FF FF FF`), distinct from the existing name-based ViewState check. Removed the now-unused
+  `_b64_magic` helper (decode once per value). +4 tests; suite 2313 → 2316.
+- 2027-01-01 — **Track-3: `wayback` sensitive-artifact matcher broadened.** The archive-history "interesting
+  paths" matcher missed standard high-signal artifacts a pentester mines from the Wayback Machine:
+  log/yaml/ini/conf configs, key/cert material (`.pem`/`.key`/`.crt`/`.p12`/`.pfx`), leftover archives
+  (`.tgz`/`.rar`/`.7z`/`.war`/`.jar`), DB files (`.sqlite`/`.db`), VCS/SSH dirs (`.svn`/`.ssh`), htpasswd/htaccess,
+  and API/tooling surfaces (swagger/openapi/actuator/jenkins/phpmyadmin/adminer/credentials/passwd/id_rsa/dump).
+  Extensions dot-anchored and words boundary-bounded to stay low-FP (`?key=1`, `logo.png` not flagged). +31 tests.
+- 2027-01-01 — **Track-3: FINDING_TAXONOMY entries for `robots_txt`/`sitemap`/`cms_detect`/`favicon_hash`.** These
+  recon & fingerprinting modules emitted findings with no CWE/OWASP/MITRE tag (the same gap fixed earlier for
+  `dns_check`). Added information-exposure module defaults (CWE-200 / A05:2021 Security Misconfiguration):
+  robots.txt/sitemap advertise paths (T1083 File and Directory Discovery), CMS/favicon fingerprinting discloses
+  the software stack (T1592.002). None of the modules sets a CWE of its own, so the default applies to every
+  finding. +5 regression tests.
+- 2027-01-01 — **Track-3: test-coverage hardening — OOB subsystem + three recon modules.** `oob/oob_detect`
+  80→100%, `oob/oob_confirm` 85→100%, `oob/listener` 83→98%, `recon/wayback` 83→100%, `recon/git_dumper` 88→98%,
+  `recon/cloud_buckets` 88→100%. Offline, no scan-behaviour change; suite 2239 → 2277.
 - 2026-12-30 — **Track-3: `csti_detect` now verifies CSTI through path segments and reflected headers,**
   not just query parameters. A `CstiTarget`/`place` abstraction feeds the reflection pre-filter and the browser
   driver a (navigation URL, extra headers) pair for each input class (query, path segment,
