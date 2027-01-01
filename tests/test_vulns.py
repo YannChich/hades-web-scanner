@@ -5361,6 +5361,42 @@ class TestDeserDetect:
         hit = [f for f in findings if "ViewState" in f.raw.get("format", "")]
         assert hit and hit[0].severity == Severity.MEDIUM
 
+    def test_nodejs_node_serialize_marker_high(self, base_url):
+        from urllib.parse import quote
+
+        from scanner.vulns.deser_detect import run
+
+        # The node-serialize RCE shape: a value carrying the distinctive function marker.
+        payload = '{"rce":"_$$ND_FUNC$$_function(){require(\'child_process\').exec(\'id\')}()"}'
+        eng = self._eng(base_url, parametrised=[f"{base_url}/p?data={quote(payload)}"])
+        findings = run(eng)
+        hit = [f for f in findings if "node-serialize" in f.raw.get("format", "")]
+        assert hit and hit[0].severity == Severity.HIGH and hit[0].raw["verified"] is False
+
+    def test_nodejs_node_serialize_base64_high(self, base_url):
+        import base64
+
+        from scanner.vulns.deser_detect import run
+
+        blob = base64.b64encode(
+            b'{"rce":"_$$ND_FUNC$$_function(){}()"}').decode()
+        eng = self._eng(base_url)
+        eng._client.cookies.set("state", blob)
+        findings = run(eng)
+        assert any("node-serialize" in f.raw.get("format", "") for f in findings)
+
+    def test_dotnet_binaryformatter_base64_high(self, base_url):
+        import base64
+
+        from scanner.vulns.deser_detect import run
+
+        # .NET BinaryFormatter SerializationHeaderRecord: 00 01 00 00 00 FF FF FF FF 01 00 00 00 …
+        raw = b"\x00\x01\x00\x00\x00\xff\xff\xff\xff\x01\x00\x00\x00\x00\x00\x00\x00"
+        eng = self._eng(base_url, parametrised=[f"{base_url}/a?vs={base64.b64encode(raw).decode()}"])
+        findings = run(eng)
+        hit = [f for f in findings if "BinaryFormatter" in f.raw.get("format", "")]
+        assert hit and hit[0].severity == Severity.HIGH
+
     def test_benign_inputs_no_indicator(self, base_url):
         from scanner.vulns.deser_detect import run
 

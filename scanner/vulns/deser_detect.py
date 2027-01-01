@@ -59,11 +59,6 @@ def _b64_decode(value: str) -> bytes:
         return b""
 
 
-def _b64_magic(value: str) -> bytes:
-    """The first 8 decoded bytes of a base64 value; b'' on failure."""
-    return _b64_decode(value)[:8]
-
-
 def _looks_like_pickle(value: str) -> bool:
     """True when the decoded bytes start with a pickle PROTO opcode (``\\x80`` + protocol 2-5) AND end
     with the pickle STOP opcode (``.``). Requiring the trailing STOP cuts the false positives a bare
@@ -97,15 +92,27 @@ def _classify(name: str, value: str) -> tuple[str, Severity, str] | None:
     if _JAVA_HEX_RE.match(v):
         return "Java serialized stream (hex)", _HIGH, v[:16]
 
+    # Node.js node-serialize / funcster payloads carry a distinctive function marker; its presence in
+    # a value is the node-serialize RCE shape itself (very low FP — the literal token is never benign).
+    if "_$$ND_FUNC$$_" in v:
+        return "Node.js node-serialize (RCE marker)", _HIGH, v[:24]
+
     # Base64-encoded blobs — decode the magic bytes and match the format precisely.
     if _looks_base64(v):
-        magic = _b64_magic(v)
+        dec = _b64_decode(v)
+        magic = dec[:8]
         if magic[:2] == b"\xac\xed":
             return "Java serialized stream", _HIGH, v[:16]
         if _looks_like_pickle(v):
             return "Python pickle", _HIGH, v[:16]
         if magic[:2] == b"\x04\x08":
             return "Ruby Marshal", _HIGH, v[:16]
+        # .NET BinaryFormatter SerializationHeaderRecord: 00 01 00 00 00 FF FF FF FF.
+        if dec[:9] == b"\x00\x01\x00\x00\x00\xff\xff\xff\xff":
+            return ".NET BinaryFormatter", _HIGH, v[:16]
+        # A node-serialize payload that was itself base64-wrapped.
+        if b"_$$ND_FUNC$$_" in dec:
+            return "Node.js node-serialize (RCE marker, base64)", _HIGH, v[:16]
         # PHP serialized object, base64-wrapped.
         try:
             decoded = base64.b64decode(v + "=" * (-len(v) % 4), validate=False).decode("latin-1")
@@ -197,7 +204,7 @@ def run(engine: ScanEngine) -> list[Finding]:
         return [Finding(MODULE, "Insecure Deserialization: No Indicators",
                         f"Inspected {len(candidates)} input(s) (parameters, cookies, form fields); none "
                         "matched a known serialization format (Java, PHP, Python pickle, Ruby Marshal, "
-                        ".NET ViewState).",
+                        "Node.js node-serialize, .NET ViewState/BinaryFormatter).",
                         Severity.INFO, "", {"inputs_inspected": len(candidates), "confidence": "high"})]
     logger.info(f"deser_detect: {len(findings)} deserialization indicator(s)")
     return findings
