@@ -6098,6 +6098,236 @@ class TestDomXss:
         assert any(h.vector == "param" for h in hits)
         assert any(h.vector == "fragment" for h in hits)
 
+    def _fake_browser_verify(self, monkeypatch, context, pages, params=None):
+        """Run the real dom_xss.verify() over a fake browser *context* (no real Chromium)."""
+        monkeypatch.undo()  # restore the real verify() (autouse stub)
+        psa = pytest.importorskip("playwright.sync_api")
+        from scanner.vulns import dom_xss
+
+        class _FakeSP:
+            def __enter__(self):
+                return object()
+
+            def __exit__(self, *a):
+                return False
+
+        class _FakeBrowser:
+            def close(self):
+                pass
+
+        monkeypatch.setattr(psa, "sync_playwright", lambda: _FakeSP())
+        monkeypatch.setattr(dom_xss.br, "launch_context", lambda p, engine: (_FakeBrowser(), context))
+        return dom_xss.verify(object(), pages, params)
+
+    def test_verify_form_field_vector_and_dedup(self, monkeypatch):
+        """When the fragment vector is silent, verify() falls through to the form-field vector and
+        dedupes fields that share a name."""
+
+        class _FieldOnlyPage(_FakePage):
+            # URL navigations are not a sink here (fragment/param stay silent); only field.fill() fires.
+            def goto(self, url, timeout=None, wait_until=None):
+                self.last_url = url
+
+        ctx = _FakeContext(lambda: _FieldOnlyPage(vulnerable=True, num_fields=2))
+        hits = self._fake_browser_verify(monkeypatch, ctx, pages=["http://x/post"])
+        form_hits = [h for h in hits if h.vector == "form"]
+        assert form_hits and len(form_hits) == 1  # two "comment" fields collapse to one
+
+    def test_verify_field_stored_reload(self):
+        """_verify_field finds a *stored* XSS: nothing fires on submit, but a reload re-renders the
+        saved payload and then the token executes."""
+        import re as _re
+
+        from scanner.vulns.dom_xss import _verify_field
+
+        class _StoredField:
+            def __init__(self, page):
+                self._page = page
+
+            def get_attribute(self, attr):
+                return "comment" if attr in ("name", "id") else None
+
+            def fill(self, value):
+                self._page._store.extend(_re.findall(r"[0-9a-f]{12}", value or ""))
+
+            def evaluate(self, _s):
+                return True
+
+            def press(self, _k):
+                pass
+
+        class _StoredPage:
+            def __init__(self, store):
+                self._store = store
+                self._hits: list[str] = []
+                self.last_url = ""
+
+            def goto(self, url, timeout=None, wait_until=None):
+                self.last_url = url
+                self._hits = list(self._store)  # reload surfaces previously-stored content
+
+            def wait_for_timeout(self, _ms):
+                pass
+
+            def evaluate(self, expr):
+                return list(self._hits) if "__hadesxss_hits" in expr else None
+
+            def query_selector_all(self, _sel):
+                return [_StoredField(self)]
+
+            def close(self):
+                pass
+
+        class _StoredContext:
+            def __init__(self):
+                self._store: list[str] = []
+
+            def new_page(self):
+                return _StoredPage(self._store)
+
+            def add_init_script(self, _s):
+                pass
+
+        hit = _verify_field(_StoredContext(), "http://x/post", 0)
+        assert hit and hit.vector == "form" and hit.field == "comment"
+
+    def test_verify_param_dedup_and_vector_errors(self, monkeypatch):
+        """verify() skips a duplicate param and swallows an exception from any single vector helper."""
+        monkeypatch.undo()  # restore the real verify(); do this BEFORE our own monkeypatches
+        psa = pytest.importorskip("playwright.sync_api")
+        from scanner.vulns import dom_xss
+
+        class _FakeSP:
+            def __enter__(self):
+                return object()
+
+            def __exit__(self, *a):
+                return False
+
+        class _FakeBrowser:
+            def close(self):
+                pass
+
+        def _raise(*a, **k):
+            raise RuntimeError("vector boom")
+
+        monkeypatch.setattr(psa, "sync_playwright", lambda: _FakeSP())
+        monkeypatch.setattr(dom_xss.br, "launch_context",
+                            lambda p, engine: (_FakeBrowser(), _FakeContext(lambda: _FakePage(num_fields=1))))
+        monkeypatch.setattr(dom_xss, "_verify_param", _raise)
+        monkeypatch.setattr(dom_xss, "_verify_fragment", _raise)
+        monkeypatch.setattr(dom_xss, "_verify_field", _raise)
+        hits = dom_xss.verify(
+            object(), pages=["http://x/p"],
+            params=[("http://x/s?id=1", "id"), ("http://x/s2?id=2", "id")])
+        assert hits == []  # dup param skipped; every raising vector was caught, nothing crashed
+
+    def test_verify_field_stored_reload_error_is_swallowed(self):
+        """If the stored-case reload itself fails, _verify_field swallows it and returns None."""
+        from scanner.vulns.dom_xss import _verify_field
+
+        class _Field:
+            def __init__(self, page):
+                self._page = page
+
+            def get_attribute(self, attr):
+                return "comment" if attr in ("name", "id") else None
+
+            def fill(self, _value):
+                pass  # no immediate trigger → forces the stored-reload branch
+
+            def evaluate(self, _s):
+                return True
+
+            def press(self, _k):
+                pass
+
+        class _Page:
+            def __init__(self):
+                self._n = 0
+
+            def goto(self, url, timeout=None, wait_until=None):
+                self._n += 1
+                if self._n > 1:
+                    raise RuntimeError("reload crashed")  # the stored re-render fails
+
+            def wait_for_timeout(self, _ms):
+                pass
+
+            def evaluate(self, _expr):
+                return []  # nothing fired
+
+            def query_selector_all(self, _sel):
+                return [_Field(self)]
+
+            def close(self):
+                pass
+
+        class _Ctx:
+            def new_page(self):
+                return _Page()
+
+            def add_init_script(self, _s):
+                pass
+
+        assert _verify_field(_Ctx(), "http://x/post", 0) is None
+
+    def test_verify_outer_browser_failure_is_swallowed(self, monkeypatch):
+        """A failure launching the browser context must leave verify() returning [] — never raising."""
+        monkeypatch.undo()
+        psa = pytest.importorskip("playwright.sync_api")
+        from scanner.vulns import dom_xss
+
+        class _FakeSP:
+            def __enter__(self):
+                return object()
+
+            def __exit__(self, *a):
+                return False
+
+        monkeypatch.setattr(psa, "sync_playwright", lambda: _FakeSP())
+
+        def _boom(p, engine):
+            raise RuntimeError("launch failed")
+
+        monkeypatch.setattr(dom_xss.br, "launch_context", _boom)
+        assert dom_xss.verify(object(), pages=["http://x/p"]) == []
+
+    def test_candidates_get_crawl_failure_falls_back_to_target(self, monkeypatch):
+        """When the crawl can't be read, candidates() still returns the target URL."""
+        monkeypatch.undo()  # restore the real candidates() (autouse stub returns [])
+        from scanner.vulns.dom_xss import candidates
+
+        class _Eng:
+            url = "http://x/"
+
+            def get_crawl(self):
+                raise RuntimeError("no crawl available")
+
+        assert candidates(_Eng()) == ["http://x/"]
+
+    def test_candidates_skips_empty_and_duplicate_form_pages(self, monkeypatch):
+        """candidates() skips a form with no page and a duplicate page (the 148 continue)."""
+        monkeypatch.undo()
+        from types import SimpleNamespace
+
+        from scanner.vulns.dom_xss import candidates
+
+        crawl = SimpleNamespace(forms=[
+            SimpleNamespace(source_url="http://x/a", action="", fields=["comment"]),
+            SimpleNamespace(source_url="http://x/a", action="", fields=["comment"]),  # dup → skipped
+            SimpleNamespace(source_url="", action="", fields=["q"]),                   # no page → skipped
+        ])
+
+        class _Eng:
+            url = "http://x/"
+
+            def get_crawl(self):
+                return crawl
+
+        got = candidates(_Eng())
+        assert got.count("http://x/a") == 1 and "http://x/" in got
+
     def test_browser_helpers_swallow_every_page_error(self):
         """A browser hiccup on any step must leave the helpers returning None, never raising."""
         from scanner.vulns import dom_xss
