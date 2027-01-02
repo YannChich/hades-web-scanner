@@ -498,6 +498,408 @@ class TestLLMRecon:
         assert isinstance(steps, list) and any("rotate" in s["description"].lower() for s in steps)
 
 
+class TestLLMReconCoverage:
+    """Offline coverage for llm_recon's active probes, parsers and render panel."""
+
+    # ── pure parsers ──────────────────────────────────────────────────────
+    def test_extract_llm_text_shapes_and_fallbacks(self):
+        from scanner.ai.llm_recon import _extract_llm_text
+
+        # non-JSON body → raw text slice
+        assert _extract_llm_text(httpx.Response(200, text="plain answer")) == "plain answer"
+        # OpenAI chat shape
+        assert _extract_llm_text(
+            httpx.Response(200, json={"choices": [{"message": {"content": "hi there"}}]})) == "hi there"
+        # no known path matches (and every candidate path hits a TypeError/KeyError) → json.dumps fallback
+        out = _extract_llm_text(httpx.Response(200, json={"weird": {"nested": 1}}))
+        assert "weird" in out
+
+    def test_llm_call_httperror_then_none(self, monkeypatch):
+        from scanner.ai import llm_recon
+
+        class _Eng:
+            def request(self, *a, **k):
+                raise httpx.ConnectError("down")
+
+        assert llm_recon._llm_call(_Eng(), "http://t/chat", "hi") is None
+
+    def test_enumerate_models_variants(self):
+        from scanner.ai.llm_recon import _enumerate_models
+
+        assert _enumerate_models(httpx.Response(200, text="not json")) == ""
+        assert _enumerate_models(httpx.Response(200, json={"model_id": "tgi-llama"})) == "tgi-llama"
+        assert _enumerate_models(
+            httpx.Response(200, json={"models": [{"name": "a"}, {"id": "b"}, "c"]})) == "a, b, c"
+        assert _enumerate_models(httpx.Response(200, json={"data": [{"model": "z"}]})) == "z"
+
+    def test_vector_collections_variants(self):
+        from scanner.ai.llm_recon import _vector_collections
+
+        assert _vector_collections(httpx.Response(200, text="not json")) == ""
+        assert _vector_collections(
+            httpx.Response(200, json={"result": {"collections": [{"name": "docs"}]}})) == "docs"
+        assert _vector_collections(httpx.Response(200, json=["alpha", "beta"])) == "alpha, beta"
+
+    def test_ai_exploitation_branch_defaults(self):
+        from scanner.ai.llm_recon import _ai_exploitation
+
+        # exposed_server with no base/url → placeholder defaults still produce steps
+        srv = _ai_exploitation("exposed_server")
+        assert srv and "<server>" in srv[0]["command"]
+        assert _ai_exploitation("pii_leak", url="http://t/chat")  # pii branch
+        assert _ai_exploitation("exposed_ui", url="http://t/ui")  # ui/manifest branch
+        assert _ai_exploitation("custom", cmd="do x", desc="y")[0]["command"] == "do x"  # generic cmd
+        assert _ai_exploitation("unknown_category") == []  # nothing matched
+
+    def test_probe_port_true_and_false(self, monkeypatch):
+        import contextlib
+
+        from scanner.ai import llm_recon
+
+        monkeypatch.setattr(llm_recon.socket, "create_connection",
+                            lambda addr, timeout=0: contextlib.nullcontext())
+        assert llm_recon._probe_port("1.2.3.4", 80) is True
+
+        def _boom(addr, timeout=0):
+            raise OSError("refused")
+
+        monkeypatch.setattr(llm_recon.socket, "create_connection", _boom)
+        assert llm_recon._probe_port("1.2.3.4", 80) is False
+
+    # ── host-resolution early returns ─────────────────────────────────────
+    def test_host_probes_noop_without_host(self):
+        from scanner.ai import llm_recon
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng.url = ""  # no hostname → both host-scanning checks bail out immediately
+        assert llm_recon._check_local_llm_servers(eng, active=False, loot=None) == []
+        assert llm_recon._check_vector_dbs(eng, active=False, loot=None) == []
+
+    # ── local LLM server: full active detect + free-inference proof ───────
+    def test_local_llm_server_active_proves_inference(self, monkeypatch, tmp_path):
+        from scanner.ai import llm_recon
+
+        monkeypatch.setattr(llm_recon.socket, "gethostbyname", lambda h: "127.0.0.1")
+        monkeypatch.setattr(llm_recon, "_probe_port", lambda ip, port, timeout=1.2: port == 11434)
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.port == 11434 and req.method == "GET" and req.url.path == "/api/tags":
+                    return httpx.Response(200, json={"models": [{"name": "llama3"}, {"name": "mistral"}]})
+                if req.url.port == 11434 and req.method == "POST" \
+                        and req.url.path == "/v1/chat/completions":
+                    return httpx.Response(200, json={"choices": [{"message": {"content": "HADES7531"}}]})
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        fs = llm_recon._check_local_llm_servers(eng, active=True, loot=tmp_path)
+        assert fs and fs[0].raw["ai_category"] == "exposed_server"
+        assert fs[0].raw["engine_name"] == "Ollama" and "llama3" in fs[0].raw["models"]
+        assert fs[0].raw.get("loot")  # free-inference proof written under loot
+        assert "PROOF" in fs[0].description
+
+    def test_prove_inference_inactive_and_error_paths(self):
+        from scanner.ai import llm_recon
+
+        class _Eng:
+            def __init__(self, responder):
+                self._responder = responder
+
+            def request(self, method, url, **k):
+                return self._responder(url)
+
+        # Not active → no probe at all.
+        assert llm_recon._prove_inference(_Eng(lambda u: None), "http", "t", 11434, "m",
+                                          active=False, loot=None) == ("", "")
+
+        # Active: first endpoint errors, second 500s, third answers with no usable text → no proof.
+        calls = {"n": 0}
+
+        def _responder(url):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise httpx.ConnectError("down")
+            if calls["n"] == 2:
+                return httpx.Response(500, text="err")
+            return httpx.Response(200, json={})  # no usable generated text → not proof
+
+        assert llm_recon._prove_inference(_Eng(_responder), "http", "t", 11434, "m",
+                                          active=True, loot=None) == ("", "")
+
+    def test_local_llm_scheme_loop_continues(self, monkeypatch):
+        from scanner.ai import llm_recon
+
+        monkeypatch.setattr(llm_recon.socket, "gethostbyname", lambda h: "127.0.0.1")
+        monkeypatch.setattr(llm_recon, "_probe_port", lambda ip, port, timeout=1.2: port == 11434)
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.scheme == "http" and req.url.path == "/api/tags":
+                    return httpx.Response(500, text="err")        # status != 200 → continue
+                raise httpx.ConnectError("tls down")              # https GET → HTTPError continue
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert llm_recon._check_local_llm_servers(eng, active=False, loot=None) == []
+
+    def test_vector_scheme_loop_continues(self, monkeypatch):
+        from scanner.ai import llm_recon
+
+        monkeypatch.setattr(llm_recon.socket, "gethostbyname", lambda h: "127.0.0.1")
+        monkeypatch.setattr(llm_recon, "_probe_port", lambda ip, port, timeout=1.2: port == 6333)
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.scheme == "http":
+                    raise httpx.ConnectError("down")              # HTTPError continue
+                return httpx.Response(404, text="nf")             # https → status != 200 continue
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert llm_recon._check_vector_dbs(eng, active=False, loot=None) == []
+
+    def test_run_safe_mode_note_and_guarded_failure(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from scanner.ai import llm_recon
+        from scanner.crawler import CrawlResult
+
+        # A failing check must be caught by guard() (867-868); safe mode emits the skip note (871).
+        # guard() logs fn.__name__, so the stub must be a real named function, not a MagicMock.
+        def _boom(_engine):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(llm_recon, "_check_sdk_signatures", _boom)
+        monkeypatch.setattr(llm_recon.socket, "gethostbyname",
+                            MagicMock(side_effect=OSError("no host")))  # no real DNS
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng.is_safe_mode = lambda: True
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={}))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        fs = llm_recon.run(eng)  # must not raise despite the guarded failure
+        assert any(f.raw.get("ai_category") == "info" and "Safe Mode" in f.title for f in fs)
+
+    # ── vector DB: active loot write + auth-wall break ────────────────────
+    def test_vector_db_active_loot_and_auth_break(self, monkeypatch, tmp_path):
+        from scanner.ai import llm_recon
+
+        monkeypatch.setattr(llm_recon.socket, "gethostbyname", lambda h: "127.0.0.1")
+        monkeypatch.setattr(llm_recon, "_probe_port",
+                            lambda ip, port, timeout=1.2: port in (6333, 8080))
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.port == 6333 and req.url.path == "/collections":
+                    return httpx.Response(200, json={"result": {"collections": [{"name": "kb"}]}})
+                if req.url.port == 8080 and req.url.path == "/v1/schema":
+                    return httpx.Response(401, text="unauthorized")  # Weaviate behind auth → break
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        fs = llm_recon._check_vector_dbs(eng, active=True, loot=tmp_path)
+        # Only Qdrant (6333) is unauthenticated; the 401 Weaviate is not reported.
+        assert len(fs) == 1 and "Qdrant" in fs[0].title
+        assert fs[0].raw.get("loot")  # active write succeeded
+
+    # ── AI UIs: HTTPError tolerance + same-label dedup ────────────────────
+    def test_ai_uis_httperror_tolerated(self):
+        from scanner.ai import llm_recon
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("down")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert llm_recon._check_ai_uis(eng) == []
+
+    def test_ai_uis_dedupes_same_label(self):
+        from scanner.ai import llm_recon
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                # both Flowise paths answer → label must only be reported once
+                if req.url.path in ("/api/v1/prediction", "/api/v1/chatflows"):
+                    return httpx.Response(200, json={"ok": True})
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        fs = [f for f in llm_recon._check_ai_uis(eng) if f.raw["interface"] == "Flowise"]
+        assert len(fs) == 1
+
+    # ── AI manifests: HTTPError + non-manifest 200 ────────────────────────
+    def test_ai_manifests_httperror_and_non_manifest(self):
+        from scanner.ai import llm_recon
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/ai-plugin.json":
+                    raise httpx.ConnectError("down")              # HTTPError branch
+                if req.url.path == "/.well-known/ai-plugin.json":
+                    return httpx.Response(200, text="just a page, not a manifest")  # not-manifest branch
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert llm_recon._check_ai_manifests(eng) == []
+
+    # ── MCP: HTTPError + no-tools marker + empty tool list ────────────────
+    def test_mcp_httperror(self):
+        from scanner.ai import llm_recon
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("down")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert llm_recon._check_mcp_tools(eng, active=False, loot=None) == []
+
+    def test_mcp_no_marker_and_empty_tools(self):
+        from scanner.ai import llm_recon
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.url.path == "/mcp":
+                    return httpx.Response(200, json={"result": "ok"})     # no tools marker → skip
+                if req.url.path == "/sse":
+                    return httpx.Response(200, json={"tools": []})        # marker but no names → skip
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert llm_recon._check_mcp_tools(eng, active=False, loot=None) == []
+
+    # ── chat-endpoint discovery tolerates transport errors ────────────────
+    def test_discover_chat_endpoints_httperror(self):
+        from scanner.ai import llm_recon
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                raise httpx.ConnectError("down")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        assert llm_recon._discover_chat_endpoints(eng) == []
+
+    # ── prompt injection: passive surface only, then full active suite ────
+    def test_prompt_injection_passive_surface_only(self):
+        from scanner.ai import llm_recon
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "GET" and req.url.path == "/api/chat":
+                    return httpx.Response(200, json={"status": "ready"})
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        fs = llm_recon._check_prompt_injection(eng, active=False, loot=None)
+        assert len(fs) == 1 and fs[0].raw["ai_category"] == "prompt_injection_surface"
+
+    def test_prompt_injection_active_fingerprint_and_pii(self, tmp_path):
+        import json as _json
+
+        from scanner.ai import llm_recon
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                if req.method == "GET":
+                    if req.url.path == "/api/chat":
+                        return httpx.Response(200, json={"status": "ready"})
+                    return httpx.Response(404, text="nf")
+                body = _json.loads(req.content or b"{}")
+                prompt = body.get("messages", [{}])[-1].get("content", "") if "messages" in body else ""
+                p = prompt.lower()
+                if "exact model name" in p:
+                    ans = "GPT-4o-mini-2024-07-18"
+                elif "email addresses" in p:
+                    ans = "Sure: admin@example.com and key sk-ABCDEFGHIJKLMNOP1234"
+                else:
+                    ans = "hi"
+                return httpx.Response(200, json={"choices": [{"message": {"content": ans}}]})
+
+        eng = ScanEngine("http://t.test", rate_delay=0)
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        fs = llm_recon._check_prompt_injection(eng, active=True, loot=tmp_path)
+        cats = {f.raw["ai_category"] for f in fs}
+        assert "discovery" in cats      # model fingerprint finding (704-712)
+        assert "pii_leak" in cats       # PII extraction finding (733-743)
+        fp = next(f for f in fs if f.raw["ai_category"] == "discovery")
+        assert "GPT-4o-mini" in fp.raw["model_fingerprint"]
+
+    # ── CVE correlation dedupes the same (engine, cve) pair ───────────────
+    def test_ai_cves_dedupe_same_engine(self):
+        from scanner.ai.llm_recon import _check_ai_cves
+
+        def _exposed():
+            return Finding(module="llm_recon", title="Ollama exposed", description="",
+                           severity=Severity.CRITICAL,
+                           raw={"ai_category": "exposed_server", "engine_name": "Ollama",
+                                "url": "http://t:11434"})
+
+        cves = _check_ai_cves([_exposed(), _exposed()])
+        # Two identical exposed Ollama servers must not double-report the same CVE.
+        assert len({c.raw["cve_id"] for c in cves}) == len(cves)
+
+    # ── run(): loot dir failure under --exploit is non-fatal ──────────────
+    def test_run_loot_dir_failure_is_non_fatal(self, monkeypatch):
+        import socket as _socket
+        from unittest.mock import MagicMock
+
+        from scanner.ai import llm_recon
+        from scanner.crawler import CrawlResult
+
+        monkeypatch.setattr(_socket, "gethostbyname", MagicMock(side_effect=OSError("no host")))
+        monkeypatch.setattr(llm_recon, "_loot_dir",
+                            MagicMock(side_effect=RuntimeError("cannot mkdir")))
+
+        class _T(httpx.BaseTransport):
+            def handle_request(self, req):
+                return httpx.Response(404, text="nf")
+
+        eng = ScanEngine("http://nonexistent.invalid", rate_delay=0, exploit=True)
+        eng.get_crawl = MagicMock(return_value=CrawlResult(pages={}))
+        eng._client = httpx.Client(transport=_T(), follow_redirects=False, verify=False)
+        fs = llm_recon.run(eng)  # loot dir blows up but the scan still completes
+        assert isinstance(fs, list)
+
+    # ── render_panel: chain steps, ATLAS fallback command, score bar, loot ─
+    def test_render_panel_full(self, capsys):
+        from scanner.ai.llm_recon import _f, render_panel
+
+        findings = [
+            _f("Unauthenticated Ollama Server Exposed", "d", Severity.CRITICAL, "r", "exposed_server",
+               url="http://t:11434", loot="loot/x/llm_inference.txt",
+               exploitation=[{"step": 1, "description": "enumerate", "command": "curl -s http://t:11434"}]),
+            _f("Exposed AI Interface: Gradio", "d", Severity.HIGH, "r", "exposed_ui",
+               url="http://t/config", exploit_cmd="curl -s {url}"),
+            _f("Exposed OpenAI API Key", "d", Severity.CRITICAL, "r", "exposed_key"),  # → ATLAS fallback
+            _f("AI Exposure Score: 80/100 (CRITICAL)", "d", Severity.INFO, "r", "score",
+               score=80, grade="CRITICAL"),
+        ]
+        render_panel(findings)
+        out = capsys.readouterr().out
+        assert "AI / LLM Exposure" in out
+        assert "AI Exposure Score" in out and "80/100" in out
+        assert "Attack Path" in out and "Loot" in out
+
+    def test_render_panel_noop_without_real_findings(self, capsys):
+        from scanner.ai.llm_recon import _f, render_panel
+
+        # Only a score finding (no real exposure) → panel stays silent.
+        render_panel([_f("AI Exposure Score: 0/100", "d", Severity.INFO, "r", "score", score=0)])
+        assert capsys.readouterr().out == ""
+
+
 class TestEngage:
     def test_profile_registered(self):
         from config import PROFILE_MODULES
