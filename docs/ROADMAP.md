@@ -640,6 +640,18 @@ natively for Hades' Python CLI architecture — no code is copied.
   `recon/cloud_buckets` 88→100% (GCS/Azure provider branches, www-prefix label, source-blob error tolerance,
   referenced-bucket override, no-candidates + probe-exception). Offline, no scan-behaviour change. Next thin
   targets: the still-open `dom_xss` verify()-loop, `ai/llm_recon` (73%) and `offensive/engage` (69%).)*
+  *(2027-01-02: cleared the three named targets and two core plumbing modules — `offensive/engage` 69→100%
+  (LFI/SSRF/cmd exploit-proof routines, detection-only branch, active orchestration skip/error paths, both
+  render panels), `ai/llm_recon` 73→100% (local-LLM-server detect + free-inference proof, vector-DB active
+  loot + auth-wall break, AI-UI/manifest/MCP/chat-discovery error+filter branches, prompt-injection
+  fingerprint + PII paths, every parser, run() loot-failure/safe-mode, full render_panel), `vulns/dom_xss`
+  89→100% (verify() form-field fall-through + dedup, stored-reload path + its error guard, per-vector and
+  outer browser-pass exception handlers, candidates() crawl-read failure), `browser` 75→99% (launch_context
+  identity containment: token add/strip per host, scope block, scope-proxy chaining + cleanup, cookie/UA
+  tolerance, self-healing install — one residual line needs a live Chromium) and `exploit` 71→100% (sqlmap
+  path fallback, launch-error guard, interactive/non-interactive offer flow). Offline, no scan-behaviour
+  change. Next thin targets: `tls/hephaestus_tls` (68%), `intel/skills_library` (56%) and the large
+  `db/db_security` (58%) active-exploitation paths.)*
 
 > **Fresh backlog (added 2026-12-22, force-de-proposition).** The lab-found robustness/accuracy bugs are
 > all shipped and the backlog's only older open item is the ongoing coverage pass. These are the next
@@ -1032,6 +1044,14 @@ natively for Hades' Python CLI architecture — no code is copied.
 
 <!-- Append finished items here, newest first: `- YYYY-MM-DD — <what shipped>` -->
 
+- 2027-01-02 — **Track-3: test-coverage hardening — five modules to (near-)100%, suite 2316 → 2384.**
+  Lifted the three thin targets the 2027-01-01 note flagged plus two core plumbing modules, all offline with
+  no scan-behaviour change: `offensive/engage` 69→100%, `ai/llm_recon` 73→100%, `vulns/dom_xss` 89→100%,
+  `browser` 75→99% (one residual line needs a live Chromium, which can't start under the coverage harness)
+  and `exploit` 71→100%. The engage/llm_recon/dom_xss tests exercise the active exploit-proof routines and
+  browser-verified sink loops that were previously untested; the new `tests/test_browser.py` pins down the
+  scan-identity containment the browser pass relies on (Bearer token kept on first-party hosts only,
+  out-of-scope blocking, scope-proxy cleanup). +68 tests.
 - 2027-01-01 — **Track-1: `deser_detect` now recognises Node.js node-serialize and .NET BinaryFormatter blobs.**
   Two standard serialization formats the insecure-deserialization indicator missed: the node-serialize/funcster
   RCE shape via the distinctive `_$$ND_FUNC$$_` function marker (plaintext and base64-wrapped — the literal token
