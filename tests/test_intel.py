@@ -1312,6 +1312,80 @@ class TestExploit:
         assert "--dbs" in captured["args"] and "id" in captured["args"]
 
 
+class TestExploitCoverage:
+    def _sqli(self):
+        return Finding("sqli_detect", "SQLi", "", Severity.CRITICAL, "",
+                       {"url": "http://t/c?id=1", "parameter": "id",
+                        "sqlmap_args": ["-u", "http://t/c?id=1", "-p", "id", "--batch"]})
+
+    def test_sqlmap_path_scripts_fallback(self, monkeypatch, tmp_path):
+        from scanner import exploit
+
+        # which() finds nothing → fall back to the interpreter's Scripts/ dir (the Windows pip case).
+        monkeypatch.setattr(exploit.shutil, "which", lambda name: None)
+        scripts = tmp_path / "Scripts"
+        scripts.mkdir()
+        (scripts / "sqlmap.exe").write_text("binary")
+        monkeypatch.setattr(exploit.sys, "executable", str(tmp_path / "python.exe"))
+        assert exploit._sqlmap_path() == str(scripts / "sqlmap.exe")
+
+    def test_sqlmap_path_none_when_nowhere(self, monkeypatch, tmp_path):
+        from scanner import exploit
+
+        monkeypatch.setattr(exploit.shutil, "which", lambda name: None)
+        monkeypatch.setattr(exploit.sys, "executable", str(tmp_path / "python"))  # no Scripts/ dir
+        assert exploit._sqlmap_path() is None
+
+    def test_run_sqlmap_swallows_launch_error(self, monkeypatch):
+        from scanner import exploit
+
+        def _boom(*a, **k):
+            raise OSError("cannot exec")
+
+        monkeypatch.setattr(exploit.subprocess, "run", _boom)
+        exploit._run_sqlmap("sqlmap", ["-u", "http://t/"])  # must print, not raise
+
+    def test_offer_non_interactive_without_auto(self, monkeypatch):
+        from scanner import exploit
+
+        monkeypatch.setattr(exploit, "_sqlmap_path", lambda: "/usr/bin/sqlmap")
+        monkeypatch.setattr(exploit.sys.stdin, "isatty", lambda: False)
+        ran = {"n": 0}
+        monkeypatch.setattr(exploit.subprocess, "run", lambda *a, **k: ran.__setitem__("n", ran["n"] + 1))
+        exploit.offer([self._sqli()], auto=False)  # no TTY, no --exploit → nothing runs
+        assert ran["n"] == 0
+
+    def test_offer_interactive_declined_at_each_prompt(self, monkeypatch):
+        from scanner import exploit
+
+        monkeypatch.setattr(exploit, "_sqlmap_path", lambda: "/usr/bin/sqlmap")
+        monkeypatch.setattr(exploit.sys.stdin, "isatty", lambda: True)
+        runs: list = []
+        monkeypatch.setattr(exploit, "_run_sqlmap", lambda s, a: runs.append(a))
+
+        # First prompt "n" → skip entirely (no sqlmap).
+        monkeypatch.setattr(exploit.Prompt, "ask", lambda *a, **k: "n")
+        exploit.offer([self._sqli()], auto=False)
+        assert runs == []
+
+        # Launch "y" but authorisation "n" → still skipped.
+        answers = iter(["y", "n"])
+        monkeypatch.setattr(exploit.Prompt, "ask", lambda *a, **k: next(answers))
+        exploit.offer([self._sqli()], auto=False)
+        assert runs == []
+
+    def test_offer_interactive_confirmed_runs_sqlmap(self, monkeypatch):
+        from scanner import exploit
+
+        monkeypatch.setattr(exploit, "_sqlmap_path", lambda: "/usr/bin/sqlmap")
+        monkeypatch.setattr(exploit.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(exploit.Prompt, "ask", lambda *a, **k: "y")  # launch + authorise
+        runs: list = []
+        monkeypatch.setattr(exploit, "_run_sqlmap", lambda s, a: runs.append((s, a)))
+        exploit.offer([self._sqli()], auto=False)
+        assert len(runs) == 1 and runs[0][0] == "/usr/bin/sqlmap"
+
+
 class TestDbSecurity:
     def _engine(self, transport=None, params=None):
         from scanner.crawler import CrawlResult
