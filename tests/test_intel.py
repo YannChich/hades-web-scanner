@@ -687,6 +687,185 @@ class TestEngage:
         assert capsys.readouterr().out == ""
 
 
+class TestEngageCoverage:
+    """Offline coverage for engage's exploit routines, orchestration and render panels."""
+
+    class _Resp:
+        def __init__(self, text: str = "", status_code: int = 200) -> None:
+            self.text = text
+            self.status_code = status_code
+
+    def _inj(self, responder, param: str = "q", proof: bool = True):
+        from scanner.vulns._common import Injector
+
+        return Injector(
+            label=f"URL parameter '{param}'",
+            param=param,
+            inject=responder,
+            proof=(lambda p: f"https://t/?{param}=" + p) if proof else None,
+            url=f"https://t/?{param}=1",
+        )
+
+    # ── _exploit_cmd negative paths (resp None / no signature match) ───────
+    def test_exploit_cmd_none_and_no_match_returns_none(self):
+        from scanner.offensive.engage import _exploit_cmd
+
+        # Some payloads get no response, the rest echo a body with no RCE signature → no proof.
+        inj = self._inj(lambda p: None if p.startswith(";") else self._Resp("nothing useful here"))
+        assert _exploit_cmd(inj, None) is None
+
+    # ── _exploit_lfi (whole routine was untested) ─────────────────────────
+    def test_exploit_lfi_extracts_passwd(self):
+        from scanner.offensive.engage import _exploit_lfi
+
+        passwd = "root:x:0:0:root:/root:/bin/bash\nsysadm:x:1000:1000::/home/sysadm:/bin/sh\n"
+        res = _exploit_lfi(self._inj(lambda p: self._Resp(passwd)), None)
+        assert res is not None
+        assert res.raw["engage_category"] == "file_read"
+        assert res.cwe == "CWE-22"
+        assert res.severity is Severity.CRITICAL
+        assert "root" in res.raw["loot_snippet"]
+        assert res.raw["proof_url"]  # proof() wired → proof_url populated
+
+    def test_exploit_lfi_no_passwd_returns_none(self):
+        from scanner.offensive.engage import _exploit_lfi
+
+        inj = self._inj(lambda p: None if "%00" in p else self._Resp("404 file not found"))
+        assert _exploit_lfi(inj, None) is None
+
+    # ── _exploit_ssrf negative paths (4xx fetch / no metadata signature) ──
+    def test_exploit_ssrf_4xx_and_no_content_returns_none(self):
+        from scanner.offensive.engage import _exploit_ssrf
+
+        def _r(p):
+            if "file://" in p:
+                return self._Resp("just some plain text, nothing sensitive", 200)
+            return self._Resp("forbidden", 403)
+
+        assert _exploit_ssrf(self._inj(_r), None) is None
+
+    # ── run(): detection-only branch (exploitation not authorised) ────────
+    def test_run_detection_only_note(self, monkeypatch):
+        from scanner.offensive import engage
+
+        monkeypatch.setattr(engage, "_VULN_MODULES", [])  # skip the heavy real arsenal
+        eng = ScanEngine("https://example.com/", rate_delay=0)  # no --exploit
+        eng._client = httpx.Client(
+            transport=MockTransport({}, default_status=404), follow_redirects=True, verify=False
+        )
+        findings = engage.run(eng)
+        note = next(f for f in findings if f.raw.get("engage_category") == "info")
+        assert note.severity is Severity.INFO
+        assert "not authorised" in note.description.lower()
+
+    # ── run(): a detection module blowing up is caught, not fatal ─────────
+    def test_run_detection_module_exception_is_caught(self, monkeypatch):
+        from scanner.offensive import engage
+
+        monkeypatch.setattr(engage, "_VULN_MODULES", ["scanner.vulns.does_not_exist"])
+        eng = ScanEngine("https://example.com/", rate_delay=0)
+        eng._client = httpx.Client(
+            transport=MockTransport({}, default_status=404), follow_redirects=True, verify=False
+        )
+        findings = engage.run(eng)  # import failure must not abort the engagement
+        assert any(f.raw.get("engage_category") == "info" for f in findings)
+
+    # ── run(): active branch skips an unknown param and swallows an exploit error ──
+    def test_run_active_skips_unknown_param_and_catches_exploit_error(self, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+
+        from scanner.offensive import engage
+
+        # One confirmed finding whose parameter is absent from the injectors (→ skipped),
+        # and one whose parameter is present but whose exploit routine raises (→ caught).
+        cf_missing = Finding(module="command_injection", title="ci", description="",
+                             severity=Severity.CRITICAL, raw={"parameter": "ghost"})
+        cf_present = Finding(module="lfi_detect", title="lfi", description="",
+                             severity=Severity.CRITICAL, raw={"parameter": "q"})
+        fake_mod = SimpleNamespace(run=lambda e: [cf_missing, cf_present])
+
+        monkeypatch.setattr(engage, "_VULN_MODULES", ["x"])
+        monkeypatch.setattr(engage.importlib, "import_module", lambda p: fake_mod)
+        monkeypatch.setattr(engage, "_loot_dir", lambda e: tmp_path)
+
+        def _boom(inj, loot):
+            raise RuntimeError("boom")
+
+        monkeypatch.setitem(engage._EXPLOIT_FN, "lfi", _boom)
+
+        eng = ScanEngine("https://example.com/?q=1", rate_delay=0, exploit=True)
+        eng._client = httpx.Client(
+            transport=MockTransport({}, default_status=404), follow_redirects=True, verify=False
+        )
+        findings = engage.run(eng)
+        result = next(f for f in findings if f.raw.get("engage_category") == "result")
+        assert result.raw["footholds"] == 0  # unknown param skipped + present-param routine raised
+        assert result.severity is Severity.INFO
+
+    # ── _chain_command fallbacks (poc, then url → curl, then empty) ───────
+    def test_chain_command_prefers_poc_then_url_then_empty(self):
+        from scanner.offensive.engage import _chain_command
+
+        f_poc = Finding(module="x", title="t", description="", severity=Severity.HIGH, poc="sqlmap -u x", raw={})
+        assert _chain_command(f_poc) == "sqlmap -u x"
+        f_url = Finding(module="x", title="t", description="", severity=Severity.HIGH, raw={"url": "https://t/a"})
+        assert _chain_command(f_url) == 'curl -sk "https://t/a"'
+        f_none = Finding(module="x", title="t", description="", severity=Severity.HIGH, raw={})
+        assert _chain_command(f_none) == ""
+
+    # ── render_kill_chain prints a panel when entry/impact steps exist ────
+    def test_render_kill_chain_prints_panel(self, capsys):
+        from scanner.offensive.engage import render_kill_chain
+
+        findings = [
+            Finding(module="sqli_detect", title="SQLi in 'q'", description="", severity=Severity.HIGH,
+                    raw={"parameter": "q", "proof_url": "https://t/?q=1'"}),
+            Finding(module="engage", title="RCE Confirmed", description="", severity=Severity.CRITICAL,
+                    verified=True, raw={"engage_category": "rce", "exploit_cmd": 'curl -sk "https://t/?cmd=id"'}),
+        ]
+        render_kill_chain(findings)
+        out = capsys.readouterr().out
+        assert "Exploit Chain" in out and "RCE Confirmed" in out
+
+    # ── render_panel prints the proven-impact table ───────────────────────
+    def test_render_panel_prints_footholds(self, capsys):
+        from scanner.offensive.engage import render_panel
+
+        findings = [
+            Finding(module="engage", title="RCE Confirmed — output captured", description="",
+                    severity=Severity.CRITICAL,
+                    raw={"engage_category": "rce", "loot_snippet": "uid=0(root)",
+                         "evidence_file": "loot/x/rce_q.txt"}),
+            Finding(module="engage", title="Engagement Result", description="", severity=Severity.CRITICAL,
+                    raw={"engage_category": "result", "footholds": 1}),
+        ]
+        render_panel(findings)
+        out = capsys.readouterr().out
+        assert "Active Engagement" in out and "RCE" in out
+
+    def test_render_kill_chain_noop_when_only_recon(self, capsys):
+        from scanner.offensive.engage import render_kill_chain
+
+        # engage ran (so the first guard passes) but produced only recon context and a status
+        # note — no entry/impact step — so the chain panel stays silent (left to the main report).
+        findings = [
+            Finding(module="engage", title="Engagement Result", description="", severity=Severity.INFO,
+                    raw={"engage_category": "result", "footholds": 0}),
+            Finding(module="headers_check", title="Missing header", description="",
+                    severity=Severity.INFO, raw={"url": "https://t/"}),
+        ]
+        render_kill_chain(findings)
+        assert capsys.readouterr().out == ""
+
+    def test_render_panel_noop_without_foothold(self, capsys):
+        from scanner.offensive.engage import render_panel
+
+        # Only a status note, no proven foothold → silent.
+        render_panel([Finding(module="engage", title="Engagement Result", description="",
+                              severity=Severity.INFO, raw={"engage_category": "result", "footholds": 0})])
+        assert capsys.readouterr().out == ""
+
+
 class TestExploit:
     def _sqli(self):
         return Finding(
