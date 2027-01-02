@@ -4,6 +4,60 @@
 > Objectif : que Yann comprenne l'évolution de l'outil sans avoir à lire le code.
 > Entrée la plus récente en haut.
 
+## 2027-01-02 (Journée "filet de sécurité" : je blinde les tests de cinq modules importants)
+
+Aujourd'hui, pas de nouvelle détection : j'ai passé la session à **renforcer les tests** (la "track 3" du projet).
+L'idée est simple : ajouter des tests automatiques qui vérifient chaque recoin du code, pour qu'une modification
+future ne casse pas un module **en silence** — sans que personne s'en aperçoive avant qu'un vrai scan échoue. Tout
+est fait "hors-ligne" (aucun vrai site contacté, aucun vrai navigateur lancé) et **rien dans le comportement de
+Hades ne change**.
+
+**Ce que j'ai ajouté aujourd'hui**
+
+- **J'ai blindé le module "engage" (la partie qui prouve l'impact d'une faille).** Quand Hades a confirmé une
+  faille et qu'on lui en donne l'autorisation explicite (`--exploit`), "engage" fait une démonstration *inoffensive*
+  pour prouver la gravité : lire un fichier système, lancer une commande anodine, ou montrer qu'on peut forcer le
+  serveur à aller chercher une ressource interne. Ces routines n'étaient quasiment pas testées ; elles le sont
+  maintenant à 100 %. La part de code vérifiée passe de 69 % à 100 %.
+- **J'ai blindé le module "IA/LLM" (qui cherche les fuites autour des assistants IA).** Ce module détecte par
+  exemple un serveur d'IA laissé ouvert sans mot de passe, une clé d'API qui traîne, ou une base de données
+  vectorielle accessible. Beaucoup de ces vérifications n'étaient pas testées. J'ai couvert tous les cas, y compris
+  la preuve qu'un serveur d'IA répond gratuitement à n'importe qui. De 73 % à 100 %.
+- **J'ai blindé la détection de failles "DOM-XSS" dans le navigateur.** C'est la partie qui pilote un vrai
+  navigateur pour vérifier qu'un site exécute du code injecté, y compris le cas "stocké" (le piège est enregistré
+  puis se déclenche au rechargement de la page). J'ai ajouté des tests avec un faux navigateur pour couvrir ces
+  chemins. De 89 % à 100 %.
+- **J'ai blindé la "plomberie" du navigateur partagé.** C'est un morceau discret mais crucial : il s'assure que,
+  quand Hades ouvre un vrai navigateur, celui-ci **reste dans le périmètre autorisé** et **ne laisse jamais fuir le
+  jeton d'authentification** vers un site tiers. J'ai écrit un nouveau fichier de tests (`tests/test_browser.py`)
+  qui vérifie exactement ça. De 75 % à 99 % (la dernière ligne ne peut être testée qu'avec un vrai navigateur, qui
+  ne démarre pas dans l'environnement de test).
+- **J'ai blindé le lanceur "sqlmap".** Quand une injection SQL est confirmée, Hades peut proposer de lancer
+  l'outil standard `sqlmap` — jamais automatiquement, toujours avec confirmation. J'ai testé tous les cas : outil
+  introuvable, erreur de lancement, session non-interactive, et les questions de confirmation. De 71 % à 100 %.
+
+**Les mots nouveaux**
+
+- **Couverture de tests (test coverage)** : le pourcentage de lignes de code réellement exécutées par les tests
+  automatiques. Plus il est haut, moins une future modification peut casser quelque chose sans qu'un test s'allume
+  en rouge.
+- **Jeton d'authentification (auth token)** : une sorte de "badge" que Hades présente pour rester connecté pendant
+  un scan. Il ne doit jamais être envoyé à un autre site que la cible, sinon il pourrait fuiter.
+- **DOM-XSS** : une faille où du code malveillant s'exécute dans le navigateur de la victime à cause de la façon
+  dont la page manipule des données côté client.
+
+**Pourquoi ça compte**
+
+Un scanner de sécurité doit être **fiable** : s'il se trompe ou s'arrête sans prévenir, on rate des failles. En
+verrouillant les tests de cinq modules (dont deux très sensibles côté sécurité), je réduis le risque qu'une
+évolution future casse Hades discrètement. Le projet compte maintenant 2 384 tests (contre 2 316 hier), tous au
+vert.
+
+**La suite**
+
+Continuer à renforcer les tests des derniers modules encore un peu "fragiles" (l'audit TLS, la bibliothèque de
+compétences, et la grosse partie "base de données"), puis repartir sur de nouvelles détections.
+
 ## 2027-01-01 (Deux nouveaux types de failles détectés, des chemins sensibles mieux repérés, et des rapports plus clairs)
 
 Aujourd'hui, un mélange équilibré : j'ai **ajouté de vraies nouvelles détections**, **amélioré la précision** de
